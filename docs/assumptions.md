@@ -55,6 +55,11 @@ When an assumption gets confirmed or overturned, move or edit it here.
 - **Average after collecting everything:** the host waits for all results of the round, then averages them
   in a fixed order (sorted by device ID), never as a running sum as they arrive, so arrival order can't change the result.
   "All" means every device still in the round; the round deadline and dropoff rules still apply.
+- **Evaluation:** after every round the host loads the global weights into the real `nn.Module` and scores it
+  with PyTorch on a held-out test set (never sent out for training). This feeds the target-accuracy stop condition,
+  M11 logs and the dashboard, and doubles as an independent check of the browser-trained weights.
+  The dataset has a fixed train/test split by seed (e.g. 80/20); only the training part enters the sample pool.
+  Host-side evaluation doesn't break "no CPU training", which is about devices.
 - **Run lifecycle (M7):**
   - **Start** once at least M devices have joined (run config, default 2). Later joiners take part from the next round.
   - **Stop conditions** are checked after every round, and any one ends the run: a fixed number of rounds/epochs,
