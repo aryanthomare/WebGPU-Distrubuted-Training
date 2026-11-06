@@ -19,7 +19,10 @@ Module numbers (M1–M10) refer to [plans.md](plans.md).
 - How batch inputs are declared (fixed batch size? a batch index as an input?).
 
 **Protocol spec (M6)**
-- Message shapes for `hello`, `data`, `job`, `result`, errors.
+- Exact fields for each control message, and the URL scheme for bulk objects.
+- Content ID: which hash (e.g. SHA-256), and does the device check it?
+- Uploads: how a `POST` is tied to a device and round, and what the host does with uploads from an old round.
+- Later, not for the proof of concept: resumable transfers (HTTP Range), compression (float16, weight deltas), WebTransport for control.
 
 ## By module
 **M2 Exporter**

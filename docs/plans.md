@@ -15,8 +15,31 @@ so Python and JS implement the same thing.
 | Contract | Between | Defines |
 |---|---|---|
 | **IR spec** | Exporter ↔ Runtime | Ops, tensor shapes/dtypes, input roles (params, batch, hyperparams), outputs (new params, loss) |
-| **Protocol spec** | Coordinator ↔ Device agent | Messages: `hello`, `data`, `job`, `result`, heartbeat, errors (unsupported op, no GPU) |
-| **Tensor encoding** | Both of the above | How weights and data become bytes (dtype, layout, names) |
+| **Protocol spec** | Coordinator ↔ Device agent | Control messages on the WebSocket (`hello`, `welcome`, `job`, `result`, `ping`/`pong`, `error`: unsupported op, no GPU) and the HTTPS bulk endpoints (model, data slices, weights) |
+| **Tensor encoding** | Both of the above | How weights and data become bytes (dtype, layout, names). The same bytes whether sent over HTTP or WebSocket |
+
+### Transport (decided)
+Chosen so the LAN setup uses the same technologies as a later internet deployment: TCP + TLS on port 443 only.
+Going beyond the LAN changes deployment (real certificate, reverse proxy, maybe a CDN), not the stack.
+
+| Traffic | Technology | Carries |
+|---|---|---|
+| Control (small, frequent) | One WebSocket over TLS (WSS) per device, JSON messages | `hello`, `welcome`, `job`, `result`, `ping`/`pong`, `error` |
+| Bulk (large, infrequent) | Plain HTTPS: device `GET`s downloads, `POST`s uploads | IR graph, data slices, global weights, result weights |
+| Page | HTTPS | `index.html` and the JS |
+
+Rules:
+1. Bulk objects are addressed by a content ID (e.g. `/w/<round>/<hash>`). Control messages point to them, never carry them.
+2. HTTP bodies use the tensor encoding spec, so there is one byte format.
+3. One host server process serves the page, the WebSocket and the bulk endpoints.
+4. Star layout: devices only connect out to the host. No raw UDP, no device-to-device links.
+
+Round flow: host sends `job` (round, N, hyperparams, weights ID) → device `GET`s the weights (and the model / data slice
+the first time) → trains → `POST`s new weights, gets an ID back → sends `result` (round, points trained, loss, weights ID).
+
+Skipped for the LAN proof of concept (deployment only): real certificate, load balancer/CDN, authentication,
+compression, resumable transfers. Later upgrades that fit without a redesign: WebTransport for control,
+HTTP/3 for bulk, float16 or weight-delta encodings in the tensor spec.
 
 ## Modules
 **The module list is open:** add new modules as they come up, giving each one a row here, its contract
