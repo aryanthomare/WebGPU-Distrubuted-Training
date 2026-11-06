@@ -74,6 +74,9 @@ When an assumption gets confirmed or overturned, move or edit it here.
 - **Graph capture: `make_fx` over a functional training step** (loss → `torch.func.grad` → SGD update → new params
   + loss), with core ATen decompositions, giving one flat graph of forward + backward + update. The `torch` version
   is pinned because `make_fx` lives in `torch.fx.experimental`. A tracing spike checks this before M2's spec is fixed.
+- **The exporter refuses random ops and non-parameter state for now.** If the traced graph contains a random op
+  (e.g. dropout) or updates a buffer that isn't a parameter (e.g. batchnorm running stats), export fails with a
+  clear error. Parked in [future.md](future.md).
 - **The graph is exactly one training step:** inputs are params + one batch of B samples (+ hyperparams),
   outputs are new params + loss. The runtime runs it N times on the GPU, pointing the batch input at the next
   B samples of the chunk and feeding each step's new params into the next. The graph never depends on N or chunk size.

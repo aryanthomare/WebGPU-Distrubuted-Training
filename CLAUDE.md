@@ -13,6 +13,7 @@ Work through the open questions in `docs/issues.md`, starting with the top-level
 - `docs/issues.md`: open questions and risks.
 - `docs/future.md`: ideas deliberately parked for later, each with why it was parked and what would bring it back.
   When the user sets an idea aside for later, add it here instead of dropping it.
+- `docs/concepts.md`: plain explanations of core ideas (what a graph is, federated vs gradient averaging). Reference, not decisions.
 
 Keep them in sync:
 - When a question is answered, record it under Decided in assumptions.md and remove it from issues.md.
