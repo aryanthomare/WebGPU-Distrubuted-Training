@@ -55,6 +55,15 @@ When an assumption gets confirmed or overturned, move or edit it here.
 - **Average after collecting everything:** the host waits for all results of the round, then averages them
   in a fixed order (sorted by device ID), never as a running sum as they arrive, so arrival order can't change the result.
   "All" means every device still in the round; the round deadline and dropoff rules still apply.
+- **Run lifecycle (M7):**
+  - **Start** once at least M devices have joined (run config, default 2). Later joiners take part from the next round.
+  - **Stop conditions** are checked after every round, and any one ends the run: a fixed number of rounds/epochs,
+    an optional target accuracy, or a **stop command** from the user. Stop conditions sit behind a small interface
+    so new ones (e.g. patience / early stopping) slot in later; patience is parked in [future.md](future.md).
+  - **Stopping is graceful:** the current round finishes, then a final checkpoint is saved.
+  - **Pause** if every device leaves; resume when M devices are back.
+  - **Checkpoints** every K rounds (default 10) and at stop: global weights, round number, sample-pool state,
+    in the run's folder. The host can resume a run from its last checkpoint.
 - **Probe every round** (no skipping rounds).
 - **Fixed batch size B for every device**, set in the run config (e.g. 8). The probe is exactly one batch
   (one step of B samples); chunks are whole batches, so N = chunk ÷ B. One exported graph serves every device.
@@ -107,7 +116,6 @@ When an assumption gets confirmed or overturned, move or edit it here.
 - Self-signed certificate; each device clicks through Chrome's warning once.
 - The graph is fetched once per session; the probe batch, a data chunk and the weights every round.
 - The host checks one device's result against PyTorch every round.
-- Training stops after a fixed number of rounds; restart the host to reset.
 - The existing `index.html` stays as the first proof of concept.
 
 ## Known facts (from research, 2026-11)

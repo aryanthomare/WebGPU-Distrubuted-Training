@@ -33,8 +33,7 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 
 **M7 Coordinator**
 - Per-device work sizing: see B2.
-- Minimum devices per round? Stop rule (fixed rounds vs target loss)?
-- Save checkpoints so a host restart can resume?
+- Where the stop command comes from: a dashboard button, a terminal command, or both?
 - Self-signed warning OK, or use mkcert for proper local certificates?
 - How devices find the host: typed IP, QR code, mDNS (automatic local discovery)?
 - Allow only approved devices to join?

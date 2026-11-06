@@ -49,6 +49,16 @@ the device-feature and accuracy problems.
 
 **Brings it back:** a model that needs dropout or batchnorm (likely the "more ops" sub-project).
 
+## Patience / early stopping
+**Idea:** a stop condition that ends the run when the validation metric hasn't improved for P rounds,
+optionally restoring the best checkpoint.
+
+**Why it's parked:** the proof of concept stops on fixed rounds, target accuracy or a stop command. The
+stop-condition interface is in place so this slots in without changing M7.
+
+**Brings it back:** runs long enough that picking the round count by hand wastes time, or comparing
+strategies where each should train to convergence. Needs a held-out validation set the host evaluates each round.
+
 ## Other round strategies
 **Idea:** more implementations of M7's swappable round strategy, compared against federated averaging with M11:
 - **FedNova-style step normalisation:** scale each device's weight change by its step count before averaging,
