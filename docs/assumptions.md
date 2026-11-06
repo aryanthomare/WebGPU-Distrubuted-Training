@@ -156,8 +156,10 @@ When an assumption gets confirmed or overturned, move or edit it here.
     the upload to the WebSocket session.
   - Rejected uploads: `409` for a round that isn't current or a device not in it, `401` for an unknown token. Both logged.
 - First target: own devices on the local network. Authentication is out of scope for now.
-- Dropoffs: ping every 5 s, 10 s round deadline, average whatever arrived, ignore updates from old rounds,
+- Dropoffs: ping every 5 s, round deadline (below), average whatever arrived, ignore updates from old rounds,
   rejoining clients take part from the next round.
+- **Round timing (all adjustable in the run config):** target round time default **2 s** (spiral MLP);
+  deadline default **3 × target**. Replaces the earlier fixed 10 s deadline.
 
 ## Assumed
 - Weights are named as in `state_dict`, stored as float32.
