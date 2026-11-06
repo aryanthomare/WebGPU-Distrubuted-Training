@@ -1,0 +1,145 @@
+# Protocol spec
+
+**Status:** draft v0. **Host side:** M7 Coordinator (Python). **Device side:** M8 Device agent (JS).
+**Also used by:** M9 Dashboard. Tensor bytes: [encoding.md](encoding.md). Graph: [ir.md](ir.md).
+
+## New choices this draft makes (review these)
+Everything else follows decisions already in [docs/assumptions.md](../docs/assumptions.md).
+1. **Heartbeat uses WebSocket protocol pings,** not JSON messages. The host sends a ping frame every 5 s and the
+   browser answers automatically. There are no `ping`/`pong` JSON messages.
+2. **The graph ID travels in every `probe`,** so a device fetches the graph the first time (or if it ever changes)
+   and otherwise uses its cached copy.
+3. **Per-step losses come back in `result`** (one number per local step), because they're cheap and useful research data.
+4. **A failed download is retried once,** then reported as an `error`; the host drops the device from that round.
+5. **Uploads have a size cap:** the expected weights size plus 10%. Anything bigger gets `413`.
+
+## Endpoints (one host process, HTTPS, port 8443 by default)
+| Path | What |
+|---|---|
+| `GET /` | the device page (the agent and runtime worker) |
+| `GET /dashboard` | the dashboard page |
+| `WSS /ws` | one control WebSocket per device or dashboard, JSON text messages |
+| `GET /obj/<sha256>` | an immutable bulk object: graph JSON or a tensor set. `Cache-Control: immutable` |
+| `POST /upload/<round>` | a device uploads its result weights (a tensor set). Header `X-Session-Token` |
+
+Bulk objects are addressed by content ID = lowercase hex SHA-256 of their bytes. The device hashes every download
+and the host hashes every upload ([assumptions.md](../docs/assumptions.md)).
+
+## Messages
+Every WebSocket message is a JSON object with a `type` field. Unknown fields are ignored, so fields can be added
+without a version change. Unknown `type` values are logged and ignored.
+
+### Joining
+**`hello`** (device → host, first message)
+```json
+{"type": "hello", "role": "device", "protocol": 1,
+ "device_id": "3f2c…", "name": "Aryan's MacBook",
+ "gpu": {"vendor": "apple", "architecture": "metal-3", "description": "Apple M2", "is_fallback": false},
+ "limits": {"max_buffer_size": 4294967296, "max_storage_buffer_binding_size": 4294967292},
+ "machine": {"platform": "macOS", "cores": 8, "memory_gb": 8, "user_agent": "…"},
+ "refusal": null}
+```
+`refusal` is `"no_webgpu"` or `"fallback_adapter"` when the device can't train (then `gpu` may be `null`). It still says
+`hello`, so the dashboard can show why it was refused.
+
+**`welcome`** (host → device)
+```json
+{"type": "welcome", "protocol": 1, "accepted": true, "session_token": "9b1e…", "run": {"name": "spiral-01", "state": "waiting"}}
+```
+On refusal: `"accepted": false, "reason": "no_webgpu" | "fallback_adapter" | "protocol_version"`, and the host closes the socket.
+
+A reconnecting device sends a new `hello` with the same `device_id` and gets a new `session_token`. It takes part from
+the next round's `probe`.
+
+### One round (probe → size → train → average)
+**`probe`** (host → every device in the round)
+```json
+{"type": "probe", "round": 12, "graph_id": "a1…", "weights_id": "c4…", "batch_id": "e7…", "hyper": {"lr": 0.1}}
+```
+The device fetches anything it doesn't have cached (`/obj/<id>`), runs **one step** on the probe batch, and keeps the
+resulting weights on the GPU.
+
+**`probe_result`** (device → host)
+```json
+{"type": "probe_result", "round": 12, "gpu_ms": 3.1, "loss": 0.94}
+```
+The host times `probe` sent → `probe_result` received. Together with the previous round's chunk timing, this fits
+"round time = fixed cost + per-sample cost × samples" and sizes the chunk ([assumptions.md](../docs/assumptions.md)).
+
+**`job`** (host → device)
+```json
+{"type": "job", "round": 12, "chunk_id": "f9…", "steps": 40, "hyper": {"lr": 0.1}}
+```
+`steps` = chunk rows ÷ B. The device fetches the chunk and runs `steps` steps, **continuing from its probe weights**.
+
+The device then uploads its final weights: `POST /upload/12` with `X-Session-Token` and the tensor set as the body.
+The response is `{"id": "<sha256>"}`.
+
+**`result`** (device → host)
+```json
+{"type": "result", "round": 12, "weights_id": "b2…", "samples": 328, "losses": [0.91, 0.88, "…"], "gpu_ms": 118.4}
+```
+`samples` counts probe + chunk (here 8 + 320). `losses` has one entry per chunk step. The host times `job` sent →
+`result` received (this whole-round time drives sizing), waits for every device still in the round, then averages
+in device-ID order.
+
+### Errors
+**`error`** (device → host)
+```json
+{"type": "error", "code": "unsupported_ops", "round": 12, "message": "…", "detail": {"ops": ["aten.foo.default"]}}
+```
+| `code` | When | Host response |
+|---|---|---|
+| `unsupported_ops` | the graph uses ops this runtime lacks | exclude the device from the run; show it on the dashboard |
+| `hash_mismatch` | a download failed its hash check twice | drop the device from this round; its chunk returns to the pool |
+| `gpu_error` | the GPU device was lost or out of memory | drop it from this round; it may rejoin |
+| `limit_exceeded` | an object is too big for this device's GPU limits | drop it from this round; logged (the host should never cause this) |
+
+### Run state
+**`run_state`** (host → devices and dashboards, whenever it changes)
+`{"type": "run_state", "state": "waiting" | "running" | "paused" | "stopping" | "done", "round": 12}`
+
+## Upload responses
+| Status | When |
+|---|---|
+| `200 {"id": …}` | stored |
+| `401` | unknown session token |
+| `409` | the round isn't the current one, or this device isn't in it |
+| `413` | bigger than the expected weights size + 10% |
+| `422` | not a valid tensor set, or its tensors don't match the graph's params |
+
+Rejected uploads are logged as events.
+
+## Timeouts and dropoffs
+- **Heartbeat:** a WebSocket ping every 5 s. A device that misses a pong is disconnected.
+- **Deadline:** each phase (probe and job) must finish within the round deadline (default 3 × the target round time).
+  A device that misses it, disconnects, or sends `error` is dropped from the round. Its chunk samples return to the pool.
+- Late messages for an old round are ignored and logged.
+- The host keeps the current and previous round's objects available; older objects are deleted (checkpoints live on disk).
+
+## Dashboard
+**`hello`** with `"role": "dashboard"` → `welcome` (no token), then:
+- host → dashboard: one **`snapshot`** (`run`, `devices`, `history` of past events), then an **`event`** for every new
+  event: `{"type": "event", "event": { … }}`, where the inner object is exactly an `events.jsonl` line (M11).
+- dashboard → host: **`stop`** `{"type": "stop", "force": false}`. This is the same stop path as Ctrl+C
+  (`force: true` is the second Ctrl+C).
+
+## Example round (two devices)
+```
+host → A, B   probe{round 12}            A, B fetch weights + probe batch, run 1 step
+A → host      probe_result{gpu_ms 3}     host: A fast  → chunk 320 rows (40 steps)
+B → host      probe_result{gpu_ms 19}    host: B slow  → chunk  64 rows ( 8 steps)
+host → A, B   job{...}                   fetch chunk, train, POST /upload/12
+A, B → host   result{...}                host waits for both, averages in device-ID order, evaluates, logs
+host → A, B   probe{round 13} ...
+```
+
+## Tests
+M7 is tested with simulated Python devices that speak this protocol and train with M3, including: joining and
+refusal; a full round; a device that disconnects mid-round (its chunk returns to the pool); a late `result` (ignored);
+bad uploads (401 / 409 / 413 / 422); a hash mismatch; `unsupported_ops`; the dashboard `stop`.
+M8 is tested against a stub host that replays recorded messages.
+
+## Versioning
+`protocol` in `hello`/`welcome` is 1. It changes only when an existing message's meaning changes. Adding fields or
+new message types doesn't change it (unknown ones are ignored).
