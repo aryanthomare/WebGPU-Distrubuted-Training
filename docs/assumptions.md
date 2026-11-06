@@ -25,7 +25,7 @@ When an assumption gets confirmed or overturned, move or edit it here.
 - Data ownership (issue B): the **host holds the full dataset**. Devices never hold a large share.
   Data **streams in small chunks every round**, with lots of back and forth.
 - **Round cycle (probe → size → train → average):**
-  1. **Probe:** the host sends every device the same small fixed batch (5–10 samples). The device trains on it
+  1. **Probe:** the host sends every device the same small fixed batch (one batch of B samples, e.g. 8). The device trains on it
      and reports its time; the host also sees the round-trip latency.
   2. **Size:** the host computes each device's chunk from that reported speed, so all devices finish at about the same time.
   3. **Train:** the host sends each device its chunk of fresh samples; the device trains and sends weights back.

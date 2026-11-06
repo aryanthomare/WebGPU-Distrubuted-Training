@@ -36,7 +36,7 @@ Rules:
 
 Round flow (probe → size → train → average; see assumptions.md):
 1. **Probe:** host sends `probe` (round, weights ID, probe batch ID) to every device → device `GET`s them (and the model
-   the first time) → trains on the 5–10 samples → sends `probe_result` (GPU time). Host also times send → result.
+   the first time) → trains on that one batch (B samples) → sends `probe_result` (GPU time). Host also times send → result.
 2. **Size:** host computes each device's chunk size from its reported speed so all finish together.
 3. **Train:** host sends `job` (round, chunk ID, hyperparams) → device `GET`s its chunk → trains → `POST`s new weights,
    gets an ID back → sends `result` (round, samples trained, loss, GPU time, weights ID).
