@@ -9,14 +9,8 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
     async updates, different local step counts later) so they can be compared on the same hardware?
   - Reproducibility: fixed seeds, recording torch version and device info with each run.
 - **B2. Round cycle: probe → size → train → average (follows from B).**
-  - Cost per round: the probe adds an extra round trip before every main chunk. Probe every round,
-    or every k rounds and use main-chunk timings in between?
   - Measure latency and compute separately (device reports GPU time; host measures send → result)
     so M11 can log both and the sizing uses both.
-  - **Averaging rule with unequal N (research risk).** When devices take different numbers of local steps,
-    plain federated averaging is biased toward the devices that took more steps ("objective inconsistency",
-    the problem FedNova was designed to fix). Weight by share size, by steps × batch size, or normalise each
-    update by its step count? Good first experiment for M11.
   - Does N scale only through step count, or can batch size scale too?
   - What exactly the client reports as performance: GPU compute time only, or the whole round including
     downloads/uploads? (GPU-only says how fast the GPU is; whole round says whether it meets the deadline.)

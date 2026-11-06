@@ -35,6 +35,10 @@ When an assumption gets confirmed or overturned, move or edit it here.
   - **First round:** no previous chunk, so the first chunk is sized from the probe alone. Round 2 onward uses the fit.
   - **No smoothing:** sizing always uses the latest measurements, so it follows actual current performance.
     A one-off hiccup costs one uneven round and the next measurement corrects it.
+- **Averaging rule:** weight each device's weights by the samples it trained on (probe + chunk), i.e. standard
+  federated averaging. Because every chunk is drawn at random from the same pool, the bias toward devices that
+  take more local steps (FedNova's "objective inconsistency") is small.
+- **Probe every round** (no skipping rounds).
 - **Probe samples are real training.** They're drawn from the same pool as chunks, the device keeps the
   weight updates and continues the main chunk from them, and they count toward the samples it trained on.
 - PyTorch is the source of truth for the model. Direction is a general PyTorch → WebGPU path ("C3"), not hand-written models.
