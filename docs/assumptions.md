@@ -61,6 +61,8 @@ When an assumption gets confirmed or overturned, move or edit it here.
     an optional target accuracy, or a **stop command** from the user. Stop conditions sit behind a small interface
     so new ones (e.g. patience / early stopping) slot in later; patience is parked in [future.md](future.md).
   - **Stopping is graceful:** the current round finishes, then a final checkpoint is saved.
+  - **Stop command sources:** Ctrl+C in the host terminal (a second Ctrl+C forces it) and a Stop button on the
+    dashboard (M9). Both go through one stop path in M7.
   - **Pause** if every device leaves; resume when M devices are back.
   - **Checkpoints** every K rounds (default 10) and at stop: global weights, round number, sample-pool state,
     in the run's folder. The host can resume a run from its last checkpoint.
