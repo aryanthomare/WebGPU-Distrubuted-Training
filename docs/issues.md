@@ -38,13 +38,8 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 - MNIST encoding: send images as uint8 and convert to float on the GPU, or as float32? The 60k training images
   are ~47 MB as uint8 vs ~188 MB as float32, before splitting across devices. Needs uint8 in the tensor encoding spec.
 
-**M11 Experiment runner + metrics**
-- Log format: one JSON-lines file per run, CSV, or something like TensorBoard?
-- Which metrics are always logged vs optional? Does the dashboard (M9) read the same log?
-- How runs are named and compared (a script that plots several runs side by side?).
-
 **M9 Dashboard**
-- What to show and whether to export logs/results.
+- What to show (layout). Export is covered: the run folder is the export.
 
 ## Risks
 - `make_fx` / core ATen decomposition APIs aren't fully stable, so the graph can change between torch versions.

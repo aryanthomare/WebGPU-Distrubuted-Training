@@ -80,6 +80,13 @@ When an assumption gets confirmed or overturned, move or edit it here.
   - **Finding the host:** at startup the host prints its URL and a QR code in the terminal and on the dashboard.
   - **Who can join:** anyone on the LAN who opens the URL (no authentication); the dashboard shows every device that joins.
   - **Port 8443 by default** (443 needs admin rights), set in config.
+- **Run logs (M11):** one folder per run, `runs/<timestamp>-<name>/`, holding `config.json` (resolved config, seed,
+  torch version, git commit), `events.jsonl` (one JSON line per event: round start, per-device probe/result with sizes,
+  timings, loss, GPU time; dropoffs; verification error; evaluation accuracy) and `checkpoints/`.
+  Everything is always logged. The replay schedule is part of the events, not a separate file.
+  Runs are compared with a small script/notebook that loads several run folders and plots them (part of M11).
+- **One event stream:** the coordinator emits events; M11 writes them to `events.jsonl` and the dashboard (M9)
+  receives the same events live over its WebSocket, so the two can't disagree.
 - **Run lifecycle (M7):**
   - **Start** once at least M devices have joined (run config, default 2). Later joiners take part from the next round.
   - **Stop conditions** are checked after every round, and any one ends the run: a fixed number of rounds/epochs,
