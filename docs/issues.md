@@ -1,18 +1,21 @@
 # Issues (open questions and risks)
 
 Answer one, then record the answer in [assumptions.md](assumptions.md) and delete it here.
-Module numbers (M1–M10) refer to [plans.md](plans.md).
+Module numbers (M1–M11) refer to [plans.md](plans.md).
 
 ## Top-level (answer first, they shape everything)
 - **A2. Research setup (follows from A being a research project).**
   - Should the training algorithm be swappable (federated averaging now; synchronous gradient averaging,
     async updates, different local step counts later) so they can be compared on the same hardware?
-  - Proposed new module **M11 Experiment runner + metrics**: a run is a config file (model, data split, algorithm,
-    N, rounds, seed); every run logs per-round, per-device metrics (loss, accuracy, GPU time, transfer bytes and time,
-    dropoffs) to a file for later analysis. Add it?
   - Reproducibility: fixed seeds, recording torch version and device info with each run.
-- **B. Data ownership.** Host hands out data (distributed compute) vs data starts on devices and never
-  leaves (true federated / privacy). If devices own the data, most of M10's host half goes away and devices load their own data. Also affects M7 and verification.
+- **B2. Capability-sized shares (follows from B).**
+  - **Data share vs work per round are separate knobs.** A bigger share alone doesn't make a device do more
+    per round: work per round = N steps × batch size. Should capability set the share size, the work per round
+    (N or batch size), or both? With equal work per round, slow devices miss the round deadline.
+  - How is capability measured: reported info (GPU adapter info, memory limits) or a short benchmark at join
+    (time one training step of the actual graph)? Adapter info doesn't say how fast a GPU is.
+  - Is capability re-measured during a run (thermal throttling, other load), or only at join?
+  - Device memory limits put a hard cap on share size, separate from speed.
 - **C. Trust (later).** First target is decided: own devices on the LAN, no authentication. Still open: will strangers' devices
   ever join? If so they need authentication, verification and protection against bad weight updates.
 - **D. Proof-of-concept done criteria.** Proposal in [plans.md](plans.md). Confirm or change.
@@ -43,7 +46,7 @@ Module numbers (M1–M10) refer to [plans.md](plans.md).
 - Also run headless in Node (the `webgpu` npm package) so kernel tests run without a browser?
 
 **M7 Coordinator**
-- Same K local steps for every device, or vary per device? Give slower devices less work?
+- Per-device work sizing: see B2.
 - Minimum devices per round? Stop rule (fixed rounds vs target loss)?
 - Save checkpoints so a host restart can resume?
 - Self-signed warning OK, or use mkcert for proper local certificates?
@@ -60,6 +63,11 @@ Module numbers (M1–M10) refer to [plans.md](plans.md).
 - Slice size vs device GPU memory: stream in pieces once a slice is too big?
 - MNIST encoding: send images as uint8 and convert to float on the GPU, or as float32? The 60k training images
   are ~47 MB as uint8 vs ~188 MB as float32, before splitting across devices. Needs uint8 in the tensor encoding spec.
+
+**M11 Experiment runner + metrics**
+- Log format: one JSON-lines file per run, CSV, or something like TensorBoard?
+- Which metrics are always logged vs optional? Does the dashboard (M9) read the same log?
+- How runs are named and compared (a script that plots several runs side by side?).
 
 **Verification (M3 in live rounds)**
 - Tolerance, given that GPUs add up numbers in a different order?

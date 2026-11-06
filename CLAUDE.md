@@ -8,7 +8,7 @@ We are still pinning down the project. Don't write product code unless asked.
 Work through the open questions in `docs/issues.md`, starting with the top-level ones (A–D).
 
 ## Docs (the source of truth for the project)
-- `docs/plans.md`: vision, contracts, modules (M1–M10), build order, sub-projects, status checklist.
+- `docs/plans.md`: vision, contracts, modules (M1–M11), build order, sub-projects, status checklist.
 - `docs/assumptions.md`: **Decided** (user confirmed) vs **Assumed** (Claude's default, unconfirmed), plus research facts.
 - `docs/issues.md`: open questions and risks.
 

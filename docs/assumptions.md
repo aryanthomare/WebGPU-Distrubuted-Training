@@ -6,7 +6,7 @@ When an assumption gets confirmed or overturned, move or edit it here.
 ## Decided
 - Architecture: modules talk only through three contracts (IR spec, protocol spec, tensor encoding).
   Two tracks (compute and orchestration) are built separately, each tested with a stand-in for the other, then joined.
-  The module list (M1–M10 in plans.md) stays open to new modules.
+  The module list (M1–M11 in plans.md) stays open to new modules.
 - Training first, not inference.
 - Clients: laptops/desktops (Mac + others) in **Chrome** only. Phones later.
 - No CPU fallback for training. A device with no WebGPU, or only Chrome's software fallback adapter, is refused.
@@ -18,6 +18,10 @@ When an assumption gets confirmed or overturned, move or edit it here.
 - Purpose: a **research project**. Use the distributed hardware already available (own laptops/desktops,
   browser as the cross-platform way to reach their GPUs) and dig into how distributed training behaves.
   Measuring and comparing runs matters as much as getting training to work.
+- M11 Experiment runner + metrics is a module: runs are defined by a config and every run is logged.
+- Data ownership (issue B): the **host holds the full dataset**. When a device joins, the host sizes its
+  share by the device's capability: a phone gets a small share, a desktop GPU a large one.
+  Shares are recomputed when devices join or leave. Averaging is weighted by points trained, so unequal shares are handled.
 - PyTorch is the source of truth for the model. Direction is a general PyTorch → WebGPU path ("C3"), not hand-written models.
 - Host language: Python (needed to run PyTorch export).
 - Transport (details in plans.md, under Contracts): control messages over one WebSocket (WSS) per device;
@@ -32,9 +36,8 @@ When an assumption gets confirmed or overturned, move or edit it here.
 - The optimizer step is captured inside the exported graph, so devices just run the graph and need no optimizer logic.
 - Graph capture uses `make_fx` + `torch.func.grad`, broken down to PyTorch's core ATen ops. Pin the `torch` version.
 - Weights are named as in `state_dict`, stored as float32.
-- The host owns the dataset (distributed compute, not privacy). Each device gets its slice when it joins,
-  keeps it on the GPU, and only gets a new slice when devices join or leave. A round sends only the weights.
-  (Replaces the earlier "re-split every round", which resends all the data each round.)
+- Each device keeps its slice on the GPU and only gets a new slice when devices join or leave.
+  A round sends only the weights.
 - Each of the N local steps uses a different minibatch from the device's slice.
 - Self-signed certificate; each device clicks through Chrome's warning once.
 - The graph is fetched once per session, a data slice on join or reshard, and the weights every round.

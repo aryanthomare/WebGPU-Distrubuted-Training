@@ -61,6 +61,8 @@ touchpoints, and how it's tested on its own.
                        └───────▲────────┘       └──────▲───────┘
                                └──── M10 Data pipeline ┘
                           (host: adapt + shard; device: store + feed batches)
+
+  M11 Experiment runner + metrics (Python): wraps M7. Config in → run → per-round, per-device log out.
 ```
 
 | Module | Takes in → gives out | Tested on its own by |
@@ -75,6 +77,7 @@ touchpoints, and how it's tested on its own.
 | **M8 Device agent** (JS) | Capability check, connection, job → M5 → result | Against a stub coordinator |
 | **M9 Dashboard** | Coordinator state → what you see | Visually |
 | **M10 Data pipeline** (Py + JS) | Host: dataset → arrays that match the IR's batch inputs → slice per device. Device: keep the slice on the GPU, feed a minibatch to each of the N steps | Host half via simulated devices (M7 tests); device half via M5 offline tests |
+| **M11 Experiment runner + metrics** (Py) | Run config (model, data split, algorithm, N, rounds, seed) → runs M7 → a log of per-round, per-device metrics (loss, accuracy, GPU time, transfer bytes/time, dropoffs) plus torch version and device info | Same config + seed with simulated devices gives the same log |
 
 **M3 is the key piece:** one small Python interpreter tests the exporter, provides the expected answers for kernels,
 powers the simulated devices, and does live verification.
@@ -83,14 +86,15 @@ powers the simulated devices, and does live verification.
 0. **Specs:** IR (including batch inputs), protocol (control messages + bulk endpoints), tensor encoding.
 1. **Python only:** M2 + M3. The spiral MLP exports to IR, and the interpreter matches eager PyTorch.
 2. **Browser only, on localhost:** M4 + M5 + the M10 device half (batch feeder). The runtime runs the saved IR and matches M3.
-3. **Python only, alongside 1–2:** M7 + the M10 host half (shard assignment, data slices served over HTTPS bulk) with simulated devices, including averaging and dropoffs.
+3. **Python only, alongside 1–2:** M7 + the M10 host half (shard assignment, data slices served over HTTPS bulk) with simulated devices, including averaging and dropoffs. M11 starts here, so every run is logged from day one.
 4. **Joining the tracks:** M8 plus the LAN, with real laptops.
 5. **M9** and live verification against M3.
 
 ## Suggested folder layout
 ```
 spec/      ir.md, protocol.md, encoding.md
-host/      exporter/, interp/, coordinator/, data/
+host/      exporter/, interp/, coordinator/, data/, experiments/
+runs/      one folder per run: config + metrics log (not committed)
 device/    kernels/, runtime/, agent/, data/
 dashboard/
 fixtures/  exported graphs + expected outputs shared by Python and JS tests
