@@ -46,6 +46,12 @@ When an assumption gets confirmed or overturned, move or edit it here.
 - **Swappable round strategy:** M7's round logic sits behind one small interface (plan what each device gets,
   collect results, combine into new global weights). Federated averaging is the first implementation;
   the run config picks the strategy so M11 can compare them. Other algorithms are parked in [future.md](future.md).
+- **Reproducibility = record and replay.** Every run logs exactly what happened: which samples went to which
+  device each round, chunk sizes, dropoffs, plus seed, torch version and device info. A replay mode re-runs
+  that schedule in Python with M3 (no browsers) and should reach the same final weights within GPU rounding.
+- **Deterministic mode via timing override.** A config switch replaces the measured timings fed into the sizing
+  formula with fixed values (the same for every device by default, or set per device). The sizing code is
+  unchanged, so chunk sizes become fixed and a run can be repeated on real hardware without timing noise.
 - **Probe every round** (no skipping rounds).
 - **Fixed batch size B for every device**, set in the run config (e.g. 8). The probe is exactly one batch
   (one step of B samples); chunks are whole batches, so N = chunk ÷ B. One exported graph serves every device.
