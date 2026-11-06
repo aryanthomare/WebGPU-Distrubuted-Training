@@ -41,6 +41,9 @@ When an assumption gets confirmed or overturned, move or edit it here.
   federated averaging. Because every chunk is drawn at random from the same pool, the bias toward devices that
   take more local steps (FedNova's "objective inconsistency") is small.
 - **Probe every round** (no skipping rounds).
+- **Fixed batch size B for every device**, set in the run config (e.g. 8). The probe is exactly one batch
+  (one step of B samples); chunks are whole batches, so N = chunk ÷ B. One exported graph serves every device.
+  Variable batch sizes are parked in [future.md](future.md).
 - **Probe samples are real training.** They're drawn from the same pool as chunks, the device keeps the
   weight updates and continues the main chunk from them, and they count toward the samples it trained on.
 - PyTorch is the source of truth for the model. Direction is a general PyTorch → WebGPU path ("C3"), not hand-written models.

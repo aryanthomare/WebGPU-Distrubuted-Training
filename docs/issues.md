@@ -9,7 +9,6 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
     async updates, different local step counts later) so they can be compared on the same hardware?
   - Reproducibility: fixed seeds, recording torch version and device info with each run.
 - **B2. Round cycle: probe → size → train → average (follows from B).**
-  - Does N scale only through step count, or can batch size scale too?
   - Config values: probe size (5–10) and target round time.
   - Device memory limits cap chunk size, separate from speed.
   - Pipelining: can the next chunk download while the current one trains, so transfer time is hidden?

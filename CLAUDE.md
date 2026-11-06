@@ -11,6 +11,8 @@ Work through the open questions in `docs/issues.md`, starting with the top-level
 - `docs/plans.md`: vision, contracts, modules (M1–M11), build order, sub-projects, status checklist.
 - `docs/assumptions.md`: **Decided** (user confirmed) vs **Assumed** (Claude's default, unconfirmed), plus research facts.
 - `docs/issues.md`: open questions and risks.
+- `docs/future.md`: ideas deliberately parked for later, each with why it was parked and what would bring it back.
+  When the user sets an idea aside for later, add it here instead of dropping it.
 
 Keep them in sync:
 - When a question is answered, record it under Decided in assumptions.md and remove it from issues.md.
