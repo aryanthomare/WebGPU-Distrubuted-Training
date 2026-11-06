@@ -1,0 +1,131 @@
+# IR spec (graph format)
+
+**Status:** draft v0. **Written by:** M2 Exporter (Python). **Read by:** M3 Reference interpreter (Python),
+M5 Runtime (JS). Tensor dtypes and bytes: [encoding.md](encoding.md). Concepts: [docs/concepts.md](../docs/concepts.md).
+
+## New choices this draft makes (review these)
+Everything else follows decisions already in [docs/assumptions.md](../docs/assumptions.md).
+1. **Tagged values in arguments:** a tensor reference is `{"ref": "name"}`, so it can never be confused with a
+   literal. Non-finite floats are `{"float": "inf"}` / `"-inf"` / `"nan"`, and dtypes are `{"dtype": "float32"}`.
+2. **Device-only keyword arguments are dropped** by the exporter (`device`, `layout`, `pin_memory`,
+   `memory_format`) after checking they hold their defaults. Anything else is an export error.
+3. **A top-level `ops` list** names every distinct op in the graph, so a device can report unsupported ops
+   right after loading, before it allocates anything.
+4. **No in-place ops:** the graph is purely functional. Every node writes a new tensor.
+
+## What a graph is
+One training step for one batch: **params + batch + hyperparams in → new params + loss out**. The runtime runs it
+N times per chunk, feeding each step's new params into the next ([assumptions.md](../docs/assumptions.md)).
+A graph holds no tensor values. Weights and data arrive separately as tensor sets ([encoding.md](encoding.md)).
+
+## Top level
+```json
+{
+  "format": "wgdt-ir",
+  "version": 1,
+  "torch_version": "2.13.0",
+  "batch_size": 8,
+  "inputs":  [ ... ],
+  "nodes":   [ ... ],
+  "outputs": [ ... ],
+  "ops":     ["aten._log_softmax.default", "aten.addmm.default", "..."]
+}
+```
+| Field | Meaning |
+|---|---|
+| `format`, `version` | Always `"wgdt-ir"`; version 1 for this spec |
+| `torch_version` | The torch version that traced it (pinned 2.13.0) |
+| `batch_size` | B. Every batch input's first dimension equals B |
+| `inputs` | The graph's inputs, in call order |
+| `nodes` | Operations in **execution order** (a valid topological order) |
+| `outputs` | What the step returns |
+| `ops` | The sorted, distinct `op` values used in `nodes` |
+
+## Inputs
+```json
+{"name": "p_1",  "role": "param", "state_dict": "0.weight", "dtype": "float32", "shape": [16, 2]}
+{"name": "x_1",  "role": "batch", "batch_name": "x",        "dtype": "float32", "shape": [8, 2]}
+{"name": "y_1",  "role": "batch", "batch_name": "y",        "dtype": "int64",   "shape": [8]}
+{"name": "lr_1", "role": "hyper", "hyper_name": "lr",       "dtype": "float32", "shape": []}
+```
+| Role | Filled from | Link field |
+|---|---|---|
+| `param` | the weights tensor set; after step 1, the previous step's output | `state_dict`: the key in the weights set |
+| `batch` | the next B rows of the chunk (or the probe batch) | `batch_name`: the tensor name in the chunk set |
+| `hyper` | a value in the `job` message ([protocol.md](protocol.md)), as a scalar tensor | `hyper_name`: the key in the job's `hyper` object |
+
+`name` is the graph's internal name (from the tracer). The link fields are the names the outside world uses.
+
+## Nodes
+```json
+{"name": "addmm", "op": "aten.addmm.default",
+ "args": [{"ref": "p_2"}, {"ref": "x_1"}, {"ref": "permute"}], "kwargs": {},
+ "out": {"dtype": "float32", "shape": [8, 16]}}
+```
+- `name`: unique across inputs and nodes.
+- `op`: the ATen op with its overload, `aten.<op>.<overload>`, exactly as traced. Its meaning is PyTorch's. M3 runs it
+  as `torch.ops.aten.<op>.<overload>`, and M5 maps it to a kernel.
+- `args` and `kwargs`: values, encoded as below.
+- `out`: the dtype and shape of the single output. Shapes are always concrete integers.
+
+### Values in `args` / `kwargs`
+| Value | JSON | Example from the spiral graph |
+|---|---|---|
+| tensor | `{"ref": "<name>"}` | `{"ref": "addmm_1"}` |
+| int, bool | number / `true` / `false` | `1`, `false` (`_log_softmax(x, 1, false)`) |
+| finite float | number | `-1.0` (`scatter.value`) |
+| non-finite float | `{"float": "inf" \| "-inf" \| "nan"}` | (attention masks, later) |
+| list | JSON array | `[1, 0]` (`permute`), `[]` (`sum` over all dims) |
+| none | `null` | |
+| dtype | `{"dtype": "<name>"}` | `{"dtype": "float32"}` (`_to_copy`) |
+
+Allowed dtypes are the logical dtypes of [encoding.md](encoding.md): `float32`, `int32`, `int64`, `bool`
+(`uint8` reserved). On the GPU they follow the encoding rules (int64 → int32, bool → u32).
+
+### Exporter rules (export fails otherwise)
+- No in-place or `out=` ops, and no random ops. No buffers updated that aren't params (dropout and batchnorm are refused).
+- Device-only kwargs (`device`, `layout`, `pin_memory`, `memory_format`) are dropped only if they hold their defaults
+  (`cpu`, `strided`, `False`, `preserve_format` / `contiguous_format`).
+- Multi-output ops (Python `operator.getitem` nodes) are refused in version 1. None appear in the spiral graph.
+- Every int constant and shape fits in int32.
+
+## Outputs
+```json
+{"ref": "sub_2", "role": "param", "replaces": "p_1"}
+{"ref": "div",   "role": "loss"}
+```
+- Each `param` input is replaced by exactly one `param` output, with the same dtype and shape.
+- Exactly one `loss` output: `float32`, shape `[]`.
+
+## Running a graph (M3 and M5 must agree)
+1. Check `format` and `version`, and that every entry in `ops` is supported. If not, report all unsupported ops at once.
+2. Bind the inputs: params from the weights set (step 1) or the previous step's outputs; batch inputs from the
+   next B rows of the chunk; hypers from the job.
+3. Run the nodes in order. Each one reads earlier values and writes a new tensor.
+4. Collect the outputs. The `param` outputs become the next step's `param` inputs; record `loss`.
+5. Repeat for N steps. Return the final params (as a weights set) and the losses.
+
+## Validation (M3 checks every graph it loads)
+Names are unique; every `ref` points to an input or an earlier node; every dtype is allowed; every shape is concrete;
+`ops` equals the set of node ops; the outputs follow the rules above; batch inputs' first dimension equals `batch_size`.
+
+## Example
+The spiral MLP's step (from the tracing spike): 7 inputs (4 params, `x`, `y`, `lr`), 62 nodes, 21 ops, 5 outputs.
+The first nodes:
+```json
+{"name": "permute", "op": "aten.permute.default", "args": [{"ref": "p_1"}, [1, 0]], "kwargs": {}, "out": {"dtype": "float32", "shape": [2, 16]}}
+{"name": "addmm",   "op": "aten.addmm.default",   "args": [{"ref": "p_2"}, {"ref": "x_1"}, {"ref": "permute"}], "kwargs": {}, "out": {"dtype": "float32", "shape": [8, 16]}}
+{"name": "tanh",    "op": "aten.tanh.default",    "args": [{"ref": "addmm"}], "kwargs": {}, "out": {"dtype": "float32", "shape": [8, 16]}}
+{"name": "_to_copy","op": "aten._to_copy.default","args": [{"ref": "sum_1"}], "kwargs": {"dtype": {"dtype": "float32"}}, "out": {"dtype": "float32", "shape": []}}
+```
+
+## Tests
+`fixtures/ir/spiral_mlp/` holds the exported graph, a weights set, one probe batch, and the expected weights and loss
+after 1 step and after N steps, all produced by eager PyTorch. Checks:
+- M3 loads and validates the graph and matches eager PyTorch exactly.
+- M5 matches within the verification tolerance ([assumptions.md](../docs/assumptions.md)).
+- For each op, the kernel tests use torch-generated inputs and outputs ([encoding.md](encoding.md) format).
+
+## Versioning
+`version` changes when the structure changes (for example adding multi-output ops or new roles such as buffers).
+A new op is **not** a version change: it's just a new name in `ops` that older runtimes report as unsupported.
