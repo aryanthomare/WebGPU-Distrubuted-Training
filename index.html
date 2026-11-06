@@ -1,0 +1,108 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>WebGPU PoC</title>
+<style>body{font:14px monospace;padding:16px;background:#111;color:#ddd}button{font:inherit;padding:6px 12px}</style>
+</head>
+<body>
+<h3>WebGPU matmul proof of concept</h3>
+<label>N = <input id="n" type="number" value="512" step="64" min="64"></label>
+<button id="run">Run</button>
+<pre id="out"></pre>
+<script type="module">
+const out = document.getElementById('out');
+const log = (s) => (out.textContent += s + '\n');
+
+if (!navigator.gpu) {
+  log('WebGPU not available. Use Chrome/Edge 113+ over http://localhost.');
+  throw new Error('no webgpu');
+}
+const adapter = await navigator.gpu.requestAdapter();
+if (!adapter) { log('No GPU adapter found.'); throw new Error('no adapter'); }
+const device = await adapter.requestDevice();
+const info = adapter.info || {};
+log(`GPU: ${info.vendor || '?'} ${info.architecture || ''} ${info.description || ''}`);
+
+// C = A * B, all N x N row-major f32. One thread per output element.
+const shader = device.createShaderModule({ code: `
+  @group(0) @binding(0) var<storage, read> A: array<f32>;
+  @group(0) @binding(1) var<storage, read> B: array<f32>;
+  @group(0) @binding(2) var<storage, read_write> C: array<f32>;
+  @group(0) @binding(3) var<uniform> N: u32;
+  @compute @workgroup_size(8, 8)
+  fn main(@builtin(global_invocation_id) id: vec3u) {
+    if (id.x >= N || id.y >= N) { return; }
+    var sum = 0.0;
+    for (var k = 0u; k < N; k++) { sum += A[id.y * N + k] * B[k * N + id.x]; }
+    C[id.y * N + id.x] = sum;
+  }`});
+const pipeline = device.createComputePipeline({ layout: 'auto', compute: { module: shader, entryPoint: 'main' } });
+
+async function gpuMatmul(a, b, n) {
+  const bytes = n * n * 4;
+  const mk = (usage, data) => {
+    const buf = device.createBuffer({ size: data ? data.byteLength : bytes, usage });
+    if (data) device.queue.writeBuffer(buf, 0, data);
+    return buf;
+  };
+  const S = GPUBufferUsage;
+  const bufA = mk(S.STORAGE | S.COPY_DST, a);
+  const bufB = mk(S.STORAGE | S.COPY_DST, b);
+  const bufC = mk(S.STORAGE | S.COPY_SRC);
+  const bufN = mk(S.UNIFORM | S.COPY_DST, new Uint32Array([n, 0, 0, 0]));
+  const read = mk(S.MAP_READ | S.COPY_DST);
+
+  const bind = device.createBindGroup({
+    layout: pipeline.getBindGroupLayout(0),
+    entries: [bufA, bufB, bufC, bufN].map((buffer, binding) => ({ binding, resource: { buffer } })),
+  });
+  const enc = device.createCommandEncoder();
+  const pass = enc.beginComputePass();
+  pass.setPipeline(pipeline);
+  pass.setBindGroup(0, bind);
+  pass.dispatchWorkgroups(Math.ceil(n / 8), Math.ceil(n / 8));
+  pass.end();
+  enc.copyBufferToBuffer(bufC, 0, read, 0, bytes);
+  device.queue.submit([enc.finish()]);
+
+  await read.mapAsync(GPUMapMode.READ);
+  const result = new Float32Array(read.getMappedRange().slice(0));
+  read.unmap();
+  [bufA, bufB, bufC, bufN, read].forEach((b) => b.destroy());
+  return result;
+}
+
+function cpuMatmul(a, b, n) {
+  const c = new Float32Array(n * n);
+  for (let i = 0; i < n; i++)
+    for (let k = 0; k < n; k++) {
+      const aik = a[i * n + k];
+      for (let j = 0; j < n; j++) c[i * n + j] += aik * b[k * n + j];
+    }
+  return c;
+}
+
+document.getElementById('run').onclick = async () => {
+  const n = Math.max(1, parseInt(document.getElementById('n').value) | 0);
+  const rand = () => Float32Array.from({ length: n * n }, () => Math.random() * 2 - 1);
+  const a = rand(), b = rand();
+
+  let t = performance.now();
+  const g = await gpuMatmul(a, b, n);
+  const gpuMs = performance.now() - t;
+
+  t = performance.now();
+  const c = cpuMatmul(a, b, n);
+  const cpuMs = performance.now() - t;
+
+  let maxErr = 0;
+  for (let i = 0; i < g.length; i++) maxErr = Math.max(maxErr, Math.abs(g[i] - c[i]));
+  // f32 sums of N terms drift a little between GPU and CPU ordering
+  const ok = maxErr < 1e-3 * n;
+  log(`N=${n}  GPU ${gpuMs.toFixed(1)} ms (incl. upload/readback)  CPU ${cpuMs.toFixed(1)} ms  maxErr ${maxErr.toExponential(2)}  ${ok ? 'MATCH' : 'MISMATCH'}`);
+};
+log('Ready. Click Run.');
+</script>
+</body>
+</html>
