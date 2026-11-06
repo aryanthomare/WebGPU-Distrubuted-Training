@@ -146,6 +146,15 @@ When an assumption gets confirmed or overturned, move or edit it here.
   bulk (IR, probe batches, data chunks, weights) over plain HTTPS `GET`/`POST`, addressed by content ID. Same tensor encoding on both.
   One host server process serves page, WebSocket and bulk. Star layout, TCP/TLS only, no raw UDP.
   Picked so the LAN setup uses the same technologies as a later internet deployment.
+- **Bulk objects and uploads (M6):**
+  - Content ID = SHA-256 of the object's bytes. All downloadable objects (graph, weights, probe batches, chunks)
+    are immutable and served at `GET /obj/<sha256>`, safely cacheable.
+  - Hashes are checked both ways: the device hashes every download (`crypto.subtle.digest`) and rejects mismatches;
+    the host hashes every upload.
+  - `welcome` gives each device a random session token. Uploads go to `POST /upload/<round>` with the token in a
+    header; the response is the content ID, which the device puts in its `result`. Not authentication, just linking
+    the upload to the WebSocket session.
+  - Rejected uploads: `409` for a round that isn't current or a device not in it, `401` for an unknown token. Both logged.
 - First target: own devices on the local network. Authentication is out of scope for now.
 - Dropoffs: ping every 5 s, 10 s round deadline, average whatever arrived, ignore updates from old rounds,
   rejoining clients take part from the next round.

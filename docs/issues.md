@@ -11,9 +11,7 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 
 ## Contracts
 **Protocol spec (M6)**
-- Exact fields for each control message, and the URL scheme for bulk objects.
-- Content ID: which hash (e.g. SHA-256), and does the device check it?
-- Uploads: how a `POST` is tied to a device and round, and what the host does with uploads from an old round.
+- Exact fields for each control message (written when drafting the protocol spec).
 - Later, not for the proof of concept: resumable transfers (HTTP Range), compression (float16, weight deltas), WebTransport for control.
 
 ## By module
