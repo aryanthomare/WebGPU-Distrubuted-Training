@@ -171,6 +171,20 @@ When an assumption gets confirmed or overturned, move or edit it here.
 - The graph is fetched once per session; the probe batch, a data chunk and the weights every round.
 - The existing `index.html` stays as the first proof of concept.
 
+## Tracing spike results (2026-11-06, torch 2.13.0, Python 3.14)
+- `make_fx` + `grad_and_value` + core ATen decompositions traces the whole spiral-MLP step (forward, loss,
+  backward, SGD update) into **one flat graph: 62 op nodes, 21 distinct ops**. Running the traced graph matches
+  eager PyTorch (max weight difference 3.7e-9). The capture approach works.
+- Core decompositions break big ops into small ones: cross-entropy becomes `_log_softmax` + `gather`/`scatter` +
+  `ne`/`where` (masking for `ignore_index`) + `sum`/`div`; `tanh_backward` becomes `mul`/`sub` (1 − tanh²).
+  So the real graph is longer than the sketch in concepts.md, but uses simpler kernels.
+- **The 21 ops (first kernel list for M4):** `_log_softmax`, `_to_copy`, `addmm`, `div.Tensor`, `exp`, `full_like`,
+  `gather`, `mm`, `mul.Tensor`, `ne.Scalar`, `neg`, `permute`, `scalar_tensor`, `scatter.value`, `squeeze.dims`,
+  `sub.Tensor`, `sum.dim_IntList`, `tanh`, `unsqueeze`, `view`, `where.self`.
+- **dtypes seen:** float32, int64 (labels, a count of valid labels; covered by the int64 → int32 rule) and **bool**
+  (outputs of `ne`, used by `where`). No random ops.
+- Layout ops (`permute`, `view`, `squeeze`, `unsqueeze`) are 9 + 2 + 1 + 2 = 14 of the 62 nodes.
+
 ## Known facts (from research, 2026-11)
 - No off-the-shelf PyTorch → WebGPU **training** path exists.
 - ONNX Runtime Web supports in-browser training, but it appears to run on the CPU (WebAssembly) only; its WebGPU support is for inference.

@@ -5,6 +5,12 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 
 ## Top-level (answer first, they shape everything)
 
+## From the tracing spike
+- **Pin torch 2.13.0** (what's installed and what the spike used), or move to the latest (2.15.0) before writing specs?
+- **bool tensors:** WGSL can't put `bool` in GPU storage buffers. Rule like int64: store bool as u32 (0/1), IR keeps `bool`?
+- **Layout ops** (`permute`, `view`, `squeeze`, `unsqueeze`): run them as real copy kernels (simple), or as zero-copy
+  "views" that only change shape/stride metadata (faster, but every kernel must then handle strides)?
+
 ## Contracts
 **Protocol spec (M6)**
 - Exact fields for each control message (written when drafting the protocol spec).
@@ -16,8 +22,8 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   like the weights, reset each round, or kept per device? Averaging it roughly triples transfer for Adam.
 
 **M4 Kernels / M5 Runtime**
-- First op set comes from the tracing spike (build order step 0). Plan for growing it: each new model's trace
-  lists the ops it needs; missing ones become new kernels with torch-generated expected outputs.
+- Plan for growing the op set: each new model's trace lists the ops it needs; missing ones become new kernels
+  with torch-generated expected outputs. (First 21 ops: see spike results in assumptions.md.)
 - Measure later: at what model size does a laptop or phone run out of GPU memory?
 - Check once running: how much does Chrome slow a worker's WebGPU work when its tab is hidden? (Sizing absorbs it either way.)
 - Check: does the `webgpu` npm package run on this Windows machine (and the Mac)? Fall back to Playwright + headless Chrome if not.

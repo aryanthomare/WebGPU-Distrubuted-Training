@@ -49,7 +49,9 @@ UPDATE   (SGD: weight = weight − lr × gradient)
 
 OUTPUTS  new_w1 new_b1 new_w2 new_b2 (params), loss
 ```
-About 25 nodes using around 12 distinct operation types. The distinct types (`addmm`, `tanh`, `tanh_backward`,
+About 25 nodes using around 12 distinct operation types. (The real trace from the spike is longer, 62 nodes
+and 21 ops, because PyTorch's core decompositions split the loss and `tanh_backward` into smaller pieces;
+see the spike results in assumptions.md.) The distinct types (`addmm`, `tanh`, `tanh_backward`,
 `mm`, `sum`, `sub`, `mul`, …) are the kernels M4 has to write.
 
 ### What it looks like in our JSON IR (sketch, not the spec)

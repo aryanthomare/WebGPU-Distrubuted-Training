@@ -128,5 +128,6 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
 - [x] `index.html`: single-page WebGPU matmul proof of concept (GPU vs CPU check).
 - [x] Module breakdown and contracts.
 - [x] Transport: WebSocket control + HTTPS bulk.
-- [ ] Answer the top questions in [issues.md](issues.md) (A, B, C).
+- [x] Answer the top questions (A–D) and the design questions for the proof of concept.
+- [x] Tracing spike: `make_fx` captures the full step (62 nodes, 21 ops), matches eager PyTorch.
 - [ ] Specs: IR, protocol, tensor encoding.
