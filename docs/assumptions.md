@@ -15,6 +15,7 @@ When an assumption gets confirmed or overturned, move or edit it here.
 - Evolution path: the simple MLP exists to build and prove the web architecture. The system then grows to
   handle more complex models, so nothing in the architecture may be MLP-specific.
 - First model after the MLP: a basic CNN on MNIST (conv + pooling + linear head, 28×28 grayscale digits).
+  It's the **next milestone**, not part of the proof of concept, which is the spiral MLP only.
 - Purpose: a **research project**. Use the distributed hardware already available (own laptops/desktops,
   browser as the cross-platform way to reach their GPUs) and dig into how distributed training behaves.
   Measuring and comparing runs matters as much as getting training to work.

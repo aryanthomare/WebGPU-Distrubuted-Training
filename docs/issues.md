@@ -14,7 +14,8 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   - Pipelining: can the next chunk download while the current one trains, so transfer time is hidden?
 - **C. Trust (later).** First target is decided: own devices on the LAN, no authentication. Still open: will strangers' devices
   ever join? If so they need authentication, verification and protection against bad weight updates.
-- **D. Proof-of-concept done criteria.** Proposal in [plans.md](plans.md). Confirm or change.
+- **D. Proof-of-concept done criteria.** Scope decided (spiral MLP only; MNIST CNN is next milestone).
+  The five criteria in [plans.md](plans.md) are still to confirm, including the ~20% round-time bar.
 
 ## Contracts
 **IR spec (M1)**

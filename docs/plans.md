@@ -114,10 +114,13 @@ fixtures/  exported graphs + expected outputs shared by Python and JS tests
 4. **Performance.** Reusing GPU memory, fusing kernels, float16, downloading the next chunk while the current one trains.
 5. **Phones**, then reusing the runtime for distributed inference.
 
-## Proof-of-concept "done" (proposed, see issues D)
-- 2 laptops + host train the spiral MLP to over 95% accuracy.
-- Device GPU results match PyTorch (M3) within tolerance.
-- Pulling a laptop mid-round doesn't stop training.
+## Proof-of-concept "done" (criteria proposed, see issues D)
+Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-project 2), not part of the proof of concept.
+1. **Training works:** 2 laptops + host train the spiral MLP to over 95% accuracy.
+2. **GPU is correct:** device GPU results match PyTorch (M3) within float32 rounding.
+3. **Sizing works:** with a fast and a slow device, per-round sizing brings their round times within ~20% of each other from round 2.
+4. **Dropoffs work:** closing a laptop's tab mid-round doesn't stop training; its chunk returns to the pool; it rejoins on reconnect.
+5. **Runs are logged:** M11 writes a per-round, per-device metrics log for the run.
 
 ## Status
 - [x] `index.html`: single-page WebGPU matmul proof of concept (GPU vs CPU check).
