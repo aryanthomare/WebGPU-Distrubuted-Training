@@ -67,6 +67,15 @@ host's certificate from it, so Chrome shows no warning at all.
 
 **Brings it back:** tired of the warnings, or phones joining (where clicking through warnings is clumsier).
 
+## Pipelining transfers with training
+**Idea:** hide transfer time by downloading data while the GPU is busy.
+
+**Why it's parked:** in the probe → size → train cycle, the chunk size depends on the probe result, so the
+next chunk can't simply be prefetched. Options for later: send the chunk's first part speculatively during
+the probe, or start the next round's probe data download while the current chunk trains.
+
+**Brings it back:** M11 logs showing network time is a large share of round time (likely with MNIST and bigger models).
+
 ## Other round strategies
 **Idea:** more implementations of M7's swappable round strategy, compared against federated averaging with M11:
 - **FedNova-style step normalisation:** scale each device's weight change by its step count before averaging,

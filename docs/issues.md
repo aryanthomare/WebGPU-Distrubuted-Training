@@ -5,15 +5,11 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 
 ## Top-level (answer first, they shape everything)
 - **B2. Round cycle: probe → size → train → average (follows from B).**
-  - Config values: probe size (5–10) and target round time.
-  - Device memory limits cap chunk size, separate from speed.
-  - Pipelining: can the next chunk download while the current one trains, so transfer time is hidden?
+  - Default target round time (probe size is one batch, B, so that's set by the batch size).
 - **C. Trust (later).** First target is decided: own devices on the LAN, no authentication. Still open: will strangers' devices
   ever join? If so they need authentication, verification and protection against bad weight updates.
 
 ## Contracts
-**IR spec (M1)**
-
 **Protocol spec (M6)**
 - Exact fields for each control message, and the URL scheme for bulk objects.
 - Content ID: which hash (e.g. SHA-256), and does the device check it?
@@ -26,13 +22,11 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   like the weights, reset each round, or kept per device? Averaging it roughly triples transfer for Adam.
 
 **M4 Kernels / M5 Runtime**
-- First op set and the plan for growing it.
-- GPU memory needs: at what model size does a laptop or phone run out?
+- First op set comes from the tracing spike (build order step 0). Plan for growing it: each new model's trace
+  lists the ops it needs; missing ones become new kernels with torch-generated expected outputs.
+- Measure later: at what model size does a laptop or phone run out of GPU memory?
 - Check once running: how much does Chrome slow a worker's WebGPU work when its tab is hidden? (Sizing absorbs it either way.)
 - Check: does the `webgpu` npm package run on this Windows machine (and the Mac)? Fall back to Playwright + headless Chrome if not.
-
-**M7 Coordinator**
-- Per-device work sizing: see B2.
 
 **M10 Data pipeline**
 - MNIST encoding: send images as uint8 and convert to float on the GPU, or as float32? The 60k training images
