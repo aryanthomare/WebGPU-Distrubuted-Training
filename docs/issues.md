@@ -44,8 +44,6 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 - Stable device ID across reconnects?
 
 **M10 Data pipeline**
-- How minibatches are selected within a chunk: the runtime moves through it, or the graph takes a batch index?
-  (Shuffle order is the host's job: it samples chunks without replacement.)
 - MNIST encoding: send images as uint8 and convert to float on the GPU, or as float32? The 60k training images
   are ~47 MB as uint8 vs ~188 MB as float32, before splitting across devices. Needs uint8 in the tensor encoding spec.
 
