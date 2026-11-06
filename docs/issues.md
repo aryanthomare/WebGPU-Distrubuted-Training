@@ -9,11 +9,7 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
     async updates, different local step counts later) so they can be compared on the same hardware?
   - Reproducibility: fixed seeds, recording torch version and device info with each run.
 - **B2. Round cycle: probe → size → train → average (follows from B).**
-  - Measure latency and compute separately (device reports GPU time; host measures send → result)
-    so M11 can log both and the sizing uses both.
   - Does N scale only through step count, or can batch size scale too?
-  - What exactly the client reports as performance: GPU compute time only, or the whole round including
-    downloads/uploads? (GPU-only says how fast the GPU is; whole round says whether it meets the deadline.)
   - Config values: probe size (5–10) and target round time.
   - Device memory limits cap chunk size, separate from speed.
   - Pipelining: can the next chunk download while the current one trains, so transfer time is hidden?

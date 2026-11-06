@@ -32,6 +32,8 @@ When an assumption gets confirmed or overturned, move or edit it here.
 - **Sizing model:** a device's round time = fixed cost + per-sample cost × samples. Both numbers are fitted
   from two very different sizes each round: the probe and the previous round's main chunk. Chunk size is then
   solved for the target round time. (A tiny probe alone is dominated by fixed costs and would misjudge speed.)
+  - **Which time:** the host-measured whole round (send → result, including downloads, training and upload) drives
+    sizing, so network delay lands in the fixed cost. The device also reports pure GPU time, logged by M11 to split compute from network.
   - **First round:** no previous chunk, so the first chunk is sized from the probe alone. Round 2 onward uses the fit.
   - **No smoothing:** sizing always uses the latest measurements, so it follows actual current performance.
     A one-off hiccup costs one uneven round and the next measurement corrects it.
