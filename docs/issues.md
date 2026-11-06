@@ -14,8 +14,6 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 ## Contracts
 **IR spec (M1)**
 - float32 only, or float16 too?
-- **int64 → int32.** PyTorch uses int64 (class labels for the loss, index tensors) but WGSL has no 64-bit integers.
-  Rule: store and compute int64 as int32, exporter refuses values that don't fit? Any ops where that breaks?
 
 **Protocol spec (M6)**
 - Exact fields for each control message, and the URL scheme for bulk objects.

@@ -71,6 +71,9 @@ When an assumption gets confirmed or overturned, move or edit it here.
 - **The graph is exactly one training step:** inputs are params + one batch of B samples (+ hyperparams),
   outputs are new params + loss. The runtime runs it N times on the GPU, pointing the batch input at the next
   B samples of the chunk and feeding each step's new params into the next. The graph never depends on N or chunk size.
+- **int64 is stored and computed as int32.** The IR keeps the original dtype (`int64`) so M3/PyTorch see what
+  they expect; the tensor encoding sends int32 and kernels use `i32`. The exporter refuses constants/shapes
+  outside the int32 range. Only breaks for tensors over ~2 billion elements.
 - PyTorch is the source of truth for the model. Direction is a general PyTorch → WebGPU path ("C3"), not hand-written models.
 - Host language: Python (needed to run PyTorch export).
 - Transport (details in plans.md, under Contracts): control messages over one WebSocket (WSS) per device;
