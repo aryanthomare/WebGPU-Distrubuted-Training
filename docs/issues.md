@@ -22,7 +22,8 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 
 ## By module
 **M2 Exporter**
-- Optimizer inside the graph, or applied by the device?
+- Later (more-ops sub-project): with a stateful optimizer like Adam, is optimizer state averaged across devices
+  like the weights, reset each round, or kept per device? Averaging it roughly triples transfer for Adam.
 - Which capture tool: `make_fx`, `torch.export` or AOTAutograd? Each trades stability against what it can capture.
 - Random ops (dropout), changing shapes, batchnorm running statistics: how to represent them?
 

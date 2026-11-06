@@ -68,6 +68,9 @@ When an assumption gets confirmed or overturned, move or edit it here.
   (weights, data) never inside it: they're separate bulk objects in the binary tensor encoding. Rules:
   a `version` field from day one; `NaN`/`±Infinity` written as strings (`"nan"`, `"inf"`, `"-inf"`);
   only small constants and shapes in JSON. Gaps we cover ourselves: a graph-to-diagram script and a schema check in M3.
+- **The optimizer step is inside the exported graph** (forward, loss, backward and weight update), so devices
+  just run the graph and need no optimizer code. Gradients never leave the device; only final weights are sent
+  at the end of a round. Stateful optimizers (momentum, Adam) add their state as extra graph inputs/outputs.
 - **The graph is exactly one training step:** inputs are params + one batch of B samples (+ hyperparams),
   outputs are new params + loss. The runtime runs it N times on the GPU, pointing the batch input at the next
   B samples of the chunk and feeding each step's new params into the next. The graph never depends on N or chunk size.
@@ -86,7 +89,6 @@ When an assumption gets confirmed or overturned, move or edit it here.
   rejoining clients take part from the next round.
 
 ## Assumed
-- The optimizer step is captured inside the exported graph, so devices just run the graph and need no optimizer logic.
 - Graph capture uses `make_fx` + `torch.func.grad`, broken down to PyTorch's core ATen ops. Pin the `torch` version.
 - Weights are named as in `state_dict`, stored as float32.
 - The host serves chunks by sampling the dataset without replacement; an epoch ends when every sample has been served.
