@@ -24,6 +24,11 @@ When an assumption gets confirmed or overturned, move or edit it here.
   Shares are recomputed when devices join or leave.
 - Capability scales **both** the data share size **and** the work per round (N local steps), so every device
   finishes a round in about the same time and slow devices don't miss the deadline.
+- Capability is **dynamic, computed by the host from client-reported performance**. A new device first gets a
+  fixed warm-up workload; after that its throughput is a moving window average of its reported speed.
+  - **N** is recomputed every round.
+  - **Data share size** is recomputed from the latest throughput every time the host sends a share.
+  - No separate benchmark step.
 - PyTorch is the source of truth for the model. Direction is a general PyTorch → WebGPU path ("C3"), not hand-written models.
 - Host language: Python (needed to run PyTorch export).
 - Transport (details in plans.md, under Contracts): control messages over one WebSocket (WSS) per device;

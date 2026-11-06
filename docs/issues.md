@@ -14,9 +14,12 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
     the problem FedNova was designed to fix). Weight by share size, by steps × batch size, or normalise each
     update by its step count? Good first experiment for M11.
   - Does N scale only through step count, or can batch size scale too?
-  - How is capability measured: reported info (GPU adapter info, memory limits) or a short benchmark at join
-    (time one training step of the actual graph)? Adapter info doesn't say how fast a GPU is.
-  - Is capability re-measured during a run (thermal throttling, other load), or only at join?
+  - What exactly the client reports as performance: GPU compute time only, or the whole round including
+    downloads/uploads? (GPU-only says how fast the GPU is; whole round says whether it meets the deadline.)
+  - What triggers sending a new data share besides join/leave: every round, or only when throughput drifts past a threshold?
+    Every round is simplest but moves data each round.
+  - Config values: warm-up workload S, window length W, target round time, and a cap on how much a device's
+    allocation can change per round (to stop it swinging back and forth).
   - Device memory limits put a hard cap on share size, separate from speed.
 - **C. Trust (later).** First target is decided: own devices on the LAN, no authentication. Still open: will strangers' devices
   ever join? If so they need authentication, verification and protection against bad weight updates.
