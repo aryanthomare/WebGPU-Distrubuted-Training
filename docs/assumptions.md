@@ -77,6 +77,8 @@ When an assumption gets confirmed or overturned, move or edit it here.
 - **The exporter refuses random ops and non-parameter state for now.** If the traced graph contains a random op
   (e.g. dropout) or updates a buffer that isn't a parameter (e.g. batchnorm running stats), export fails with a
   clear error. Parked in [future.md](future.md).
+- **The device runtime (M5) runs in a dedicated web worker,** off the page's main thread, so the tab stays
+  responsive. If Chrome slows a hidden tab, the device just measures slower and per-round sizing gives it less.
 - **The graph is exactly one training step:** inputs are params + one batch of B samples (+ hyperparams),
   outputs are new params + loss. The runtime runs it N times on the GPU, pointing the batch input at the next
   B samples of the chunk and feeding each step's new params into the next. The graph never depends on N or chunk size.
