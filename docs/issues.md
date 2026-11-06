@@ -5,12 +5,6 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 
 ## Top-level (answer first, they shape everything)
 
-## From the tracing spike
-- **Pin torch 2.13.0** (what's installed and what the spike used), or move to the latest (2.15.0) before writing specs?
-- **bool tensors:** WGSL can't put `bool` in GPU storage buffers. Rule like int64: store bool as u32 (0/1), IR keeps `bool`?
-- **Layout ops** (`permute`, `view`, `squeeze`, `unsqueeze`): run them as real copy kernels (simple), or as zero-copy
-  "views" that only change shape/stride metadata (faster, but every kernel must then handle strides)?
-
 ## Contracts
 **Protocol spec (M6)**
 - Exact fields for each control message (written when drafting the protocol spec).

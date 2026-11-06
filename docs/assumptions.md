@@ -139,6 +139,10 @@ When an assumption gets confirmed or overturned, move or edit it here.
 - **int64 is stored and computed as int32.** The IR keeps the original dtype (`int64`) so M3/PyTorch see what
   they expect; the tensor encoding sends int32 and kernels use `i32`. The exporter refuses constants/shapes
   outside the int32 range. Only breaks for tensors over ~2 billion elements.
+- **torch pinned to 2.13.0** (the version the tracing spike used).
+- **bool is stored as u32 (0/1)** on the GPU, since WGSL can't put `bool` in storage buffers. The IR keeps `bool`.
+- **Layout ops (`permute`, `view`, `squeeze`, `unsqueeze`) are plain copy kernels** for now, so every kernel only
+  sees tightly packed tensors. Zero-copy views are parked in [future.md](future.md).
 - **float32 only** for floating-point tensors. float16 is parked in [future.md](future.md).
 - PyTorch is the source of truth for the model. Direction is a general PyTorch → WebGPU path ("C3"), not hand-written models.
 - Host language: Python (needed to run PyTorch export).

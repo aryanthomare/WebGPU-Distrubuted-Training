@@ -67,6 +67,15 @@ host's certificate from it, so Chrome shows no warning at all.
 
 **Brings it back:** tired of the warnings, or phones joining (where clicking through warnings is clumsier).
 
+## Zero-copy layout ops
+**Idea:** run `permute`, `view`, `squeeze`, `unsqueeze` as views that only change shape/stride metadata instead of copying.
+
+**Why it's parked:** copies are simple and keep every kernel working on tightly packed tensors. Views mean every
+kernel has to handle strides. In the spiral MLP these are 14 of 62 nodes but on tiny tensors.
+
+**Brings it back:** the performance sub-project, or copies showing up as a real share of GPU time for bigger models.
+A cheap middle step: treat `view`/`squeeze`/`unsqueeze` on packed tensors as free (same bytes, new shape) and only copy for `permute`.
+
 ## Pipelining transfers with training
 **Idea:** hide transfer time by downloading data while the GPU is busy.
 
