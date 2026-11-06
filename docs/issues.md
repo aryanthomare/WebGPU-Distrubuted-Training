@@ -5,8 +5,6 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 
 ## Top-level (answer first, they shape everything)
 - **A2. Research setup (follows from A being a research project).**
-  - Deterministic mode still has two sources of run-to-run difference: dropoffs (which can't be controlled)
-    and the order results arrive in, since float sums depend on order. Average in a fixed order (sorted by device ID)?
 - **B2. Round cycle: probe → size → train → average (follows from B).**
   - Config values: probe size (5–10) and target round time.
   - Device memory limits cap chunk size, separate from speed.

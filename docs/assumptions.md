@@ -52,6 +52,9 @@ When an assumption gets confirmed or overturned, move or edit it here.
 - **Deterministic mode via timing override.** A config switch replaces the measured timings fed into the sizing
   formula with fixed values (the same for every device by default, or set per device). The sizing code is
   unchanged, so chunk sizes become fixed and a run can be repeated on real hardware without timing noise.
+- **Average after collecting everything:** the host waits for all results of the round, then averages them
+  in a fixed order (sorted by device ID), never as a running sum as they arrive, so arrival order can't change the result.
+  "All" means every device still in the round; the round deadline and dropoff rules still apply.
 - **Probe every round** (no skipping rounds).
 - **Fixed batch size B for every device**, set in the run config (e.g. 8). The probe is exactly one batch
   (one step of B samples); chunks are whole batches, so N = chunk ÷ B. One exported graph serves every device.
