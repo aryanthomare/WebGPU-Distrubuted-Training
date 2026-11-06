@@ -87,6 +87,14 @@ When an assumption gets confirmed or overturned, move or edit it here.
   Runs are compared with a small script/notebook that loads several run folders and plots them (part of M11).
 - **One event stream:** the coordinator emits events; M11 writes them to `events.jsonl` and the dashboard (M9)
   receives the same events live over its WebSocket, so the two can't disagree.
+- **Dashboard content (M9):**
+  1. Run header: name, state (waiting / running / paused / stopping / done), round and epoch, elapsed time,
+     join URL + QR code, Stop button.
+  2. Devices table: friendly name, GPU, status (probing / training / uploading / idle / dropped), chunk size and N,
+     round time split into network vs GPU, last verification error with failures flagged.
+  3. Charts over rounds: global test accuracy and loss; per-device round time; per-device chunk size.
+  4. Event feed: joins, dropoffs, verification failures, checkpoints.
+  5. Optional model-specific views (spiral: decision boundary over test points). The core stays model-agnostic.
 - **Run lifecycle (M7):**
   - **Start** once at least M devices have joined (run config, default 2). Later joiners take part from the next round.
   - **Stop conditions** are checked after every round, and any one ends the run: a fixed number of rounds/epochs,

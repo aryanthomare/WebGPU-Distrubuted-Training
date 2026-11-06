@@ -39,7 +39,7 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   are ~47 MB as uint8 vs ~188 MB as float32, before splitting across devices. Needs uint8 in the tensor encoding spec.
 
 **M9 Dashboard**
-- What to show (layout). Export is covered: the run folder is the export.
+- Visual layout (decide when building it; content is decided).
 
 ## Risks
 - `make_fx` / core ATen decomposition APIs aren't fully stable, so the graph can change between torch versions.
