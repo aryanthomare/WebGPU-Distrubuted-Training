@@ -1,0 +1,64 @@
+# Issues (open questions and risks)
+
+Answer one, then record the answer in [assumptions.md](assumptions.md) and delete it here.
+Module numbers (M1–M10) refer to [plans.md](plans.md).
+
+## Top-level (answer first, they shape everything)
+- **A. End goal.** What model do you eventually want to train across devices, and why browsers specifically
+  (lots of devices, hardware you already have, research, demo)? Decides how far M5, M7 and M10 must scale.
+- **B. Data ownership.** Host hands out data (distributed compute) vs data starts on devices and never
+  leaves (true federated / privacy). If devices own the data, most of M10's host half goes away and devices load their own data. Also affects M7 and verification.
+- **C. Trust.** Your own devices only, or strangers' devices? Strangers would need authentication, verification and protection against bad weight updates.
+- **D. Proof-of-concept done criteria.** Proposal in [plans.md](plans.md). Confirm or change.
+
+## Contracts
+**IR spec (M1)**
+- Use ATen op names directly, or our own smaller set that the exporter converts to? ATen is simpler; our own set keeps devices independent of PyTorch version changes.
+- JSON vs binary? Our own format vs an existing one (ONNX, PyTorch's exported program)?
+- float32 only, or float16 too?
+- How batch inputs are declared (fixed batch size? a batch index as an input?).
+
+**Protocol spec (M6)**
+- Message shapes for `hello`, `data`, `job`, `result`, errors.
+
+## By module
+**M2 Exporter**
+- Optimizer inside the graph, or applied by the device?
+- Which capture tool: `make_fx`, `torch.export` or AOTAutograd? Each trades stability against what it can capture.
+- Random ops (dropout), changing shapes, batchnorm running statistics: how to represent them?
+
+**M4 Kernels / M5 Runtime**
+- First op set and the plan for growing it.
+- GPU memory needs: at what model size does a laptop or phone run out?
+- Run in a background web worker? How to cope with Chrome slowing down background tabs?
+- Also run headless in Node (the `webgpu` npm package) so kernel tests run without a browser?
+
+**M7 Coordinator**
+- Same K local steps for every device, or vary per device? Give slower devices less work?
+- Minimum devices per round? Stop rule (fixed rounds vs target loss)?
+- Save checkpoints so a host restart can resume?
+- Self-signed warning OK, or use mkcert for proper local certificates?
+- How devices find the host: typed IP, QR code, mDNS (automatic local discovery)?
+- Allow only approved devices to join?
+
+**M8 Device agent**
+- What a device reports: GPU info, limits, a benchmark score?
+- Stable device ID across reconnects?
+
+**M10 Data pipeline**
+- How minibatches are selected on the device: the runtime moves through the slice, or the graph takes a batch index? Who decides the shuffle order?
+- When to reassign data: whenever devices join or leave, or does a device just lose its share when it drops?
+- Slice size vs device GPU memory: stream in pieces once a slice is too big?
+
+**Verification (M3 in live rounds)**
+- Tolerance, given that GPUs add up numbers in a different order?
+- Check every round or only sample some? What happens when a device fails the check?
+
+**M9 Dashboard**
+- What to show and whether to export logs/results.
+
+## Risks
+- `make_fx` / core ATen decomposition APIs aren't fully stable, so the graph can change between torch versions.
+- Browser GPU limits (buffer size, workgroup limits) vary by device and may cap model and slice size.
+- Chrome slowing down background tabs could stall training on a device that isn't in view.
+- Data transfer becomes the bottleneck as datasets grow (spiral is tiny, MNIST is ~11 MB).

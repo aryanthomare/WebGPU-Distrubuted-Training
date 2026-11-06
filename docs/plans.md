@@ -1,0 +1,92 @@
+# Plans
+
+## Vision
+Federated training of PyTorch models on browser GPUs over the local network.
+
+> PyTorch model (graph + weights) → exported → sent to devices → each device runs N training
+> iterations on its GPU via WebGPU (never CPU) → new weights sent back → host averages them.
+
+Long-term direction: a general PyTorch → WebGPU training compiler (any model). Start narrow, grow the op set.
+
+## Contracts
+Pieces only talk to each other through these. They're documents in plain language (`spec/`), not code,
+so Python and JS implement the same thing.
+
+| Contract | Between | Defines |
+|---|---|---|
+| **IR spec** | Exporter ↔ Runtime | Ops, tensor shapes/dtypes, input roles (params, batch, hyperparams), outputs (new params, loss) |
+| **Protocol spec** | Coordinator ↔ Device agent | Messages: `hello`, `data`, `job`, `result`, heartbeat, errors (unsupported op, no GPU) |
+| **Tensor encoding** | Both of the above | How weights and data become bytes (dtype, layout, names) |
+
+## Modules
+**The module list is open:** add new modules as they come up, giving each one a row here, its contract
+touchpoints, and how it's tested on its own.
+
+```
+              COMPUTE TRACK                          ORCHESTRATION TRACK
+  ┌──────────────┐     ┌────────────────┐       ┌──────────────┐    ┌───────────┐
+  │ M2 Exporter  │────►│  M1 IR spec    │       │ M6 Protocol  │◄───│ M7 Coord- │
+  │  (Python)    │     │ (the contract) │       │   spec       │    │  inator   │
+  └──────────────┘     └───────┬────────┘       └──────┬───────┘    │ (Python)  │
+  ┌──────────────┐             │                       │            └─────┬─────┘
+  │ M3 Reference │◄── runs ────┤                       │            ┌─────┴─────┐
+  │ interpreter  │             ▼                       ▼            │ M9 Dash-  │
+  │ (Python)     │     ┌────────────────┐       ┌──────────────┐    │  board    │
+  └──────────────┘     │ M5 Runtime (JS)│◄──────│ M8 Device    │    └───────────┘
+                       │ uses M4 Kernels│ calls │ agent (JS)   │
+                       │     (WGSL)     │       │              │
+                       └───────▲────────┘       └──────▲───────┘
+                               └──── M10 Data pipeline ┘
+                          (host: adapt + shard; device: store + feed batches)
+```
+
+| Module | Takes in → gives out | Tested on its own by |
+|---|---|---|
+| **M1 IR spec** | The format document | Review; every other module tests against it |
+| **M2 Exporter** (Py) | `nn.Module` + loss + optimizer + example batch → IR file | Running the exported IR in M3 matches ordinary PyTorch training |
+| **M3 Reference interpreter** (Py) | IR + weights + batch → new weights | Same as above. It's also the trusted answer used for M4, M5, the simulated devices and verification |
+| **M4 Kernels** (WGSL) | One kernel per ATen op | Each kernel compared to expected outputs saved from torch |
+| **M5 Runtime** (JS) | IR + weights + batches + N → new weights, all on the GPU | Loads saved IR files offline, no network, and compares with M3 |
+| **M6 Protocol spec** | The message document | Review |
+| **M7 Coordinator** (Py) | Devices + global weights → rounds, averaging, dropoffs. Includes the HTTPS/WebSocket server | Simulated Python devices running M3; dropoffs tested by killing them |
+| **M8 Device agent** (JS) | Capability check, connection, job → M5 → result | Against a stub coordinator |
+| **M9 Dashboard** | Coordinator state → what you see | Visually |
+| **M10 Data pipeline** (Py + JS) | Host: dataset → arrays that match the IR's batch inputs → slice per device. Device: keep the slice on the GPU, feed a minibatch to each of the N steps | Host half via simulated devices (M7 tests); device half via M5 offline tests |
+
+**M3 is the key piece:** one small Python interpreter tests the exporter, provides the expected answers for kernels,
+powers the simulated devices, and does live verification.
+
+## Build order
+0. **Specs:** IR (including batch inputs), protocol (including the `data` message), tensor encoding.
+1. **Python only:** M2 + M3. The spiral MLP exports to IR, and the interpreter matches eager PyTorch.
+2. **Browser only, on localhost:** M4 + M5 + the M10 device half (batch feeder). The runtime runs the saved IR and matches M3.
+3. **Python only, alongside 1–2:** M7 + the M10 host half (shard assignment, `data` message) with simulated devices, including averaging and dropoffs.
+4. **Joining the tracks:** M8 plus the LAN, with real laptops.
+5. **M9** and live verification against M3.
+
+## Suggested folder layout
+```
+spec/      ir.md, protocol.md, encoding.md
+host/      exporter/, interp/, coordinator/, data/
+device/    kernels/, runtime/, agent/, data/
+dashboard/
+fixtures/  exported graphs + expected outputs shared by Python and JS tests
+```
+
+## Sub-project breakdown (scope over time)
+1. **End-to-end pipeline on a small op set (first).** Spiral dataset, MLP `Linear(2,16) → Tanh → Linear(16,3)`,
+   cross-entropy, SGD. Only the ops that model's traced graph needs (~10–15).
+2. **More ops.** conv, layernorm, attention, Adam (Adam is just more ops in the graph).
+3. **Performance.** Reusing GPU memory, fusing kernels, float16, streaming large data slices.
+4. **Phones**, then reusing the runtime for distributed inference.
+
+## Proof-of-concept "done" (proposed, see issues D)
+- 2 laptops + host train the spiral MLP to over 95% accuracy.
+- Device GPU results match PyTorch (M3) within tolerance.
+- Pulling a laptop mid-round doesn't stop training.
+
+## Status
+- [x] `index.html`: single-page WebGPU matmul proof of concept (GPU vs CPU check).
+- [x] Module breakdown and contracts.
+- [ ] Answer the top questions in [issues.md](issues.md) (A, B, C).
+- [ ] Specs: IR, protocol, tensor encoding.
