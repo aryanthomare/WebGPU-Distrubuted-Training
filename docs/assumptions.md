@@ -64,6 +64,10 @@ When an assumption gets confirmed or overturned, move or edit it here.
 - **IR op names are PyTorch's ATen names as traced** (e.g. `aten.mm`, `aten.tanh_backward`). No translation layer;
   M3 calls the matching torch function by name. Torch-version drift is handled by the pinned torch version
   and the runtime's unsupported-op report.
+- **IR file format: our own JSON for the graph** (ops, shapes, connections, small constants), with tensors
+  (weights, data) never inside it: they're separate bulk objects in the binary tensor encoding. Rules:
+  a `version` field from day one; `NaN`/`±Infinity` written as strings (`"nan"`, `"inf"`, `"-inf"`);
+  only small constants and shapes in JSON. Gaps we cover ourselves: a graph-to-diagram script and a schema check in M3.
 - PyTorch is the source of truth for the model. Direction is a general PyTorch → WebGPU path ("C3"), not hand-written models.
 - Host language: Python (needed to run PyTorch export).
 - Transport (details in plans.md, under Contracts): control messages over one WebSocket (WSS) per device;

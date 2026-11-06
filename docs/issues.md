@@ -4,7 +4,6 @@ Answer one, then record the answer in [assumptions.md](assumptions.md) and delet
 Module numbers (M1–M11) refer to [plans.md](plans.md).
 
 ## Top-level (answer first, they shape everything)
-- **A2. Research setup (follows from A being a research project).**
 - **B2. Round cycle: probe → size → train → average (follows from B).**
   - Config values: probe size (5–10) and target round time.
   - Device memory limits cap chunk size, separate from speed.
@@ -14,9 +13,11 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 
 ## Contracts
 **IR spec (M1)**
-- JSON vs binary? Our own format vs an existing one (ONNX, PyTorch's exported program)?
 - float32 only, or float16 too?
-- How batch inputs are declared (fixed batch size? a batch index as an input?).
+- How batch inputs are declared: batch size is fixed (decided), but does the graph take one batch per call
+  (runtime loops N times) or a batch index into the chunk?
+- **int64 → int32.** PyTorch uses int64 (class labels for the loss, index tensors) but WGSL has no 64-bit integers.
+  Rule: store and compute int64 as int32, exporter refuses values that don't fit? Any ops where that breaks?
 
 **Protocol spec (M6)**
 - Exact fields for each control message, and the URL scheme for bulk objects.
