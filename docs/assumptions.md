@@ -32,6 +32,9 @@ When an assumption gets confirmed or overturned, move or edit it here.
 - **Sizing model:** a device's round time = fixed cost + per-sample cost × samples. Both numbers are fitted
   from two very different sizes each round: the probe and the previous round's main chunk. Chunk size is then
   solved for the target round time. (A tiny probe alone is dominated by fixed costs and would misjudge speed.)
+  - **First round:** no previous chunk, so the first chunk is sized from the probe alone. Round 2 onward uses the fit.
+  - **No smoothing:** sizing always uses the latest measurements, so it follows actual current performance.
+    A one-off hiccup costs one uneven round and the next measurement corrects it.
 - **Probe samples are real training.** They're drawn from the same pool as chunks, the device keeps the
   weight updates and continues the main chunk from them, and they count toward the samples it trained on.
 - PyTorch is the source of truth for the model. Direction is a general PyTorch → WebGPU path ("C3"), not hand-written models.

@@ -9,9 +9,6 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
     async updates, different local step counts later) so they can be compared on the same hardware?
   - Reproducibility: fixed seeds, recording torch version and device info with each run.
 - **B2. Round cycle: probe → size → train → average (follows from B).**
-  - First round has no previous chunk to fit against: start every device with a fixed default chunk size,
-    or send two probes of different sizes?
-  - Smooth the fitted numbers over several rounds, or use only the latest two measurements?
   - Cost per round: the probe adds an extra round trip before every main chunk. Probe every round,
     or every k rounds and use main-chunk timings in between?
   - Measure latency and compute separately (device reports GPU time; host measures send → result)
@@ -23,8 +20,7 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   - Does N scale only through step count, or can batch size scale too?
   - What exactly the client reports as performance: GPU compute time only, or the whole round including
     downloads/uploads? (GPU-only says how fast the GPU is; whole round says whether it meets the deadline.)
-  - Config values: probe size, target round time, and a cap on how much a device's chunk can change per round
-    (to stop it swinging back and forth).
+  - Config values: probe size (5–10) and target round time.
   - Device memory limits cap chunk size, separate from speed.
   - Pipelining: can the next chunk download while the current one trains, so transfer time is hidden?
 - **C. Trust (later).** First target is decided: own devices on the LAN, no authentication. Still open: will strangers' devices
