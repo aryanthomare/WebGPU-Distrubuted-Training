@@ -19,7 +19,7 @@ so Python and JS implement the same thing.
 | **Tensor encoding** | Both of the above | How weights and data become bytes (dtype, layout, names). The same bytes whether sent over HTTP or WebSocket |
 
 ### Transport (decided)
-Chosen so the LAN setup uses the same technologies as a later internet deployment: TCP + TLS on port 443 only.
+Chosen so the LAN setup uses the same technologies as a later internet deployment: TCP + TLS only, on one port (8443 by default on the LAN, 443 behind a real deployment).
 Going beyond the LAN changes deployment (real certificate, reverse proxy, maybe a CDN), not the stack.
 
 | Traffic | Technology | Carries |

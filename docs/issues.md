@@ -33,9 +33,6 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 
 **M7 Coordinator**
 - Per-device work sizing: see B2.
-- Self-signed warning OK, or use mkcert for proper local certificates?
-- How devices find the host: typed IP, QR code, mDNS (automatic local discovery)?
-- Allow only approved devices to join?
 
 **M10 Data pipeline**
 - MNIST encoding: send images as uint8 and convert to float on the GPU, or as float32? The 60k training images

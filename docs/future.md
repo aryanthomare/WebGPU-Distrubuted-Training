@@ -59,6 +59,14 @@ stop-condition interface is in place so this slots in without changing M7.
 **Brings it back:** runs long enough that picking the round count by hand wastes time, or comparing
 strategies where each should train to convergence. Needs a held-out validation set the host evaluates each round.
 
+## mkcert local certificates
+**Idea:** use mkcert to create a local certificate authority, install it once on each device, and issue the
+host's certificate from it, so Chrome shows no warning at all.
+
+**Why it's parked:** the self-signed certificate works with one click-through per device, which is fine for a few laptops.
+
+**Brings it back:** tired of the warnings, or phones joining (where clicking through warnings is clumsier).
+
 ## Other round strategies
 **Idea:** more implementations of M7's swappable round strategy, compared against federated averaging with M11:
 - **FedNova-style step normalisation:** scale each device's weight change by its step count before averaging,
