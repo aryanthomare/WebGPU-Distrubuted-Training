@@ -9,11 +9,9 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
     async updates, different local step counts later) so they can be compared on the same hardware?
   - Reproducibility: fixed seeds, recording torch version and device info with each run.
 - **B2. Round cycle: probe → size → train → average (follows from B).**
-  - **A 5–10 sample probe misjudges speed.** GPU time has a large fixed cost per step (dispatch, sync) and
-    network latency adds a fixed cost per round, so a tiny probe looks slow and its time doesn't scale linearly
-    to a big chunk. Fix: model time = fixed cost + per-sample cost × n, fitted from the probe *and* the previous
-    round's main chunk (two very different sizes give both numbers). Or smooth over several rounds.
-  - Does the probe count as training (real samples, its weight updates kept) or is it timing only?
+  - First round has no previous chunk to fit against: start every device with a fixed default chunk size,
+    or send two probes of different sizes?
+  - Smooth the fitted numbers over several rounds, or use only the latest two measurements?
   - Cost per round: the probe adds an extra round trip before every main chunk. Probe every round,
     or every k rounds and use main-chunk timings in between?
   - Measure latency and compute separately (device reports GPU time; host measures send → result)

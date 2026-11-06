@@ -29,6 +29,11 @@ When an assumption gets confirmed or overturned, move or edit it here.
   4. **Average:** the host combines the weights, and the next round starts with a new probe.
   Speed and latency are re-measured every round, so allocation keeps adjusting
   (a phone gets a small chunk, a desktop GPU a large one). No separate benchmark step.
+- **Sizing model:** a device's round time = fixed cost + per-sample cost × samples. Both numbers are fitted
+  from two very different sizes each round: the probe and the previous round's main chunk. Chunk size is then
+  solved for the target round time. (A tiny probe alone is dominated by fixed costs and would misjudge speed.)
+- **Probe samples are real training.** They're drawn from the same pool as chunks, the device keeps the
+  weight updates and continues the main chunk from them, and they count toward the samples it trained on.
 - PyTorch is the source of truth for the model. Direction is a general PyTorch → WebGPU path ("C3"), not hand-written models.
 - Host language: Python (needed to run PyTorch export).
 - Transport (details in plans.md, under Contracts): control messages over one WebSocket (WSS) per device;
