@@ -14,8 +14,6 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 ## Contracts
 **IR spec (M1)**
 - float32 only, or float16 too?
-- How batch inputs are declared: batch size is fixed (decided), but does the graph take one batch per call
-  (runtime loops N times) or a batch index into the chunk?
 - **int64 → int32.** PyTorch uses int64 (class labels for the loss, index tensors) but WGSL has no 64-bit integers.
   Rule: store and compute int64 as int32, exporter refuses values that don't fit? Any ops where that breaks?
 

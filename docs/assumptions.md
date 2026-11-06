@@ -68,6 +68,9 @@ When an assumption gets confirmed or overturned, move or edit it here.
   (weights, data) never inside it: they're separate bulk objects in the binary tensor encoding. Rules:
   a `version` field from day one; `NaN`/`±Infinity` written as strings (`"nan"`, `"inf"`, `"-inf"`);
   only small constants and shapes in JSON. Gaps we cover ourselves: a graph-to-diagram script and a schema check in M3.
+- **The graph is exactly one training step:** inputs are params + one batch of B samples (+ hyperparams),
+  outputs are new params + loss. The runtime runs it N times on the GPU, pointing the batch input at the next
+  B samples of the chunk and feeding each step's new params into the next. The graph never depends on N or chunk size.
 - PyTorch is the source of truth for the model. Direction is a general PyTorch → WebGPU path ("C3"), not hand-written models.
 - Host language: Python (needed to run PyTorch export).
 - Transport (details in plans.md, under Contracts): control messages over one WebSocket (WSS) per device;
