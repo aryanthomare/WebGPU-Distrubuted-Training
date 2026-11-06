@@ -76,6 +76,14 @@ the probe, or start the next round's probe data download while the current chunk
 
 **Brings it back:** M11 logs showing network time is a large share of round time (likely with MNIST and bigger models).
 
+## Untrusted devices
+**Idea:** let devices you don't own join (friends, volunteers, the internet).
+
+**Why it's parked:** decided that only your own devices join for now. Strangers need authentication, a way to
+detect bad or malicious weight updates (e.g. robust averaging, more verification), and probably rate limits.
+
+**Brings it back:** wanting more devices than you own, or an internet deployment.
+
 ## Other round strategies
 **Idea:** more implementations of M7's swappable round strategy, compared against federated averaging with M11:
 - **FedNova-style step normalisation:** scale each device's weight change by its step count before averaging,

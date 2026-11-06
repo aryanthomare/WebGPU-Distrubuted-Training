@@ -4,8 +4,6 @@ Answer one, then record the answer in [assumptions.md](assumptions.md) and delet
 Module numbers (M1–M11) refer to [plans.md](plans.md).
 
 ## Top-level (answer first, they shape everything)
-- **C. Trust (later).** First target is decided: own devices on the LAN, no authentication. Still open: will strangers' devices
-  ever join? If so they need authentication, verification and protection against bad weight updates.
 
 ## Contracts
 **Protocol spec (M6)**
