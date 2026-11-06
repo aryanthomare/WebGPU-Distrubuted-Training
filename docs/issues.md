@@ -14,7 +14,6 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 
 ## Contracts
 **IR spec (M1)**
-- Use ATen op names directly, or our own smaller set that the exporter converts to? ATen is simpler; our own set keeps devices independent of PyTorch version changes.
 - JSON vs binary? Our own format vs an existing one (ONNX, PyTorch's exported program)?
 - float32 only, or float16 too?
 - How batch inputs are declared (fixed batch size? a batch index as an input?).

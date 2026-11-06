@@ -61,6 +61,9 @@ When an assumption gets confirmed or overturned, move or edit it here.
   Variable batch sizes are parked in [future.md](future.md).
 - **Probe samples are real training.** They're drawn from the same pool as chunks, the device keeps the
   weight updates and continues the main chunk from them, and they count toward the samples it trained on.
+- **IR op names are PyTorch's ATen names as traced** (e.g. `aten.mm`, `aten.tanh_backward`). No translation layer;
+  M3 calls the matching torch function by name. Torch-version drift is handled by the pinned torch version
+  and the runtime's unsupported-op report.
 - PyTorch is the source of truth for the model. Direction is a general PyTorch → WebGPU path ("C3"), not hand-written models.
 - Host language: Python (needed to run PyTorch export).
 - Transport (details in plans.md, under Contracts): control messages over one WebSocket (WSS) per device;
