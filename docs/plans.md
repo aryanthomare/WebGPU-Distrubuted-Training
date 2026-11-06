@@ -78,7 +78,7 @@ touchpoints, and how it's tested on its own.
 | **M4 Kernels** (WGSL) | One kernel per ATen op | Each kernel compared to expected outputs saved from torch |
 | **M5 Runtime** (JS) | IR + weights + batches + N → new weights, all on the GPU | Loads saved IR files offline, no network, and compares with M3 |
 | **M6 Protocol spec** | The message document | Review |
-| **M7 Coordinator** (Py) | Devices + global weights → rounds, averaging, dropoffs. Includes the HTTPS/WebSocket server | Simulated Python devices running M3; dropoffs tested by killing them |
+| **M7 Coordinator** (Py) | Devices + global weights → rounds, averaging, dropoffs. Includes the HTTPS/WebSocket server. Round logic is a swappable strategy (plan, collect, combine); federated averaging first | Simulated Python devices running M3; dropoffs tested by killing them |
 | **M8 Device agent** (JS) | Capability check, connection, job → M5 → result | Against a stub coordinator |
 | **M9 Dashboard** | Coordinator state → what you see | Visually |
 | **M10 Data pipeline** (Py + JS) | Host: dataset → arrays that match the IR's batch inputs → a probe batch and a speed-sized chunk per device per round (sampled without replacement, dropped chunks returned to the pool). Device: upload the chunk to the GPU, feed a minibatch to each local step | Host half via simulated devices (M7 tests); device half via M5 offline tests |

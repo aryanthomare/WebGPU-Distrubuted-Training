@@ -43,6 +43,9 @@ When an assumption gets confirmed or overturned, move or edit it here.
 - **Averaging rule:** weight each device's weights by the samples it trained on (probe + chunk), i.e. standard
   federated averaging. Because every chunk is drawn at random from the same pool, the bias toward devices that
   take more local steps (FedNova's "objective inconsistency") is small.
+- **Swappable round strategy:** M7's round logic sits behind one small interface (plan what each device gets,
+  collect results, combine into new global weights). Federated averaging is the first implementation;
+  the run config picks the strategy so M11 can compare them. Other algorithms are parked in [future.md](future.md).
 - **Probe every round** (no skipping rounds).
 - **Fixed batch size B for every device**, set in the run config (e.g. 8). The probe is exactly one batch
   (one step of B samples); chunks are whole batches, so N = chunk ÷ B. One exported graph serves every device.

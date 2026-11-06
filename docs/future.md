@@ -24,3 +24,26 @@ or memory limits on phones needing smaller batches than desktops.
 
 **Research angle:** changing batch size also changes the training dynamics (effective learning rate, gradient
 noise), so it would need its own learning-rate rule per device and is an experiment in its own right.
+
+## Other round strategies
+**Idea:** more implementations of M7's swappable round strategy, compared against federated averaging with M11:
+- **FedNova-style step normalisation:** scale each device's weight change by its step count before averaging,
+  removing the bias toward devices that took more local steps.
+- **Equal weighting:** every device counts the same, as a baseline.
+- **Synchronous gradient averaging:** each device computes gradients for one step; the host averages them and
+  updates every step. Classic data-parallel training; far more communication per sample.
+- **Asynchronous updates:** the host applies each device's update as it arrives instead of waiting for a round.
+  No waiting on slow devices, but updates can be based on stale weights.
+
+**Why it's parked:** federated averaging (weighted by samples) comes first; the strategy interface makes
+these drop-in additions later.
+
+**Brings it back:** the proof of concept works and M11 can log runs, so comparisons are possible.
+
+## Protocol support for gradients
+**Idea:** let the protocol send back either weights or gradients, with the host telling the device which.
+
+**Why it's parked:** only federated averaging (weights back) is built now. Gradient averaging needs it,
+and the exported graph would need a variant that outputs gradients instead of applying the optimizer.
+
+**Brings it back:** implementing synchronous gradient averaging from the list above.

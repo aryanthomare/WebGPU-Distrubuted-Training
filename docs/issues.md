@@ -5,8 +5,6 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 
 ## Top-level (answer first, they shape everything)
 - **A2. Research setup (follows from A being a research project).**
-  - Should the training algorithm be swappable (federated averaging now; synchronous gradient averaging,
-    async updates, different local step counts later) so they can be compared on the same hardware?
   - Reproducibility: fixed seeds, recording torch version and device info with each run.
 - **B2. Round cycle: probe → size → train → average (follows from B).**
   - Config values: probe size (5–10) and target round time.
