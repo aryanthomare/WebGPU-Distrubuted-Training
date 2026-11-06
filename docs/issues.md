@@ -29,7 +29,7 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 - First op set and the plan for growing it.
 - GPU memory needs: at what model size does a laptop or phone run out?
 - Check once running: how much does Chrome slow a worker's WebGPU work when its tab is hidden? (Sizing absorbs it either way.)
-- Also run headless in Node (the `webgpu` npm package) so kernel tests run without a browser?
+- Check: does the `webgpu` npm package run on this Windows machine (and the Mac)? Fall back to Playwright + headless Chrome if not.
 
 **M7 Coordinator**
 - Per-device work sizing: see B2.
