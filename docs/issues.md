@@ -9,9 +9,11 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
     async updates, different local step counts later) so they can be compared on the same hardware?
   - Reproducibility: fixed seeds, recording torch version and device info with each run.
 - **B2. Capability-sized shares (follows from B).**
-  - **Data share vs work per round are separate knobs.** A bigger share alone doesn't make a device do more
-    per round: work per round = N steps × batch size. Should capability set the share size, the work per round
-    (N or batch size), or both? With equal work per round, slow devices miss the round deadline.
+  - **Averaging rule with unequal N (research risk).** When devices take different numbers of local steps,
+    plain federated averaging is biased toward the devices that took more steps ("objective inconsistency",
+    the problem FedNova was designed to fix). Weight by share size, by steps × batch size, or normalise each
+    update by its step count? Good first experiment for M11.
+  - Does N scale only through step count, or can batch size scale too?
   - How is capability measured: reported info (GPU adapter info, memory limits) or a short benchmark at join
     (time one training step of the actual graph)? Adapter info doesn't say how fast a GPU is.
   - Is capability re-measured during a run (thermal throttling, other load), or only at join?

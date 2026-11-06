@@ -21,7 +21,9 @@ When an assumption gets confirmed or overturned, move or edit it here.
 - M11 Experiment runner + metrics is a module: runs are defined by a config and every run is logged.
 - Data ownership (issue B): the **host holds the full dataset**. When a device joins, the host sizes its
   share by the device's capability: a phone gets a small share, a desktop GPU a large one.
-  Shares are recomputed when devices join or leave. Averaging is weighted by points trained, so unequal shares are handled.
+  Shares are recomputed when devices join or leave.
+- Capability scales **both** the data share size **and** the work per round (N local steps), so every device
+  finishes a round in about the same time and slow devices don't miss the deadline.
 - PyTorch is the source of truth for the model. Direction is a general PyTorch → WebGPU path ("C3"), not hand-written models.
 - Host language: Python (needed to run PyTorch export).
 - Transport (details in plans.md, under Contracts): control messages over one WebSocket (WSS) per device;
