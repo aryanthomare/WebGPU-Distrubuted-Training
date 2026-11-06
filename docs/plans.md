@@ -80,10 +80,10 @@ touchpoints, and how it's tested on its own.
 powers the simulated devices, and does live verification.
 
 ## Build order
-0. **Specs:** IR (including batch inputs), protocol (including the `data` message), tensor encoding.
+0. **Specs:** IR (including batch inputs), protocol (control messages + bulk endpoints), tensor encoding.
 1. **Python only:** M2 + M3. The spiral MLP exports to IR, and the interpreter matches eager PyTorch.
 2. **Browser only, on localhost:** M4 + M5 + the M10 device half (batch feeder). The runtime runs the saved IR and matches M3.
-3. **Python only, alongside 1–2:** M7 + the M10 host half (shard assignment, `data` message) with simulated devices, including averaging and dropoffs.
+3. **Python only, alongside 1–2:** M7 + the M10 host half (shard assignment, data slices served over HTTPS bulk) with simulated devices, including averaging and dropoffs.
 4. **Joining the tracks:** M8 plus the LAN, with real laptops.
 5. **M9** and live verification against M3.
 
@@ -111,5 +111,6 @@ fixtures/  exported graphs + expected outputs shared by Python and JS tests
 ## Status
 - [x] `index.html`: single-page WebGPU matmul proof of concept (GPU vs CPU check).
 - [x] Module breakdown and contracts.
+- [x] Transport: WebSocket control + HTTPS bulk.
 - [ ] Answer the top questions in [issues.md](issues.md) (A, B, C).
 - [ ] Specs: IR, protocol, tensor encoding.

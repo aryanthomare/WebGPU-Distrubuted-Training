@@ -8,7 +8,8 @@ Module numbers (M1–M10) refer to [plans.md](plans.md).
   (lots of devices, hardware you already have, research, demo)? Decides how far M5, M7 and M10 must scale.
 - **B. Data ownership.** Host hands out data (distributed compute) vs data starts on devices and never
   leaves (true federated / privacy). If devices own the data, most of M10's host half goes away and devices load their own data. Also affects M7 and verification.
-- **C. Trust.** Your own devices only, or strangers' devices? Strangers would need authentication, verification and protection against bad weight updates.
+- **C. Trust (later).** First target is decided: own devices on the LAN, no authentication. Still open: will strangers' devices
+  ever join? If so they need authentication, verification and protection against bad weight updates.
 - **D. Proof-of-concept done criteria.** Proposal in [plans.md](plans.md). Confirm or change.
 
 ## Contracts

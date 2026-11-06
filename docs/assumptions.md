@@ -30,7 +30,6 @@ When an assumption gets confirmed or overturned, move or edit it here.
   keeps it on the GPU, and only gets a new slice when devices join or leave. A round sends only the weights.
   (Replaces the earlier "re-split every round", which resends all the data each round.)
 - Each of the N local steps uses a different minibatch from the device's slice.
-- Devices are trusted (your own machines).
 - Self-signed certificate; each device clicks through Chrome's warning once.
 - The graph is fetched once per session, a data slice on join or reshard, and the weights every round.
 - The host checks one device's result against PyTorch every round.
