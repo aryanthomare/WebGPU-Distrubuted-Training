@@ -114,7 +114,7 @@ fixtures/  exported graphs + expected outputs shared by Python and JS tests
 4. **Performance.** Reusing GPU memory, fusing kernels, float16, downloading the next chunk while the current one trains.
 5. **Phones**, then reusing the runtime for distributed inference.
 
-## Proof-of-concept "done" (criteria proposed, see issues D)
+## Proof-of-concept "done" (decided)
 Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-project 2), not part of the proof of concept.
 1. **Training works:** 2 laptops + host train the spiral MLP to over 95% accuracy.
 2. **GPU is correct:** device GPU results match PyTorch (M3) within float32 rounding.

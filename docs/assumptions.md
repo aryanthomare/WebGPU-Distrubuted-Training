@@ -16,6 +16,8 @@ When an assumption gets confirmed or overturned, move or edit it here.
   handle more complex models, so nothing in the architecture may be MLP-specific.
 - First model after the MLP: a basic CNN on MNIST (conv + pooling + linear head, 28×28 grayscale digits).
   It's the **next milestone**, not part of the proof of concept, which is the spiral MLP only.
+- Proof-of-concept "done" criteria: the five listed in plans.md (accuracy over 95%, GPU matches PyTorch,
+  round times within ~20% from round 2, dropoffs handled, run logged by M11).
 - Purpose: a **research project**. Use the distributed hardware already available (own laptops/desktops,
   browser as the cross-platform way to reach their GPUs) and dig into how distributed training behaves.
   Measuring and comparing runs matters as much as getting training to work.
