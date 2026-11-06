@@ -4,8 +4,13 @@ Answer one, then record the answer in [assumptions.md](assumptions.md) and delet
 Module numbers (M1–M10) refer to [plans.md](plans.md).
 
 ## Top-level (answer first, they shape everything)
-- **A. End goal.** What model do you eventually want to train across devices, and why browsers specifically
-  (lots of devices, hardware you already have, research, demo)? Decides how far M5, M7 and M10 must scale.
+- **A2. Research setup (follows from A being a research project).**
+  - Should the training algorithm be swappable (federated averaging now; synchronous gradient averaging,
+    async updates, different local step counts later) so they can be compared on the same hardware?
+  - Proposed new module **M11 Experiment runner + metrics**: a run is a config file (model, data split, algorithm,
+    N, rounds, seed); every run logs per-round, per-device metrics (loss, accuracy, GPU time, transfer bytes and time,
+    dropoffs) to a file for later analysis. Add it?
+  - Reproducibility: fixed seeds, recording torch version and device info with each run.
 - **B. Data ownership.** Host hands out data (distributed compute) vs data starts on devices and never
   leaves (true federated / privacy). If devices own the data, most of M10's host half goes away and devices load their own data. Also affects M7 and verification.
 - **C. Trust (later).** First target is decided: own devices on the LAN, no authentication. Still open: will strangers' devices
@@ -53,6 +58,8 @@ Module numbers (M1–M10) refer to [plans.md](plans.md).
 - How minibatches are selected on the device: the runtime moves through the slice, or the graph takes a batch index? Who decides the shuffle order?
 - When to reassign data: whenever devices join or leave, or does a device just lose its share when it drops?
 - Slice size vs device GPU memory: stream in pieces once a slice is too big?
+- MNIST encoding: send images as uint8 and convert to float on the GPU, or as float32? The 60k training images
+  are ~47 MB as uint8 vs ~188 MB as float32, before splitting across devices. Needs uint8 in the tensor encoding spec.
 
 **Verification (M3 in live rounds)**
 - Tolerance, given that GPUs add up numbers in a different order?

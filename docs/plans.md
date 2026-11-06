@@ -99,9 +99,11 @@ fixtures/  exported graphs + expected outputs shared by Python and JS tests
 ## Sub-project breakdown (scope over time)
 1. **End-to-end pipeline on a small op set (first).** Spiral dataset, MLP `Linear(2,16) → Tanh → Linear(16,3)`,
    cross-entropy, SGD. Only the ops that model's traced graph needs (~10–15).
-2. **More ops.** conv, layernorm, attention, Adam (Adam is just more ops in the graph).
-3. **Performance.** Reusing GPU memory, fusing kernels, float16, streaming large data slices.
-4. **Phones**, then reusing the runtime for distributed inference.
+2. **Basic MNIST CNN.** Adds conv2d and pooling (forward and backward), reshape/flatten, and real image data
+   (uint8 slices, ~47 MB for the full training set), which puts M10 and bulk transfer under real load.
+3. **More ops.** layernorm, attention, Adam (Adam is just more ops in the graph), toward bigger models.
+4. **Performance.** Reusing GPU memory, fusing kernels, float16, streaming large data slices.
+5. **Phones**, then reusing the runtime for distributed inference.
 
 ## Proof-of-concept "done" (proposed, see issues D)
 - 2 laptops + host train the spiral MLP to over 95% accuracy.
