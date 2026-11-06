@@ -8,7 +8,16 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   - Should the training algorithm be swappable (federated averaging now; synchronous gradient averaging,
     async updates, different local step counts later) so they can be compared on the same hardware?
   - Reproducibility: fixed seeds, recording torch version and device info with each run.
-- **B2. Capability-sized shares (follows from B).**
+- **B2. Round cycle: probe → size → train → average (follows from B).**
+  - **A 5–10 sample probe misjudges speed.** GPU time has a large fixed cost per step (dispatch, sync) and
+    network latency adds a fixed cost per round, so a tiny probe looks slow and its time doesn't scale linearly
+    to a big chunk. Fix: model time = fixed cost + per-sample cost × n, fitted from the probe *and* the previous
+    round's main chunk (two very different sizes give both numbers). Or smooth over several rounds.
+  - Does the probe count as training (real samples, its weight updates kept) or is it timing only?
+  - Cost per round: the probe adds an extra round trip before every main chunk. Probe every round,
+    or every k rounds and use main-chunk timings in between?
+  - Measure latency and compute separately (device reports GPU time; host measures send → result)
+    so M11 can log both and the sizing uses both.
   - **Averaging rule with unequal N (research risk).** When devices take different numbers of local steps,
     plain federated averaging is biased toward the devices that took more steps ("objective inconsistency",
     the problem FedNova was designed to fix). Weight by share size, by steps × batch size, or normalise each
@@ -16,11 +25,10 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   - Does N scale only through step count, or can batch size scale too?
   - What exactly the client reports as performance: GPU compute time only, or the whole round including
     downloads/uploads? (GPU-only says how fast the GPU is; whole round says whether it meets the deadline.)
-  - What triggers sending a new data share besides join/leave: every round, or only when throughput drifts past a threshold?
-    Every round is simplest but moves data each round.
-  - Config values: warm-up workload S, window length W, target round time, and a cap on how much a device's
-    allocation can change per round (to stop it swinging back and forth).
-  - Device memory limits put a hard cap on share size, separate from speed.
+  - Config values: probe size, target round time, and a cap on how much a device's chunk can change per round
+    (to stop it swinging back and forth).
+  - Device memory limits cap chunk size, separate from speed.
+  - Pipelining: can the next chunk download while the current one trains, so transfer time is hidden?
 - **C. Trust (later).** First target is decided: own devices on the LAN, no authentication. Still open: will strangers' devices
   ever join? If so they need authentication, verification and protection against bad weight updates.
 - **D. Proof-of-concept done criteria.** Proposal in [plans.md](plans.md). Confirm or change.
@@ -63,9 +71,8 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 - Stable device ID across reconnects?
 
 **M10 Data pipeline**
-- How minibatches are selected on the device: the runtime moves through the slice, or the graph takes a batch index? Who decides the shuffle order?
-- When to reassign data: whenever devices join or leave, or does a device just lose its share when it drops?
-- Slice size vs device GPU memory: stream in pieces once a slice is too big?
+- How minibatches are selected within a chunk: the runtime moves through it, or the graph takes a batch index?
+  (Shuffle order is the host's job: it samples chunks without replacement.)
 - MNIST encoding: send images as uint8 and convert to float on the GPU, or as float32? The 60k training images
   are ~47 MB as uint8 vs ~188 MB as float32, before splitting across devices. Needs uint8 in the tensor encoding spec.
 
@@ -83,6 +90,6 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 
 ## Risks
 - `make_fx` / core ATen decomposition APIs aren't fully stable, so the graph can change between torch versions.
-- Browser GPU limits (buffer size, workgroup limits) vary by device and may cap model and slice size.
+- Browser GPU limits (buffer size, workgroup limits) vary by device and may cap model and chunk size.
 - Chrome slowing down background tabs could stall training on a device that isn't in view.
 - Data transfer becomes the bottleneck as datasets grow (spiral is tiny, MNIST is ~11 MB).

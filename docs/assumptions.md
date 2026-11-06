@@ -19,20 +19,20 @@ When an assumption gets confirmed or overturned, move or edit it here.
   browser as the cross-platform way to reach their GPUs) and dig into how distributed training behaves.
   Measuring and comparing runs matters as much as getting training to work.
 - M11 Experiment runner + metrics is a module: runs are defined by a config and every run is logged.
-- Data ownership (issue B): the **host holds the full dataset**. When a device joins, the host sizes its
-  share by the device's capability: a phone gets a small share, a desktop GPU a large one.
-  Shares are recomputed when devices join or leave.
-- Capability scales **both** the data share size **and** the work per round (N local steps), so every device
-  finishes a round in about the same time and slow devices don't miss the deadline.
-- Capability is **dynamic, computed by the host from client-reported performance**. A new device first gets a
-  fixed warm-up workload; after that its throughput is a moving window average of its reported speed.
-  - **N** is recomputed every round.
-  - **Data share size** is recomputed from the latest throughput every time the host sends a share.
-  - No separate benchmark step.
+- Data ownership (issue B): the **host holds the full dataset**. Devices never hold a large share.
+  Data **streams in small chunks every round**, with lots of back and forth.
+- **Round cycle (probe → size → train → average):**
+  1. **Probe:** the host sends every device the same small fixed batch (5–10 samples). The device trains on it
+     and reports its time; the host also sees the round-trip latency.
+  2. **Size:** the host computes each device's chunk from that reported speed, so all devices finish at about the same time.
+  3. **Train:** the host sends each device its chunk of fresh samples; the device trains and sends weights back.
+  4. **Average:** the host combines the weights, and the next round starts with a new probe.
+  Speed and latency are re-measured every round, so allocation keeps adjusting
+  (a phone gets a small chunk, a desktop GPU a large one). No separate benchmark step.
 - PyTorch is the source of truth for the model. Direction is a general PyTorch → WebGPU path ("C3"), not hand-written models.
 - Host language: Python (needed to run PyTorch export).
 - Transport (details in plans.md, under Contracts): control messages over one WebSocket (WSS) per device;
-  bulk (IR, data slices, weights) over plain HTTPS `GET`/`POST`, addressed by content ID. Same tensor encoding on both.
+  bulk (IR, probe batches, data chunks, weights) over plain HTTPS `GET`/`POST`, addressed by content ID. Same tensor encoding on both.
   One host server process serves page, WebSocket and bulk. Star layout, TCP/TLS only, no raw UDP.
   Picked so the LAN setup uses the same technologies as a later internet deployment.
 - First target: own devices on the local network. Authentication is out of scope for now.
@@ -43,11 +43,11 @@ When an assumption gets confirmed or overturned, move or edit it here.
 - The optimizer step is captured inside the exported graph, so devices just run the graph and need no optimizer logic.
 - Graph capture uses `make_fx` + `torch.func.grad`, broken down to PyTorch's core ATen ops. Pin the `torch` version.
 - Weights are named as in `state_dict`, stored as float32.
-- Each device keeps its slice on the GPU and only gets a new slice when devices join or leave.
-  A round sends only the weights.
-- Each of the N local steps uses a different minibatch from the device's slice.
+- The host serves chunks by sampling the dataset without replacement; an epoch ends when every sample has been served.
+  Samples from a dropped device's chunk go back in the pool.
+- A device's chunk is split into minibatches; each local step uses the next minibatch, so N = chunk size ÷ batch size.
 - Self-signed certificate; each device clicks through Chrome's warning once.
-- The graph is fetched once per session, a data slice on join or reshard, and the weights every round.
+- The graph is fetched once per session; the probe batch, a data chunk and the weights every round.
 - The host checks one device's result against PyTorch every round.
 - Training stops after a fixed number of rounds; restart the host to reset.
 - The existing `index.html` stays as the first proof of concept.

@@ -15,7 +15,7 @@ so Python and JS implement the same thing.
 | Contract | Between | Defines |
 |---|---|---|
 | **IR spec** | Exporter ↔ Runtime | Ops, tensor shapes/dtypes, input roles (params, batch, hyperparams), outputs (new params, loss) |
-| **Protocol spec** | Coordinator ↔ Device agent | Control messages on the WebSocket (`hello`, `welcome`, `job`, `result`, `ping`/`pong`, `error`: unsupported op, no GPU) and the HTTPS bulk endpoints (model, data slices, weights) |
+| **Protocol spec** | Coordinator ↔ Device agent | Control messages on the WebSocket (`hello`, `welcome`, `probe`, `probe_result`, `job`, `result`, `ping`/`pong`, `error`: unsupported op, no GPU) and the HTTPS bulk endpoints (model, probe batches, data chunks, weights) |
 | **Tensor encoding** | Both of the above | How weights and data become bytes (dtype, layout, names). The same bytes whether sent over HTTP or WebSocket |
 
 ### Transport (decided)
@@ -24,8 +24,8 @@ Going beyond the LAN changes deployment (real certificate, reverse proxy, maybe 
 
 | Traffic | Technology | Carries |
 |---|---|---|
-| Control (small, frequent) | One WebSocket over TLS (WSS) per device, JSON messages | `hello`, `welcome`, `job`, `result`, `ping`/`pong`, `error` |
-| Bulk (large, infrequent) | Plain HTTPS: device `GET`s downloads, `POST`s uploads | IR graph, data slices, global weights, result weights |
+| Control (small, frequent) | One WebSocket over TLS (WSS) per device, JSON messages | `hello`, `welcome`, `probe`, `probe_result`, `job`, `result`, `ping`/`pong`, `error` |
+| Bulk (large, per round) | Plain HTTPS: device `GET`s downloads, `POST`s uploads | IR graph (once), probe batch, data chunks, global weights, result weights |
 | Page | HTTPS | `index.html` and the JS |
 
 Rules:
@@ -34,8 +34,13 @@ Rules:
 3. One host server process serves the page, the WebSocket and the bulk endpoints.
 4. Star layout: devices only connect out to the host. No raw UDP, no device-to-device links.
 
-Round flow: host sends `job` (round, N, hyperparams, weights ID) → device `GET`s the weights (and the model / data slice
-the first time) → trains → `POST`s new weights, gets an ID back → sends `result` (round, points trained, loss, weights ID).
+Round flow (probe → size → train → average; see assumptions.md):
+1. **Probe:** host sends `probe` (round, weights ID, probe batch ID) to every device → device `GET`s them (and the model
+   the first time) → trains on the 5–10 samples → sends `probe_result` (GPU time). Host also times send → result.
+2. **Size:** host computes each device's chunk size from its reported speed so all finish together.
+3. **Train:** host sends `job` (round, chunk ID, hyperparams) → device `GET`s its chunk → trains → `POST`s new weights,
+   gets an ID back → sends `result` (round, samples trained, loss, GPU time, weights ID).
+4. **Average:** host combines the weights; next round starts with a new probe.
 
 Skipped for the LAN proof of concept (deployment only): real certificate, load balancer/CDN, authentication,
 compression, resumable transfers. Later upgrades that fit without a redesign: WebTransport for control,
@@ -60,7 +65,7 @@ touchpoints, and how it's tested on its own.
                        │     (WGSL)     │       │              │
                        └───────▲────────┘       └──────▲───────┘
                                └──── M10 Data pipeline ┘
-                          (host: adapt + shard; device: store + feed batches)
+              (host: adapt + sample chunks per round; device: receive chunk + feed batches)
 
   M11 Experiment runner + metrics (Python): wraps M7. Config in → run → per-round, per-device log out.
 ```
@@ -76,7 +81,7 @@ touchpoints, and how it's tested on its own.
 | **M7 Coordinator** (Py) | Devices + global weights → rounds, averaging, dropoffs. Includes the HTTPS/WebSocket server | Simulated Python devices running M3; dropoffs tested by killing them |
 | **M8 Device agent** (JS) | Capability check, connection, job → M5 → result | Against a stub coordinator |
 | **M9 Dashboard** | Coordinator state → what you see | Visually |
-| **M10 Data pipeline** (Py + JS) | Host: dataset → arrays that match the IR's batch inputs → slice per device. Device: keep the slice on the GPU, feed a minibatch to each of the N steps | Host half via simulated devices (M7 tests); device half via M5 offline tests |
+| **M10 Data pipeline** (Py + JS) | Host: dataset → arrays that match the IR's batch inputs → a probe batch and a speed-sized chunk per device per round (sampled without replacement, dropped chunks returned to the pool). Device: upload the chunk to the GPU, feed a minibatch to each local step | Host half via simulated devices (M7 tests); device half via M5 offline tests |
 | **M11 Experiment runner + metrics** (Py) | Run config (model, data split, algorithm, N, rounds, seed) → runs M7 → a log of per-round, per-device metrics (loss, accuracy, GPU time, transfer bytes/time, dropoffs) plus torch version and device info | Same config + seed with simulated devices gives the same log |
 
 **M3 is the key piece:** one small Python interpreter tests the exporter, provides the expected answers for kernels,
@@ -86,7 +91,7 @@ powers the simulated devices, and does live verification.
 0. **Specs:** IR (including batch inputs), protocol (control messages + bulk endpoints), tensor encoding.
 1. **Python only:** M2 + M3. The spiral MLP exports to IR, and the interpreter matches eager PyTorch.
 2. **Browser only, on localhost:** M4 + M5 + the M10 device half (batch feeder). The runtime runs the saved IR and matches M3.
-3. **Python only, alongside 1–2:** M7 + the M10 host half (shard assignment, data slices served over HTTPS bulk) with simulated devices, including averaging and dropoffs. M11 starts here, so every run is logged from day one.
+3. **Python only, alongside 1–2:** M7 + the M10 host half (probe → size → train cycle, chunks served over HTTPS bulk) with simulated devices, including averaging and dropoffs. M11 starts here, so every run is logged from day one.
 4. **Joining the tracks:** M8 plus the LAN, with real laptops.
 5. **M9** and live verification against M3.
 
@@ -104,9 +109,9 @@ fixtures/  exported graphs + expected outputs shared by Python and JS tests
 1. **End-to-end pipeline on a small op set (first).** Spiral dataset, MLP `Linear(2,16) → Tanh → Linear(16,3)`,
    cross-entropy, SGD. Only the ops that model's traced graph needs (~10–15).
 2. **Basic MNIST CNN.** Adds conv2d and pooling (forward and backward), reshape/flatten, and real image data
-   (uint8 slices, ~47 MB for the full training set), which puts M10 and bulk transfer under real load.
+   (uint8 chunks, ~47 MB for the full training set per epoch), which puts M10 and bulk transfer under real load.
 3. **More ops.** layernorm, attention, Adam (Adam is just more ops in the graph), toward bigger models.
-4. **Performance.** Reusing GPU memory, fusing kernels, float16, streaming large data slices.
+4. **Performance.** Reusing GPU memory, fusing kernels, float16, downloading the next chunk while the current one trains.
 5. **Phones**, then reusing the runtime for distributed inference.
 
 ## Proof-of-concept "done" (proposed, see issues D)
