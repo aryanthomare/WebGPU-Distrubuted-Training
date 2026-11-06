@@ -88,7 +88,9 @@ touchpoints, and how it's tested on its own.
 powers the simulated devices, and does live verification.
 
 ## Build order
-0. **Specs:** IR (including batch inputs), protocol (control messages + bulk endpoints), tensor encoding.
+0. **Tracing spike (throwaway):** trace the spiral MLP's training step with `make_fx` on the pinned torch version and
+   list the ATen ops it produces. Confirms the capture approach and gives M4 its first op list.
+   **Then specs:** IR (including batch inputs), protocol (control messages + bulk endpoints), tensor encoding.
 1. **Python only:** M2 + M3. The spiral MLP exports to IR, and the interpreter matches eager PyTorch.
 2. **Browser only, on localhost:** M4 + M5 + the M10 device half (batch feeder). The runtime runs the saved IR and matches M3.
 3. **Python only, alongside 1–2:** M7 + the M10 host half (probe → size → train cycle, chunks served over HTTPS bulk) with simulated devices, including averaging and dropoffs. M11 starts here, so every run is logged from day one.
