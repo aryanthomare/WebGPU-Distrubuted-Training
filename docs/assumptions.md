@@ -74,6 +74,7 @@ When an assumption gets confirmed or overturned, move or edit it here.
 - **int64 is stored and computed as int32.** The IR keeps the original dtype (`int64`) so M3/PyTorch see what
   they expect; the tensor encoding sends int32 and kernels use `i32`. The exporter refuses constants/shapes
   outside the int32 range. Only breaks for tensors over ~2 billion elements.
+- **float32 only** for floating-point tensors. float16 is parked in [future.md](future.md).
 - PyTorch is the source of truth for the model. Direction is a general PyTorch → WebGPU path ("C3"), not hand-written models.
 - Host language: Python (needed to run PyTorch export).
 - Transport (details in plans.md, under Contracts): control messages over one WebSocket (WSS) per device;

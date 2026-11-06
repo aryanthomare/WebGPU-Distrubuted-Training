@@ -13,7 +13,6 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 
 ## Contracts
 **IR spec (M1)**
-- float32 only, or float16 too?
 
 **Protocol spec (M6)**
 - Exact fields for each control message, and the URL scheme for bulk objects.

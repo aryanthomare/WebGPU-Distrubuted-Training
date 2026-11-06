@@ -25,6 +25,19 @@ or memory limits on phones needing smaller batches than desktops.
 **Research angle:** changing batch size also changes the training dynamics (effective learning rate, gradient
 noise), so it would need its own learning-rate rule per device and is an experiment in its own right.
 
+## float16
+**Idea:** float16 tensors for weights, data and compute.
+
+**Why it's interesting:** halves transfer size and GPU memory, and can be faster on GPUs with fast half precision.
+
+**Why it's parked:** WebGPU's `shader-f16` is an optional feature not every device has; training in float16
+needs loss scaling or mixed precision to stay accurate; and the GPU-vs-PyTorch check needs looser tolerances.
+The proof of concept and MNIST CNN are small enough that float32 is fine.
+
+**Brings it back:** the performance sub-project, or transfer/memory showing up as the bottleneck in M11 logs.
+Could start as float16 *transfer only* (encode weights as float16 on the wire, compute in float32), which avoids
+the device-feature and accuracy problems.
+
 ## Other round strategies
 **Idea:** more implementations of M7's swappable round strategy, compared against federated averaging with M11:
 - **FedNova-style step normalisation:** scale each device's weight change by its step count before averaging,
