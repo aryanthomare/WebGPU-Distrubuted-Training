@@ -60,6 +60,13 @@ When an assumption gets confirmed or overturned, move or edit it here.
   M11 logs and the dashboard, and doubles as an independent check of the browser-trained weights.
   The dataset has a fixed train/test split by seed (e.g. 80/20); only the training part enters the sample pool.
   Host-side evaluation doesn't break "no CPU training", which is about devices.
+- **Live verification (M3):**
+  - Each round the host replays **one device's** whole round in M3 (same starting weights, same probe + chunk
+    samples, same N steps), **rotating** through devices round by round.
+  - **Tolerance:** relative, e.g. max |gpu − ref| ≤ 1e-4 × (1 + |ref|). The actual error is logged every time in M11;
+    how it grows with N on different GPUs is research data and guides the threshold.
+  - **On failure:** flag it in the log and on the dashboard, keep training, drop nothing (most likely a kernel bug).
+    Excluding a failed device's update could become a config option later.
 - **Run lifecycle (M7):**
   - **Start** once at least M devices have joined (run config, default 2). Later joiners take part from the next round.
   - **Stop conditions** are checked after every round, and any one ends the run: a fixed number of rounds/epochs,
@@ -122,7 +129,6 @@ When an assumption gets confirmed or overturned, move or edit it here.
 - A device's chunk is split into minibatches; each local step uses the next minibatch, so N = chunk size ÷ batch size.
 - Self-signed certificate; each device clicks through Chrome's warning once.
 - The graph is fetched once per session; the probe batch, a data chunk and the weights every round.
-- The host checks one device's result against PyTorch every round.
 - The existing `index.html` stays as the first proof of concept.
 
 ## Known facts (from research, 2026-11)

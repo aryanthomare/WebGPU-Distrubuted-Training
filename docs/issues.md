@@ -50,10 +50,6 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 - Which metrics are always logged vs optional? Does the dashboard (M9) read the same log?
 - How runs are named and compared (a script that plots several runs side by side?).
 
-**Verification (M3 in live rounds)**
-- Tolerance, given that GPUs add up numbers in a different order?
-- Check every round or only sample some? What happens when a device fails the check?
-
 **M9 Dashboard**
 - What to show and whether to export logs/results.
 
