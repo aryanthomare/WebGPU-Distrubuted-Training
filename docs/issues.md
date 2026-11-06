@@ -37,10 +37,6 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 - How devices find the host: typed IP, QR code, mDNS (automatic local discovery)?
 - Allow only approved devices to join?
 
-**M8 Device agent**
-- What a device reports: GPU info, limits, a benchmark score?
-- Stable device ID across reconnects?
-
 **M10 Data pipeline**
 - MNIST encoding: send images as uint8 and convert to float on the GPU, or as float32? The 60k training images
   are ~47 MB as uint8 vs ~188 MB as float32, before splitting across devices. Needs uint8 in the tensor encoding spec.

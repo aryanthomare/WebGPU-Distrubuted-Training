@@ -67,6 +67,13 @@ When an assumption gets confirmed or overturned, move or edit it here.
     how it grows with N on different GPUs is research data and guides the threshold.
   - **On failure:** flag it in the log and on the dashboard, keep training, drop nothing (most likely a kernel bug).
     Excluding a failed device's update could become a config option later.
+- **Device report and identity (M8):**
+  - At `hello` a device reports: GPU vendor/architecture/description and `isFallbackAdapter` (fallback is refused);
+    GPU limits (max buffer size, max storage-buffer binding size), which cap the chunk/model size the host sends;
+    platform, CPU cores, approximate RAM (`deviceMemory`), browser version. No benchmark score (the probe measures speed).
+  - **Device ID:** random, created on first visit, kept in browser local storage, so reconnects are the same device
+    in logs and on the dashboard. Plus an editable friendly name (default like "Chrome on macOS · Apple M2").
+    Cleared storage just means a new device.
 - **Run lifecycle (M7):**
   - **Start** once at least M devices have joined (run config, default 2). Later joiners take part from the next round.
   - **Stop conditions** are checked after every round, and any one ends the run: a fixed number of rounds/epochs,
