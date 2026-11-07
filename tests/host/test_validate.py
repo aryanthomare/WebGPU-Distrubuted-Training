@@ -51,7 +51,20 @@ def _drop_param_out(ir):
     ir["outputs"].pop(0)
 
 
+def _bogus_op(ir):
+    ir["nodes"][2]["op"] = "aten.bogus.default"
+    ir["ops"] = sorted({n["op"] for n in ir["nodes"]})
+
+
+def _dup_state_dict(ir):
+    ir["inputs"][1]["state_dict"] = ir["inputs"][0]["state_dict"]
+
+
 @pytest.mark.parametrize("mutate, message", [
+    (_bogus_op, "unsupported op"),
+    (lambda ir: ir["inputs"][0].pop("state_dict"), "state_dict"),
+    (_set(["inputs", 0, "role"], "buffer"), "role"),
+    (_dup_state_dict, "duplicate state_dict"),
     (_set(["format"], "x"), "format"),
     (_set(["version"], 2), "version"),
     (_dup_name, "duplicate"),

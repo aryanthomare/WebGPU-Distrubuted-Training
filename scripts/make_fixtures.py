@@ -5,6 +5,8 @@ Run from the repo root: python -m scripts.make_fixtures
 import json
 from pathlib import Path
 
+import torch
+
 from host.encoding import encode_tensor_set
 from host.exporter import export
 from host.interp import run_chunk
@@ -15,6 +17,7 @@ OUT = Path(__file__).resolve().parents[1] / "fixtures" / "ir" / "spiral_mlp"
 
 
 def make_spiral_fixtures(out_dir: Path) -> None:
+    torch.set_num_threads(1)  # fewer sources of run-to-run float differences in the computed results
     out_dir.mkdir(parents=True, exist_ok=True)
     x, y = make_spiral()
     res = export(spiral_mlp(seed=0), spiral_loss, x[:8], y[:8])

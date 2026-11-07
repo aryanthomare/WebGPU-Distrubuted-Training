@@ -1,6 +1,19 @@
 """Check an IR dict against the Validation rules of spec/ir.md."""
+import torch
 
 ALLOWED_DTYPES = {"float32", "int32", "int64", "bool", "uint8"}
+LINK_FIELDS = {"param": "state_dict", "batch": "batch_name", "hyper": "hyper_name"}
+
+
+def resolve_op(op: str):
+    """'aten.<op>.<overload>' -> the torch OpOverload. Raises ValueError if it doesn't exist."""
+    try:
+        ns, name, overload = op.split(".")
+        if ns != "aten":
+            raise ValueError
+        return getattr(getattr(torch.ops.aten, name), overload)
+    except (ValueError, AttributeError, RuntimeError):
+        raise ValueError(f"unsupported op {op!r}") from None
 
 
 class IRError(ValueError):
@@ -37,8 +50,20 @@ def validate_ir(ir: dict) -> None:
         p.append(f"unknown version {ir.get('version')!r}")
 
     defined: dict[str, dict] = {}
+    links: set[tuple[str, str]] = set()
     for inp in ir.get("inputs", []):
         name = inp.get("name")
+        role = inp.get("role")
+        if role not in LINK_FIELDS:
+            p.append(f"input {name}: unknown role {role!r}")
+        else:
+            link = inp.get(LINK_FIELDS[role])
+            if not isinstance(link, str):
+                p.append(f"input {name}: role {role} needs a string {LINK_FIELDS[role]}")
+            elif (role, link) in links:
+                p.append(f"input {name}: duplicate {LINK_FIELDS[role]} {link!r}")
+            else:
+                links.add((role, link))
         if name in defined:
             p.append(f"duplicate name {name!r}")
         _check_tensor_meta(f"input {name}", inp, p)
@@ -61,6 +86,11 @@ def validate_ir(ir: dict) -> None:
     node_ops = sorted({n.get("op") for n in ir.get("nodes", [])})
     if ir.get("ops") != node_ops:
         p.append("ops list does not equal the sorted set of node ops")
+    for op in node_ops:  # report every unsupported op at once, before anything runs
+        try:
+            resolve_op(op)
+        except ValueError as e:
+            p.append(str(e))
 
     params = {i["name"]: i for i in ir.get("inputs", []) if i.get("role") == "param"}
     outputs = ir.get("outputs", [])

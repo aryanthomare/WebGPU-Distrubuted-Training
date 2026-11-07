@@ -90,16 +90,23 @@ def decode_tensor_set(data: bytes) -> dict[str, torch.Tensor]:
     data_start = _align(_PREFIX.size + hlen)
     out: dict[str, torch.Tensor] = {}
     for e in entries:
+        if not isinstance(e, dict):
+            raise EncodingError(f"header entry {e!r} is not an object")
         name = e.get("name")
+        if not isinstance(name, str):
+            raise EncodingError(f"tensor name {name!r} is not a string")
+        shape = e.get("shape")
+        if not isinstance(shape, list) or not all(type(d) is int and d >= 0 for d in shape):
+            raise EncodingError(f"tensor {name!r}: shape {shape!r} must be a list of non-negative integers")
         if name in out:
             raise EncodingError(f"duplicate tensor name {name!r}")
         logical, wire_name = e.get("dtype"), e.get("wire_dtype")
         if logical not in DTYPES or DTYPES[logical][1] != wire_name:
             raise EncodingError(f"tensor {name!r}: dtype/wire_dtype pair {logical}/{wire_name} is not allowed")
-        shape, nbytes, off = e.get("shape"), e.get("nbytes"), e.get("offset")
-        if nbytes != _numel(shape) * _WIRE_SIZE[wire_name]:
+        nbytes, off = e.get("nbytes"), e.get("offset")
+        if type(nbytes) is not int or nbytes != _numel(shape) * _WIRE_SIZE[wire_name]:
             raise EncodingError(f"tensor {name!r}: nbytes {nbytes} does not match shape {shape}")
-        if not isinstance(off, int) or off % ALIGN:
+        if type(off) is not int or off < 0 or off % ALIGN:
             raise EncodingError(f"tensor {name!r}: offset {off} is not a multiple of {ALIGN}")
         start = data_start + off
         if start + nbytes > len(data):

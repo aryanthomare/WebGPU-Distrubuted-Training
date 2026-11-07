@@ -10,17 +10,32 @@ from host.models.spiral import make_spiral, spiral_loss, spiral_mlp
 from scripts.make_fixtures import make_spiral_fixtures
 
 FIX = Path(__file__).resolve().parents[2] / "fixtures" / "ir" / "spiral_mlp"
+# Traced or seeded-RNG files are identical on every machine. Computed results come from CPU BLAS kernels whose
+# last bits can differ between CPUs, so they're compared with a tolerance (exactness vs the traced graph is
+# covered same-process in test_run.py).
+EXACT_FILES = ["chunk.wgts", "graph.json", "probe.wgts", "weights.wgts"]
+RESULT_FILES = ["after_chunk.wgts", "after_probe.wgts"]
+TOL = 1e-6
 
 
-def test_fixtures_regenerate_byte_identical(tmp_path):
+def _close(a: dict, b: dict) -> bool:
+    return list(a) == list(b) and all(torch.allclose(a[k], b[k], rtol=0, atol=TOL) for k in a)
+
+
+def test_fixtures_regenerate(tmp_path):
     make_spiral_fixtures(tmp_path)
-    expected = sorted(f.name for f in FIX.iterdir())
-    assert sorted(f.name for f in tmp_path.iterdir()) == expected
-    for name in expected:
+    assert sorted(f.name for f in tmp_path.iterdir()) == sorted(f.name for f in FIX.iterdir())
+    for name in EXACT_FILES:
         assert (tmp_path / name).read_bytes() == (FIX / name).read_bytes(), name
+    for name in RESULT_FILES:
+        assert _close(decode_tensor_set((tmp_path / name).read_bytes()), decode_tensor_set((FIX / name).read_bytes()))
+    got, want = (json.loads((d / "expected.json").read_text()) for d in (tmp_path, FIX))
+    assert got["lr"] == want["lr"]
+    losses = lambda e: [e["probe_loss"], *e["chunk_losses"]]
+    assert max(abs(a - b) for a, b in zip(losses(got), losses(want), strict=True)) < TOL
 
 
-def test_m3_reproduces_fixtures_exactly():
+def test_m3_reproduces_fixtures():
     ir = json.loads((FIX / "graph.json").read_text())
     exp = json.loads((FIX / "expected.json").read_text())
 
@@ -29,11 +44,10 @@ def test_m3_reproduces_fixtures_exactly():
 
     w1, l1 = run_chunk(ir, load("weights.wgts"), load("probe.wgts"), {"lr": exp["lr"]})
     w2, l2 = run_chunk(ir, w1, load("chunk.wgts"), {"lr": exp["lr"]})
-    assert l1 == [exp["probe_loss"]] and l2 == exp["chunk_losses"]
+    assert abs(l1[0] - exp["probe_loss"]) < TOL
+    assert max(abs(a - b) for a, b in zip(l2, exp["chunk_losses"], strict=True)) < TOL
     for got, name in ((w1, "after_probe.wgts"), (w2, "after_chunk.wgts")):
-        want = load(name)
-        assert list(got) == list(want)
-        assert all(torch.equal(got[k], v) for k, v in want.items()), name
+        assert _close(got, load(name)), name
 
 
 def test_training_reduces_loss():

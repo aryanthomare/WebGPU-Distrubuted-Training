@@ -3,7 +3,7 @@ from collections.abc import Mapping
 
 import torch
 
-from host.interp.validate import validate_ir
+from host.interp.validate import resolve_op, validate_ir
 
 _DTYPES = {"float32": torch.float32, "int32": torch.int32, "int64": torch.int64,
            "bool": torch.bool, "uint8": torch.uint8}
@@ -11,11 +11,6 @@ _DTYPES = {"float32": torch.float32, "int32": torch.int32, "int64": torch.int64,
 
 class InputError(ValueError):
     pass
-
-
-def _resolve(op: str):
-    _, name, overload = op.split(".")
-    return getattr(getattr(torch.ops.aten, name), overload)
 
 
 def _decode(v, env: dict):
@@ -67,7 +62,7 @@ def _execute(ir: dict, env: dict) -> tuple[dict[str, torch.Tensor], torch.Tensor
     for node in ir["nodes"]:
         # decode kwargs value by value: the kwargs object itself may have a key like "dtype" that looks like a tag
         kwargs = {k: _decode(v, env) for k, v in node["kwargs"].items()}
-        env[node["name"]] = _resolve(node["op"])(*_decode(node["args"], env), **kwargs)
+        env[node["name"]] = resolve_op(node["op"])(*_decode(node["args"], env), **kwargs)
     sd = {i["name"]: i["state_dict"] for i in ir["inputs"] if i["role"] == "param"}
     new = {sd[o["replaces"]]: env[o["ref"]] for o in ir["outputs"] if o["role"] == "param"}
     loss = next(env[o["ref"]] for o in ir["outputs"] if o["role"] == "loss")

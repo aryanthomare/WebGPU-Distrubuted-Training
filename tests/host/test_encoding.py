@@ -95,6 +95,13 @@ def _bad_offset(h):
     (lambda d: _rebuild(d, _bad_nbytes), "nbytes"),
     (lambda d: _rebuild(d, _bad_offset), "offset"),
     (lambda d: _rebuild(d, trunc=8), "past the end"),
+    # review fixes: malformed entries must raise EncodingError, never a raw TypeError/RuntimeError or garbage
+    (lambda d: _rebuild(d, lambda h: h["tensors"][1].update(offset=-256)), "offset"),
+    (lambda d: _rebuild(d, lambda h: h["tensors"][0].update(shape=None)), "shape"),
+    (lambda d: _rebuild(d, lambda h: h["tensors"][0].update(shape=[-2, -2])), "shape"),
+    (lambda d: _rebuild(d, lambda h: h["tensors"][0].update(shape=[2.0, 2])), "shape"),
+    (lambda d: _rebuild(d, lambda h: h["tensors"].__setitem__(0, "x")), "entry"),
+    (lambda d: _rebuild(d, lambda h: h["tensors"][0].update(name=5)), "name"),
 ])
 def test_decoder_rejects(corrupt, message):
     with pytest.raises(EncodingError, match=message):
