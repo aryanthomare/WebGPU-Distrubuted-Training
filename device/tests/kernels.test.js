@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 
+import { KERNELS } from '../kernels/index.js';
 import { closeBrowser, inPage } from './browser.js';
 import { compareTensors } from './compare.js';
 
@@ -68,6 +69,20 @@ test('log_softmax stays finite on huge logits', async () => {
 
 test('real nodes: matrix', async () => {
   assert.equal(await testOps(['aten.mm.default', 'aten.addmm.default']), 5);
+});
+
+test('real nodes: indexing', async () => {
+  assert.equal(await testOps(['aten.gather.default', 'aten.scatter.value']), 2);
+});
+
+test('every op in the graph has a kernel', async () => {
+  const ops = await inPage('graphOps');
+  assert.equal(ops.length, 21);
+  assert.deepEqual(ops.filter((op) => !(op in KERNELS)), []);
+});
+
+test('all 62 nodes match M3', async () => {
+  assert.equal(await testOps(await inPage('graphOps')), 62);
 });
 
 test('empty output does not dispatch', async () => {

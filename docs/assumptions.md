@@ -137,9 +137,10 @@ When an assumption gets confirmed or overturned, move or edit it here.
   clear error. Parked in [future.md](future.md).
 - **The device runtime (M5) runs in a dedicated web worker,** off the page's main thread, so the tab stays
   responsive. If Chrome slows a hidden tab, the device just measures slower and per-round sizing gives it less.
-- **Kernel and runtime tests run headless in Node** via the `webgpu` npm package (Dawn, Chrome's WebGPU engine),
-  checked against PyTorch expected outputs with one command. A smoke test in real Chrome runs before each milestone,
-  since Node's Dawn can lag Chrome's.
+- **Kernel and runtime tests run in headless Chrome** via `playwright-core` (driving the installed Chrome, no browser
+  download), started by `npm test` in `device/`. The page loads the real `device/` modules and fixtures from the repo,
+  so tests use the same browser WebGPU path devices use. This was the planned fallback: the `webgpu` npm package
+  (Dawn in Node) segfaults after ~10–20 GPU readbacks on this PC (RTX 5080, all versions 0.3.10–0.6.2, D3D12 and D3D11).
 - **The graph is exactly one training step:** inputs are params + one batch of B samples (+ hyperparams),
   outputs are new params + loss. The runtime runs it N times on the GPU, pointing the batch input at the next
   B samples of the chunk and feeding each step's new params into the next. The graph never depends on N or chunk size.

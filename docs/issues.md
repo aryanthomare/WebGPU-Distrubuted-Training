@@ -20,7 +20,7 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   with torch-generated expected outputs. (First 21 ops: see spike results in assumptions.md.)
 - Measure later: at what model size does a laptop or phone run out of GPU memory?
 - Check once running: how much does Chrome slow a worker's WebGPU work when its tab is hidden? (Sizing absorbs it either way.)
-- Check: does the `webgpu` npm package run on this Windows machine (and the Mac)? Fall back to Playwright + headless Chrome if not.
+- Check on the Mac: `npm test` in `device/` (headless Chrome on Apple's GPU). Kernels so far are only verified on the RTX 5080.
 
 **M10 Data pipeline**
 - MNIST encoding: send images as uint8 and convert to float on the GPU, or as float32? The 60k training images
