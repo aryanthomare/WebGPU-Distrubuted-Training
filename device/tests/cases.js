@@ -98,6 +98,10 @@ export async function runtimeScenario(name) {
     if (name === 'probe') {
       verifyClose(await run(sets.probe), [expected.probe_loss], 'probe loss', mismatches);
       verifyWeights(await rt.readWeights(), sets.after_probe, 'after_probe', mismatches);
+    } else if (name === 'probe+chunk') {
+      const losses = [...await run(sets.probe), ...await run(sets.chunk)];
+      verifyClose(losses, [expected.probe_loss, ...expected.chunk_losses], 'probe+chunk losses', mismatches);
+      verifyWeights(await rt.readWeights(), sets.after_chunk, 'after_chunk', mismatches);
     } else {
       throw new Error(`unknown scenario ${name}`);
     }
@@ -126,6 +130,19 @@ export async function setWeightsError(change) {
   if (change === 'reshape 0.weight') w.set('0.weight', { dtype: 'float32', shape: [2, 16], data: new Float32Array(32) });
   const rt = await loadGraph(await getDevice(), ir);
   try { rt.setWeights(w); return 'no error'; } catch (e) { return e.message; } finally { rt.destroy(); }
+}
+
+/** The error runChunk gives for a deliberately bad chunk. */
+export async function chunkError(kind) {
+  const { loadGraph } = await import('../runtime.js');
+  const { ir, sets } = await loadSpiralFixture();
+  const rows = (t, n) => ({ dtype: t.dtype, shape: [n, ...t.shape.slice(1)], data: t.data.slice(0, n * (t.data.length / t.shape[0])) });
+  const x = sets.chunk.get('x'), y = sets.chunk.get('y');
+  const chunk = kind === 'rows 20' ? new Map([['x', rows(x, 20)], ['y', rows(y, 20)]])
+    : kind === 'rows 0' ? new Map([['x', rows(x, 0)], ['y', rows(y, 0)]])
+      : new Map([['x', x]]);
+  const rt = await loadGraph(await getDevice(), ir);
+  try { rt.setWeights(sets.weights); await rt.runChunk(chunk, { lr: 0.1 }); return 'no error'; } catch (e) { return e.message; } finally { rt.destroy(); }
 }
 
 /**

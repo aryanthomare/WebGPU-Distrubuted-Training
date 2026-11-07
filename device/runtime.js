@@ -1,6 +1,7 @@
 // M5 runtime: run a whole training graph on the GPU (spec/ir.md, "Running a graph").
 // Compile every node once, keep one persistent GPU buffer per graph value, keep weights on the GPU between chunks.
 // No DOM access: M8 runs this in a web worker.
+import { uploadChunk } from './data.js';
 import { DTYPES } from './encoding.js';
 import { compileNode } from './gpu.js';
 import { KERNELS } from './kernels/index.js';
@@ -99,24 +100,33 @@ export class Runtime {
     });
   }
 
-  /** Train on one chunk (Map<batch name, Tensor>) of exactly batch_size rows; weights stay on the GPU. */
+  /**
+   * Train on one chunk (Map<batch name, Tensor>, rows a positive multiple of batch_size): one step per B rows,
+   * each step continuing from the previous one's weights. All steps go in one submit; weights stay on the GPU.
+   */
   async runChunk(chunk, hyper) {
-    this.#writeHyper(hyper);
-    for (const b of this.batchInputs) {
-      const t = chunk.get(b.batch_name);
-      this.device.queue.writeBuffer(this.buffers.get(b.name), 0, t.data.buffer, t.data.byteOffset, t.data.byteLength);
-    }
-    const lossesBuf = this.device.createBuffer({ size: BYTES, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const up = uploadChunk(this.device, this.ir, chunk); // validates the chunk before any GPU work
+    const b = this.ir.batch_size;
+    const steps = up.rows / b;
+    const lossesBuf = this.device.createBuffer({ size: steps * BYTES, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     try {
+      this.#writeHyper(hyper);
       const enc = this.device.createCommandEncoder();
-      this.#encodeStep(enc, 0, lossesBuf);
+      for (let i = 0; i < steps; i++) {
+        for (const inp of this.batchInputs) {
+          const size = up.rowBytes.get(inp.batch_name) * b;
+          enc.copyBufferToBuffer(up.buffers.get(inp.batch_name), i * size, this.buffers.get(inp.name), 0, size);
+        }
+        this.#encodeStep(enc, i, lossesBuf);
+      }
       this.device.queue.submit([enc.finish()]);
       await lossesBuf.mapAsync(GPUMapMode.READ);
       const losses = Array.from(new Float32Array(lossesBuf.getMappedRange().slice(0)));
       lossesBuf.unmap();
-      return { losses, steps: 1, gpuMs: 0 };
+      return { losses, steps, gpuMs: 0 };
     } finally {
       lossesBuf.destroy();
+      for (const buf of up.buffers.values()) buf.destroy();
     }
   }
 

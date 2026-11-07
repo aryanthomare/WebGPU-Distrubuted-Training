@@ -11,6 +11,18 @@ test('probe step matches M3', async () => {
   assert.deepEqual(r.mismatches, []);
 });
 
+test('probe then chunk continues from the probe weights', async () => {
+  const r = await inPage('runtimeScenario', 'probe+chunk');
+  assert.deepEqual(r.steps, [1, 5]);
+  assert.deepEqual(r.mismatches, []);
+});
+
+test('bad chunks are refused', async () => {
+  assert.match(await inPage('chunkError', 'rows 20'), /multiple of 8/);
+  assert.match(await inPage('chunkError', 'rows 0'), /no rows/);
+  assert.match(await inPage('chunkError', 'missing y'), /missing/);
+});
+
 test('loadGraph lists every unsupported op', async () => {
   const message = await inPage('unsupportedOpsMessage', ['aten.foo.default', 'aten.bar.default']);
   assert.match(message, /aten\.foo\.default/);
