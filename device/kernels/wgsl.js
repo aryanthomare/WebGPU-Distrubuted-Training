@@ -1,0 +1,82 @@
+// Shared helpers for generating WGSL with shapes baked in as constants.
+
+export const WORKGROUP = 64;
+
+/** GPU storage type per logical dtype (spec/encoding.md wire rules). */
+export function storageType(dtype) {
+  if (dtype === 'float32') return 'f32';
+  if (dtype === 'int32' || dtype === 'int64') return 'i32';
+  if (dtype === 'bool') return 'u32';
+  throw new Error(`unsupported dtype on GPU: ${dtype}`);
+}
+
+export const numel = (shape) => shape.reduce((a, b) => a * b, 1);
+
+/** Row-major strides. */
+export function strides(shape) {
+  const s = new Array(shape.length);
+  let acc = 1;
+  for (let d = shape.length - 1; d >= 0; d--) { s[d] = acc; acc *= shape[d]; }
+  return s;
+}
+
+/** A WGSL literal of the given storage type. */
+export function literal(value, type) {
+  if (type === 'f32') {
+    if (Number.isNaN(value)) return 'bitcast<f32>(0x7fc00000u)';
+    if (value === Infinity) return 'bitcast<f32>(0x7f800000u)';
+    if (value === -Infinity) return 'bitcast<f32>(0xff800000u)';
+    const s = String(value);
+    return /[.e]/i.test(s) ? `f32(${s})` : `f32(${s}.0)`;
+  }
+  if (type === 'i32') return `i32(${Math.trunc(value)})`;
+  if (type === 'u32') return `u32(${value ? 1 : 0})`;
+  throw new Error(`no literal for ${type}`);
+}
+
+/** Coordinate of output element `i` along dim d of `shape`, as a WGSL expression. */
+export function coord(shape, d, i = 'i') {
+  const st = strides(shape)[d];
+  return `((${i} / ${st}u) % ${shape[d]}u)`;
+}
+
+/**
+ * Flat index into an operand of shape `inShape`, broadcast against `outShape` (numpy rules, aligned right),
+ * for output element `i`. Broadcast dims contribute nothing.
+ */
+export function broadcastIndex(outShape, inShape, i = 'i') {
+  const inStrides = strides(inShape);
+  const off = outShape.length - inShape.length;
+  const terms = [];
+  for (let d = 0; d < outShape.length; d++) {
+    const k = d - off;
+    if (k < 0 || inShape[k] === 1) continue;
+    terms.push(`${coord(outShape, d, i)} * ${inStrides[k]}u`);
+  }
+  return terms.length ? terms.join(' + ') : '0u';
+}
+
+/** Binding declarations: inputs at 0..k-1 (read), output at k (read_write). */
+export function bindings(inputs, out) {
+  const lines = inputs.map((m, b) => `@group(0) @binding(${b}) var<storage, read> in${b}: array<${storageType(m.dtype)}>;`);
+  lines.push(`@group(0) @binding(${inputs.length}) var<storage, read_write> out: array<${storageType(out.dtype)}>;`);
+  return lines.join('\n');
+}
+
+/** A complete one-thread-per-output-element kernel. */
+export function kernel(inputs, out, body) {
+  // shortcut: 1-D dispatch caps a node at 65535*64 ≈ 4.2M output elements; switch to 2-D dispatch for bigger models.
+  return `${bindings(inputs, out)}
+@compute @workgroup_size(${WORKGROUP})
+fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= ${numel(out.shape)}u) { return; }
+${body}
+}
+`;
+}
+
+/** Tensor refs in a node's args, in order. */
+export function argRefs(args) {
+  return args.filter((a) => a && typeof a === 'object' && 'ref' in a).map((a) => a.ref);
+}

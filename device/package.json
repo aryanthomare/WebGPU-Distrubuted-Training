@@ -1,0 +1,13 @@
+{
+  "name": "wgdt-device",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Device side of federated training on browser GPUs: kernels (M4), runtime (M5)",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/"
+  },
+  "devDependencies": {
+    "webgpu": "0.6.2"
+  }
+}
