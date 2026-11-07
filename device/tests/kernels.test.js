@@ -66,6 +66,10 @@ test('log_softmax stays finite on huge logits', async () => {
   assert.equal(compareTensors(got, want, 'log_softmax'), null);
 });
 
+test('real nodes: matrix', async () => {
+  assert.equal(await testOps(['aten.mm.default', 'aten.addmm.default']), 5);
+});
+
 test('empty output does not dispatch', async () => {
   const got = await inPage('runSynthetic', 'aten.full_like.default', [ref('x'), 0], { dtype: 'float32', shape: [0, 3] },
     { x: t('float32', [0, 3], []) });
