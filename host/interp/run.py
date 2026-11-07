@@ -1,0 +1,101 @@
+"""Run an IR graph with PyTorch, one node at a time (spec/ir.md, "Running a graph")."""
+from collections.abc import Mapping
+
+import torch
+
+from host.interp.validate import validate_ir
+
+_DTYPES = {"float32": torch.float32, "int32": torch.int32, "int64": torch.int64,
+           "bool": torch.bool, "uint8": torch.uint8}
+
+
+class InputError(ValueError):
+    pass
+
+
+def _resolve(op: str):
+    _, name, overload = op.split(".")
+    return getattr(getattr(torch.ops.aten, name), overload)
+
+
+def _decode(v, env: dict):
+    if isinstance(v, dict):
+        if "ref" in v:
+            return env[v["ref"]]
+        if "float" in v:
+            return float(v["float"])  # "inf", "-inf", "nan"
+        if "dtype" in v:
+            return _DTYPES[v["dtype"]]
+    if isinstance(v, list):
+        return [_decode(x, env) for x in v]
+    return v
+
+
+def _check(kind: str, inp: dict, t: torch.Tensor) -> None:
+    key = inp.get("state_dict") or inp.get("batch_name")
+    if t.dtype != _DTYPES[inp["dtype"]]:
+        raise InputError(f"{kind} {key!r}: dtype {t.dtype} does not match the graph ({inp['dtype']})")
+    if list(t.shape) != inp["shape"]:
+        raise InputError(f"{kind} {key!r}: shape {list(t.shape)} does not match the graph {inp['shape']}")
+
+
+def _bind(ir: dict, params: Mapping[str, torch.Tensor], batch: Mapping[str, torch.Tensor],
+          hyper: Mapping[str, float]) -> dict:
+    expected = {i["state_dict"] for i in ir["inputs"] if i["role"] == "param"}
+    if missing := sorted(expected - set(params)):
+        raise InputError(f"weights: missing {missing}")
+    if extra := sorted(set(params) - expected):
+        raise InputError(f"weights: unexpected {extra}")
+    env = {}
+    for inp in ir["inputs"]:
+        if inp["role"] == "param":
+            env[inp["name"]] = params[inp["state_dict"]]
+            _check("weight", inp, env[inp["name"]])
+        elif inp["role"] == "batch":
+            if inp["batch_name"] not in batch:
+                raise InputError(f"batch: missing {inp['batch_name']!r}")
+            env[inp["name"]] = batch[inp["batch_name"]]
+            _check("batch", inp, env[inp["name"]])
+        else:
+            if inp["hyper_name"] not in hyper:
+                raise InputError(f"hyper: missing {inp['hyper_name']!r}")
+            env[inp["name"]] = torch.tensor(hyper[inp["hyper_name"]], dtype=_DTYPES[inp["dtype"]])
+    return env
+
+
+def _execute(ir: dict, env: dict) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
+    for node in ir["nodes"]:
+        # decode kwargs value by value: the kwargs object itself may have a key like "dtype" that looks like a tag
+        kwargs = {k: _decode(v, env) for k, v in node["kwargs"].items()}
+        env[node["name"]] = _resolve(node["op"])(*_decode(node["args"], env), **kwargs)
+    sd = {i["name"]: i["state_dict"] for i in ir["inputs"] if i["role"] == "param"}
+    new = {sd[o["replaces"]]: env[o["ref"]] for o in ir["outputs"] if o["role"] == "param"}
+    loss = next(env[o["ref"]] for o in ir["outputs"] if o["role"] == "loss")
+    return new, loss
+
+
+def run_step(ir: dict, params: Mapping[str, torch.Tensor], batch: Mapping[str, torch.Tensor],
+             hyper: Mapping[str, float]) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
+    validate_ir(ir)
+    return _execute(ir, _bind(ir, params, batch, hyper))
+
+
+def run_chunk(ir: dict, weights: Mapping[str, torch.Tensor], chunk: Mapping[str, torch.Tensor],
+              hyper: Mapping[str, float]) -> tuple[dict[str, torch.Tensor], list[float]]:
+    validate_ir(ir)
+    b = ir["batch_size"]
+    names = [i["batch_name"] for i in ir["inputs"] if i["role"] == "batch"]
+    if missing := [n for n in names if n not in chunk]:
+        raise InputError(f"chunk: missing {missing}")
+    rows = {chunk[n].shape[0] for n in names}
+    if len(rows) != 1:
+        raise InputError(f"chunk: batch tensors have different row counts {sorted(rows)}")
+    (n_rows,) = rows
+    if n_rows % b:
+        raise InputError(f"chunk has {n_rows} rows, not a multiple of {b} (the batch size)")
+    w, losses = dict(weights), []
+    for i in range(n_rows // b):
+        batch = {n: chunk[n][i * b:(i + 1) * b] for n in names}
+        w, loss = _execute(ir, _bind(ir, w, batch, hyper))
+        losses.append(loss.item())
+    return w, losses
