@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 
 import { decodeTensorSet } from '../encoding.js';
-import { getDevice, requireRealAdapter, runNode } from '../gpu.js';
-import { fixture, loadEnvCases } from './helpers.js';
+import { requireRealAdapter } from '../gpu.js';
+import { closeBrowser, evaluate } from './browser.js';
+import { fixture, loadEnv } from './helpers.js';
+
+after(closeBrowser);
 
 test('decodes the probe fixture', () => {
   const probe = decodeTensorSet(fixture('fixtures/ir/spiral_mlp/probe.wgts'));
@@ -14,7 +17,8 @@ test('decodes the probe fixture', () => {
   assert.ok(x.data instanceof Float32Array);
   assert.equal(y.dtype, 'int64');
   assert.ok(y.data instanceof Int32Array);
-  assert.deepEqual([...y.data], [...loadEnvCases().env.get('y_1').data]);
+  const labels = loadEnv().get([...loadEnv().keys()][5]); // 6th graph input is y
+  assert.deepEqual([...y.data], [...labels.data]);
 });
 
 test('rejects bad magic', () => {
@@ -28,8 +32,22 @@ test('requireRealAdapter rejects fallback and missing adapters', () => {
   assert.throws(() => requireRealAdapter(null), /no WebGPU adapter/);
 });
 
+test('the test page has a real GPU', async () => {
+  const info = await evaluate(async () => {
+    const { getDevice } = await import('/device/gpu.js');
+    await getDevice();
+    const a = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    return { vendor: a.info.vendor, fallback: a.info.isFallbackAdapter };
+  });
+  assert.equal(info.fallback, false);
+  assert.ok(info.vendor.length > 0);
+});
+
 test('runNode reports a missing kernel', async () => {
-  const device = await getDevice();
-  const node = { name: 'b', op: 'aten.bogus.default', args: [], kwargs: {}, out: { dtype: 'float32', shape: [1] } };
-  await assert.rejects(runNode(device, node, new Map(), () => undefined), /no kernel/);
+  const message = await evaluate(async () => {
+    const { getDevice, runNode } = await import('/device/gpu.js');
+    const node = { name: 'b', op: 'aten.bogus.default', args: [], kwargs: {}, out: { dtype: 'float32', shape: [1] } };
+    try { await runNode(await getDevice(), node, new Map(), () => undefined); return 'no error'; } catch (e) { return e.message; }
+  });
+  assert.match(message, /no kernel/);
 });

@@ -12,12 +12,11 @@ export function requireRealAdapter(adapter) {
 
 let devicePromise;
 
-/** Node-only device (Dawn via the `webgpu` package). The browser runtime gets its device from navigator.gpu. */
+/** The page's GPU device (browser WebGPU). Tests run in headless Chrome, so this is the same path devices use. */
 export function getDevice() {
   devicePromise ??= (async () => {
-    const { create, globals } = await import('webgpu');
-    Object.assign(globalThis, globals);
-    const adapter = requireRealAdapter(await create([]).requestAdapter({ powerPreference: 'high-performance' }));
+    if (!globalThis.navigator?.gpu) throw new Error('no WebGPU adapter available (navigator.gpu is missing)');
+    const adapter = requireRealAdapter(await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }));
     return adapter.requestDevice();
   })();
   return devicePromise;

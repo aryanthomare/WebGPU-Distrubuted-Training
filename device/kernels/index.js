@@ -1,2 +1,4 @@
 // Op name -> generator. A generator is (node, metaOf) => { code, refs, numel }.
-export const KERNELS = {};
+import { ELEMENTWISE } from './elementwise.js';
+
+export const KERNELS = { ...ELEMENTWISE };
