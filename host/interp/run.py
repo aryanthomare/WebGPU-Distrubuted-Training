@@ -58,11 +58,13 @@ def _bind(ir: dict, params: Mapping[str, torch.Tensor], batch: Mapping[str, torc
     return env
 
 
-def _execute(ir: dict, env: dict) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
+def _execute(ir: dict, env: dict, record: dict | None = None) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
     for node in ir["nodes"]:
         # decode kwargs value by value: the kwargs object itself may have a key like "dtype" that looks like a tag
         kwargs = {k: _decode(v, env) for k, v in node["kwargs"].items()}
         env[node["name"]] = resolve_op(node["op"])(*_decode(node["args"], env), **kwargs)
+    if record is not None:  # inputs first, then nodes, in graph order (env keeps insertion order)
+        record.update(env)
     sd = {i["name"]: i["state_dict"] for i in ir["inputs"] if i["role"] == "param"}
     new = {sd[o["replaces"]]: env[o["ref"]] for o in ir["outputs"] if o["role"] == "param"}
     loss = next(env[o["ref"]] for o in ir["outputs"] if o["role"] == "loss")
@@ -70,9 +72,11 @@ def _execute(ir: dict, env: dict) -> tuple[dict[str, torch.Tensor], torch.Tensor
 
 
 def run_step(ir: dict, params: Mapping[str, torch.Tensor], batch: Mapping[str, torch.Tensor],
-             hyper: Mapping[str, float]) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
+             hyper: Mapping[str, float], record: dict[str, torch.Tensor] | None = None
+             ) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
+    """With `record`, also fills it with every input (by graph name) and every node output (by node name)."""
     validate_ir(ir)
-    return _execute(ir, _bind(ir, params, batch, hyper))
+    return _execute(ir, _bind(ir, params, batch, hyper), record)
 
 
 def run_chunk(ir: dict, weights: Mapping[str, torch.Tensor], chunk: Mapping[str, torch.Tensor],
