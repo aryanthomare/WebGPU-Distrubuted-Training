@@ -1,0 +1,87 @@
+"""Check an IR dict against the Validation rules of spec/ir.md."""
+
+ALLOWED_DTYPES = {"float32", "int32", "int64", "bool", "uint8"}
+
+
+class IRError(ValueError):
+    def __init__(self, problems: list[str]):
+        self.problems = problems
+        super().__init__("invalid IR: " + "; ".join(problems))
+
+
+def _refs(value):
+    if isinstance(value, dict):
+        if "ref" in value:
+            yield value["ref"]
+        else:
+            for v in value.values():
+                yield from _refs(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _refs(v)
+
+
+def _check_tensor_meta(where: str, meta: dict, problems: list[str]) -> None:
+    if meta.get("dtype") not in ALLOWED_DTYPES:
+        problems.append(f"{where}: dtype {meta.get('dtype')!r} is not allowed")
+    shape = meta.get("shape")
+    if not isinstance(shape, list) or not all(isinstance(d, int) and not isinstance(d, bool) for d in shape):
+        problems.append(f"{where}: shape {shape!r} must be a list of integers")
+
+
+def validate_ir(ir: dict) -> None:
+    p: list[str] = []
+    if ir.get("format") != "wgdt-ir":
+        p.append(f"format {ir.get('format')!r} is not 'wgdt-ir'")
+    if ir.get("version") != 1:
+        p.append(f"unknown version {ir.get('version')!r}")
+
+    defined: dict[str, dict] = {}
+    for inp in ir.get("inputs", []):
+        name = inp.get("name")
+        if name in defined:
+            p.append(f"duplicate name {name!r}")
+        _check_tensor_meta(f"input {name}", inp, p)
+        defined[name] = inp
+        if inp.get("role") == "batch":
+            shape = inp.get("shape") or [None]
+            if shape[0] != ir.get("batch_size"):
+                p.append(f"batch input {name}: first dimension {shape[0]} != batch_size {ir.get('batch_size')}")
+
+    for node in ir.get("nodes", []):
+        name = node.get("name")
+        for r in _refs([node.get("args"), node.get("kwargs")]):
+            if r not in defined:
+                p.append(f"node {name}: unknown ref {r!r} (not an input or earlier node)")
+        if name in defined:
+            p.append(f"duplicate name {name!r}")
+        _check_tensor_meta(f"node {name} out", node.get("out", {}), p)
+        defined[name] = node.get("out", {})
+
+    node_ops = sorted({n.get("op") for n in ir.get("nodes", [])})
+    if ir.get("ops") != node_ops:
+        p.append("ops list does not equal the sorted set of node ops")
+
+    params = {i["name"]: i for i in ir.get("inputs", []) if i.get("role") == "param"}
+    outputs = ir.get("outputs", [])
+    replaced = [o.get("replaces") for o in outputs if o.get("role") == "param"]
+    for name, inp in params.items():
+        if replaced.count(name) != 1:
+            p.append(f"param {name}: expected exactly one param output with replaces={name!r}, found {replaced.count(name)}")
+    for o in outputs:
+        if o.get("ref") not in defined:
+            p.append(f"output: unknown ref {o.get('ref')!r}")
+        elif o.get("role") == "param" and o.get("replaces") in params:
+            src, out = params[o["replaces"]], defined[o["ref"]]
+            if (src.get("dtype"), src.get("shape")) != (out.get("dtype"), out.get("shape")):
+                p.append(f"output {o['ref']}: dtype/shape differs from the param it replaces ({o['replaces']})")
+    losses = [o for o in outputs if o.get("role") == "loss"]
+    if len(losses) != 1:
+        p.append(f"expected exactly one loss output, found {len(losses)}")
+    elif losses[0].get("ref") in defined:
+        meta = defined[losses[0]["ref"]]
+        if (meta.get("dtype"), meta.get("shape")) != ("float32", []):
+            p.append("loss output must be float32 with shape []")
+
+    if p:
+        raise IRError(p)
