@@ -1,8 +1,9 @@
 // Layout ops. Tensors are always packed, so these are plain copies (zero-copy views are parked in docs/future.md).
-import { coord, kernel, numel, strides } from './wgsl.js';
+import { checkKwargs, coord, kernel, numel, strides } from './wgsl.js';
 
 /** permute(x, dims): out[..., c_d, ...] = x[... at position dims[d] ...]. */
 function permute(node, metaOf) {
+  checkKwargs(node);
   const [x, dims] = node.args;
   const inMeta = metaOf(x.ref);
   const inStrides = strides(inMeta.shape);
@@ -13,6 +14,7 @@ function permute(node, metaOf) {
 
 /** view / squeeze / unsqueeze: same elements in the same order, new shape. */
 function copy(node, metaOf) {
+  checkKwargs(node);
   const x = node.args[0];
   return { code: kernel([metaOf(x.ref)], node.out, '  out[i] = in0[i];'), refs: [x.ref], numel: numel(node.out.shape) };
 }

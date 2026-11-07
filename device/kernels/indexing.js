@@ -1,10 +1,11 @@
 // Gather/scatter along one dim. Indices are int64 in PyTorch, i32 on the GPU.
-import { coord, kernel, literal, numel, storageType, strides } from './wgsl.js';
+import { checkKwargs, coord, kernel, literal, numel, storageType, strides } from './wgsl.js';
 
 const norm = (d, rank) => (d < 0 ? d + rank : d);
 
 /** gather(x, dim, index): out has index's shape; out[c] = x[c with c[dim] replaced by index[c]]. */
 function gather(node, metaOf) {
+  checkKwargs(node);
   const [x, dimArg, index] = node.args;
   const xMeta = metaOf(x.ref), iMeta = metaOf(index.ref);
   const dim = norm(dimArg, xMeta.shape.length);
@@ -19,6 +20,7 @@ function gather(node, metaOf) {
  * One thread per output element checks whether any index entry targets it (no write races).
  */
 function scatterValue(node, metaOf) {
+  checkKwargs(node);
   const [x, dimArg, index, value] = node.args;
   const xMeta = metaOf(x.ref), iMeta = metaOf(index.ref);
   const rank = xMeta.shape.length, dim = norm(dimArg, rank);

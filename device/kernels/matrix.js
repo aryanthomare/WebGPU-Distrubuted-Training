@@ -1,6 +1,6 @@
 // Matrix multiply: one thread per output element (m, n), looping over k. Naive on purpose for the proof of
 // concept; tiled shared-memory versions belong to the performance sub-project.
-import { broadcastIndex, kernel, numel } from './wgsl.js';
+import { broadcastIndex, checkKwargs, kernel, numel } from './wgsl.js';
 
 function matmulBody(M, K, N, aBinding, bBinding) {
   return `  let m = i / ${N}u;
@@ -11,6 +11,7 @@ function matmulBody(M, K, N, aBinding, bBinding) {
 
 /** mm(a[M,K], b[K,N]) -> [M,N] */
 function mm(node, metaOf) {
+  checkKwargs(node);
   const [a, b] = node.args;
   const [M, K] = metaOf(a.ref).shape, N = metaOf(b.ref).shape[1];
   const body = `${matmulBody(M, K, N, 0, 1)}\n  out[i] = acc;`;
@@ -19,6 +20,7 @@ function mm(node, metaOf) {
 
 /** addmm(bias, a[M,K], b[K,N]) -> bias + a @ b, bias broadcast to [M,N]. Only beta = alpha = 1. */
 function addmm(node, metaOf) {
+  checkKwargs(node, ['beta', 'alpha']);
   const [bias, a, b] = node.args;
   const { beta = 1, alpha = 1 } = node.kwargs;
   if (beta !== 1 || alpha !== 1) throw new Error(`${node.name}: addmm with beta=${beta}, alpha=${alpha} is unsupported`);

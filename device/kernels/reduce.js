@@ -1,10 +1,11 @@
 // Reductions: one thread per output element, looping over the reduced elements with baked bounds.
-import { coord, kernel, numel, storageType, strides } from './wgsl.js';
+import { checkKwargs, coord, kernel, numel, storageType, strides } from './wgsl.js';
 
 const norm = (d, rank) => (d < 0 ? d + rank : d);
 
 /** sum(x, dims, keepdim=false). dims == [] means every dim. bool input counts trues (int64 output). */
 function sum(node, metaOf) {
+  checkKwargs(node);
   const [x, dimsArg = [], keepdim = false] = node.args;
   const inMeta = metaOf(x.ref);
   const rank = inMeta.shape.length;
@@ -38,6 +39,7 @@ ${close}
 
 /** _log_softmax(x, dim, half_to_float): x - max - log(sum(exp(x - max))) along dim. */
 function logSoftmax(node, metaOf) {
+  checkKwargs(node);
   const [x, dimArg, halfToFloat = false] = node.args;
   if (halfToFloat) throw new Error(`${node.name}: half_to_float=true is unsupported`);
   const inMeta = metaOf(x.ref);

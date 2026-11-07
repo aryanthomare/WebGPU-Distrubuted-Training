@@ -9,13 +9,19 @@ const ROOT = new URL('../../', import.meta.url);
 const TYPES = { '.js': 'text/javascript', '.json': 'application/json', '.html': 'text/html', '.wgts': 'application/octet-stream' };
 
 let session;
+const pageErrors = [];
+
+/** An uncaught error in the page fails the next harness call instead of only being logged. */
+function throwPageErrors() {
+  if (pageErrors.length) throw new Error(`uncaught error(s) in the test page: ${pageErrors.splice(0).join('; ')}`);
+}
 
 function open() {
   session ??= (async () => {
     // installed Chrome (no browser download); WebGPU needs a secure origin, hence the routed https host
     const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--enable-unsafe-webgpu'] });
     const page = await browser.newPage();
-    page.on('pageerror', (e) => console.error('[page error]', e.message));
+    page.on('pageerror', (e) => pageErrors.push(e.message));
     await page.route('https://wgdt.test/**', async (route) => {
       const path = decodeURIComponent(new URL(route.request().url()).pathname).slice(1);
       try {
@@ -32,14 +38,16 @@ function open() {
 
 /** Call an exported function of device/tests/cases.js inside the page. */
 export async function inPage(fnName, ...args) {
-  const { page } = await open();
-  return page.evaluate(async ({ fnName, args }) => (await import('/device/tests/cases.js'))[fnName](...args), { fnName, args });
+  return evaluate(async ({ fnName, args }) => (await import('/device/tests/cases.js'))[fnName](...args), { fnName, args });
 }
 
 /** Evaluate an arbitrary async function in the page (for one-off checks). */
 export async function evaluate(fn, arg) {
   const { page } = await open();
-  return page.evaluate(fn, arg);
+  throwPageErrors();
+  const result = await page.evaluate(fn, arg);
+  throwPageErrors();
+  return result;
 }
 
 export async function closeBrowser() {

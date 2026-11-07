@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 
 import { KERNELS } from '../kernels/index.js';
-import { closeBrowser, inPage } from './browser.js';
+import { closeBrowser, evaluate, inPage } from './browser.js';
 import { compareTensors } from './compare.js';
 
 after(closeBrowser);
@@ -83,6 +83,41 @@ test('every op in the graph has a kernel', async () => {
 
 test('all 62 nodes match M3', async () => {
   assert.equal(await testOps(await inPage('graphOps')), 62);
+});
+
+// review fixes
+test('sub honours alpha; unknown kwargs are refused, not ignored', async () => {
+  const got = await inPage('runSynthetic', 'aten.sub.Tensor', [ref('a'), ref('b')], { dtype: 'float32', shape: [2] },
+    { a: t('float32', [2], [1, 2]), b: t('float32', [2], [1, 2]) }, { alpha: 2 });
+  assert.deepEqual(got.data, [-1, -2]);
+  await assert.rejects(inPage('runSynthetic', 'aten.div.Tensor', [ref('a'), ref('b')], { dtype: 'float32', shape: [2] },
+    { a: t('float32', [2], [1, 2]), b: t('float32', [2], [1, 2]) }, { rounding_mode: 'floor' }), /unsupported kwarg/);
+});
+
+test('_to_copy to bool gives 0/1', async () => {
+  const f = await inPage('runSynthetic', 'aten._to_copy.default', [ref('x')], { dtype: 'bool', shape: [3] },
+    { x: t('float32', [3], [0.5, -1, 0]) }, { dtype: { dtype: 'bool' } });
+  assert.deepEqual(f.data, [1, 1, 0]);
+  const i = await inPage('runSynthetic', 'aten._to_copy.default', [ref('x')], { dtype: 'bool', shape: [3] },
+    { x: t('int64', [3], [-1, 2, 0]) }, { dtype: { dtype: 'bool' } });
+  assert.deepEqual(i.data, [1, 1, 0]);
+});
+
+test('runNode leaves no error scope behind when it throws', async () => {
+  const leftover = await evaluate(async () => {
+    const { getDevice, runNode } = await import('/device/gpu.js');
+    const device = await getDevice();
+    const node = { name: 'n', op: 'aten.neg.default', args: [{ ref: 'missing' }], kwargs: {}, out: { dtype: 'float32', shape: [1] } };
+    try { await runNode(device, node, new Map(), () => ({ dtype: 'float32', shape: [1] })); } catch { /* expected */ }
+    try { await device.popErrorScope(); return 'a scope was left behind'; } catch { return 'none'; }
+  });
+  assert.equal(leftover, 'none');
+});
+
+test('an uncaught error in the page fails the next call', async () => {
+  await evaluate(() => { setTimeout(() => { throw new Error('boom in page'); }, 0); });
+  await new Promise((r) => setTimeout(r, 200));
+  await assert.rejects(inPage('graphOps'), /boom in page/);
 });
 
 test('empty output does not dispatch', async () => {

@@ -30,6 +30,10 @@ test('rejects bad magic', () => {
 test('requireRealAdapter rejects fallback and missing adapters', () => {
   assert.throws(() => requireRealAdapter({ info: { isFallbackAdapter: true } }), /fallback/);
   assert.throws(() => requireRealAdapter(null), /no WebGPU adapter/);
+  // review fix: older Chrome exposes the flag on the adapter itself; SwiftShader is Chrome's software GPU
+  assert.throws(() => requireRealAdapter({ isFallbackAdapter: true, info: {} }), /fallback/);
+  assert.throws(() => requireRealAdapter({ info: { vendor: 'google', architecture: 'swiftshader' } }), /fallback/);
+  assert.ok(requireRealAdapter({ info: { vendor: 'nvidia', architecture: 'blackwell' } }));
 });
 
 test('the test page has a real GPU', async () => {

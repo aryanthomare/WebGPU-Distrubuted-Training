@@ -6,7 +6,12 @@ import { WORKGROUP } from './kernels/wgsl.js';
 /** Training is GPU-only: refuse missing or software-fallback adapters. */
 export function requireRealAdapter(adapter) {
   if (!adapter) throw new Error('no WebGPU adapter available');
-  if (adapter.info?.isFallbackAdapter) throw new Error('only a fallback (software) adapter is available; training needs a real GPU');
+  const info = adapter.info ?? {};
+  // older Chrome puts the flag on the adapter itself; SwiftShader is Chrome's software GPU
+  const software = /swiftshader/i.test(`${info.vendor ?? ''} ${info.architecture ?? ''} ${info.description ?? ''}`);
+  if (info.isFallbackAdapter || adapter.isFallbackAdapter || software) {
+    throw new Error('only a fallback (software) adapter is available; training needs a real GPU');
+  }
   return adapter;
 }
 
@@ -40,35 +45,47 @@ export async function runNode(device, node, inputs, metaOf) {
   const Ctor = DTYPES[node.out.dtype][1];
   if (numel === 0) return { dtype: node.out.dtype, shape: node.out.shape, data: new Ctor(0) };
 
-  device.pushErrorScope('validation');
-  const module = device.createShaderModule({ code });
-  const pipeline = device.createComputePipeline({ layout: 'auto', compute: { module, entryPoint: 'main' } });
-  const ins = refs.map((r) => {
+  // check inputs before touching the GPU, so a missing input leaves no error scope or buffers behind
+  const tensors = refs.map((r) => {
     const t = inputs.get(r);
     if (!t) throw new Error(`node ${node.name}: missing input ${r}`);
-    return upload(device, t);
+    return t;
   });
   const size = numel * Ctor.BYTES_PER_ELEMENT;
-  const out = device.createBuffer({ size: Math.max(4, size), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
-  const read = device.createBuffer({ size: Math.max(4, size), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-  const bindGroup = device.createBindGroup({
-    layout: pipeline.getBindGroupLayout(0),
-    entries: [...ins, out].map((buffer, binding) => ({ binding, resource: { buffer } })),
-  });
-  const enc = device.createCommandEncoder();
-  const pass = enc.beginComputePass();
-  pass.setPipeline(pipeline);
-  pass.setBindGroup(0, bindGroup);
-  pass.dispatchWorkgroups(Math.ceil(numel / WORKGROUP));
-  pass.end();
-  enc.copyBufferToBuffer(out, 0, read, 0, size);
-  device.queue.submit([enc.finish()]);
-  const err = await device.popErrorScope();
-  if (err) throw new Error(`node ${node.name} (${node.op}): ${err.message}\n${code}`);
+  const buffers = [];
+  try {
+    let read, err;
+    device.pushErrorScope('validation');
+    try {
+      const module = device.createShaderModule({ code });
+      const pipeline = device.createComputePipeline({ layout: 'auto', compute: { module, entryPoint: 'main' } });
+      const ins = tensors.map((t) => upload(device, t));
+      buffers.push(...ins);
+      const out = device.createBuffer({ size: Math.max(4, size), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+      read = device.createBuffer({ size: Math.max(4, size), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+      buffers.push(out, read);
+      const bindGroup = device.createBindGroup({
+        layout: pipeline.getBindGroupLayout(0),
+        entries: [...ins, out].map((buffer, binding) => ({ binding, resource: { buffer } })),
+      });
+      const enc = device.createCommandEncoder();
+      const pass = enc.beginComputePass();
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, bindGroup);
+      pass.dispatchWorkgroups(Math.ceil(numel / WORKGROUP));
+      pass.end();
+      enc.copyBufferToBuffer(out, 0, read, 0, size);
+      device.queue.submit([enc.finish()]);
+    } finally {
+      err = await device.popErrorScope(); // always pop, even if a call above threw
+    }
+    if (err) throw new Error(`node ${node.name} (${node.op}): ${err.message}\n${code}`);
 
-  await read.mapAsync(GPUMapMode.READ);
-  const data = new Ctor(read.getMappedRange().slice(0));
-  read.unmap();
-  for (const b of [...ins, out, read]) b.destroy();
-  return { dtype: node.out.dtype, shape: node.out.shape, data };
+    await read.mapAsync(GPUMapMode.READ);
+    const data = new Ctor(read.getMappedRange().slice(0));
+    read.unmap();
+    return { dtype: node.out.dtype, shape: node.out.shape, data };
+  } finally {
+    for (const b of buffers) b.destroy();
+  }
 }

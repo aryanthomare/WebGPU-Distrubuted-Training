@@ -76,7 +76,8 @@ ${body}
 `;
 }
 
-/** Tensor refs in a node's args, in order. */
-export function argRefs(args) {
-  return args.filter((a) => a && typeof a === 'object' && 'ref' in a).map((a) => a.ref);
+/** Refuse kwargs a generator doesn't implement, so an unhandled option can't silently change the result. */
+export function checkKwargs(node, allowed = []) {
+  const bad = Object.keys(node.kwargs ?? {}).filter((k) => !allowed.includes(k));
+  if (bad.length) throw new Error(`${node.name} (${node.op}): unsupported kwarg(s) ${bad.join(', ')}`);
 }
