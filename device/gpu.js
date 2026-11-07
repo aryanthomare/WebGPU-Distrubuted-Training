@@ -38,10 +38,29 @@ function upload(device, t) {
  * @param inputs Map<refName, Tensor>   @param metaOf (refName) => {dtype, shape}
  * @returns Promise<Tensor> with node.out's dtype/shape
  */
-export async function runNode(device, node, inputs, metaOf) {
+/**
+ * Generate and compile one node's kernel. Shapes are baked in, so the pipeline is reusable for every step.
+ * @returns Promise<{ pipeline: GPUComputePipeline|null, refs: string[], numel: number, code: string }> (pipeline null when numel is 0)
+ */
+export async function compileNode(device, node, metaOf) {
   const gen = KERNELS[node.op];
   if (!gen) throw new Error(`no kernel for ${node.op}`);
   const { code, refs, numel } = gen(node, metaOf);
+  if (numel === 0) return { pipeline: null, refs, numel, code };
+  let pipeline, err;
+  device.pushErrorScope('validation');
+  try {
+    const module = device.createShaderModule({ code });
+    pipeline = device.createComputePipeline({ layout: 'auto', compute: { module, entryPoint: 'main' } });
+  } finally {
+    err = await device.popErrorScope(); // always pop, even if a call above threw
+  }
+  if (err) throw new Error(`node ${node.name} (${node.op}): ${err.message}\n${code}`);
+  return { pipeline, refs, numel, code };
+}
+
+export async function runNode(device, node, inputs, metaOf) {
+  const { pipeline, refs, numel, code } = await compileNode(device, node, metaOf);
   const Ctor = DTYPES[node.out.dtype][1];
   if (numel === 0) return { dtype: node.out.dtype, shape: node.out.shape, data: new Ctor(0) };
 
@@ -57,8 +76,6 @@ export async function runNode(device, node, inputs, metaOf) {
     let read, err;
     device.pushErrorScope('validation');
     try {
-      const module = device.createShaderModule({ code });
-      const pipeline = device.createComputePipeline({ layout: 'auto', compute: { module, entryPoint: 'main' } });
       const ins = tensors.map((t) => upload(device, t));
       buffers.push(...ins);
       const out = device.createBuffer({ size: Math.max(4, size), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });

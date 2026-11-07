@@ -47,6 +47,29 @@ test('the test page has a real GPU', async () => {
   assert.ok(info.vendor.length > 0);
 });
 
+test('compileNode returns a pipeline and reports bad WGSL', async () => {
+  const result = await evaluate(async () => {
+    const { compileNode, getDevice } = await import('/device/gpu.js');
+    const { KERNELS } = await import('/device/kernels/index.js');
+    const device = await getDevice();
+    const ir = await (await fetch('/fixtures/ir/spiral_mlp/graph.json')).json();
+    const metas = new Map([...ir.inputs.map((i) => [i.name, i]), ...ir.nodes.map((n) => [n.name, n.out])]);
+    const metaOf = (r) => metas.get(r);
+    const tanh = ir.nodes.find((n) => n.op === 'aten.tanh.default');
+    const ok = await compileNode(device, tanh, metaOf);
+    KERNELS['test.bad'] = () => ({ code: 'not wgsl', refs: [], numel: 1 });
+    let error = 'no error';
+    try {
+      await compileNode(device, { name: 'bad', op: 'test.bad', args: [], kwargs: {}, out: { dtype: 'float32', shape: [1] } }, metaOf);
+    } catch (e) { error = e.message; } finally { delete KERNELS['test.bad']; }
+    return { hasPipeline: !!ok.pipeline, refs: ok.refs, numel: ok.numel, error };
+  });
+  assert.equal(result.hasPipeline, true);
+  assert.deepEqual(result.refs, ['addmm']);
+  assert.equal(result.numel, 128);
+  assert.match(result.error, /test\.bad/);
+});
+
 test('runNode reports a missing kernel', async () => {
   const message = await evaluate(async () => {
     const { getDevice, runNode } = await import('/device/gpu.js');
