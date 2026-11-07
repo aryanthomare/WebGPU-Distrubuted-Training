@@ -60,9 +60,16 @@ When an assumption gets confirmed or overturned, move or edit it here.
   M11 logs and the dashboard, and doubles as an independent check of the browser-trained weights.
   The dataset has a fixed train/test split by seed (e.g. 80/20); only the training part enters the sample pool.
   Host-side evaluation doesn't break "no CPU training", which is about devices.
-- **Live verification (M3):**
-  - Each round the host replays **one device's** whole round in M3 (same starting weights, same probe + chunk
-    samples, same N steps), **rotating** through devices round by round.
+- **Live verification (M3).** The graph itself is proven by M3; these checks test the GPU *execution* (our kernels
+  and runtime on each device's hardware/driver). Three levels:
+  1. **Quick check, every device, every round:** M3 redoes the probe step and the first chunk step (2 steps) and
+     compares the probe loss and `losses[0]` from `result`. The probe loss checks the forward pass; chunk step 1's
+     loss depends on the probe's backprop + update, so it checks those. Needs no extra data from the device.
+  2. **Full check when a device first joins:** M3 replays that device's whole first round (probe + all N steps)
+     and compares final weights, proving that GPU runs later steps correctly (batch feeder, weight hand-off).
+  3. **Occasional full check:** one device, rotating, every **K = 10** rounds (run config; can be turned off),
+     to catch rare problems such as race conditions in kernels.
+  - Replaces the earlier "full check of one device every round".
   - **Tolerance:** relative, e.g. max |gpu − ref| ≤ 1e-4 × (1 + |ref|). The actual error is logged every time in M11;
     how it grows with N on different GPUs is research data and guides the threshold.
   - **On failure:** flag it in the log and on the dashboard, keep training, drop nothing (most likely a kernel bug).
