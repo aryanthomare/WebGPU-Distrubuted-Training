@@ -17,6 +17,19 @@ test('probe then chunk continues from the probe weights', async () => {
   assert.deepEqual(r.mismatches, []);
 });
 
+test('a full epoch matches M3', async () => {
+  const r = await inPage('runtimeScenario', 'epoch');
+  assert.deepEqual(r.steps, [112]);
+  assert.deepEqual(r.mismatches, []);
+});
+
+test('training on the GPU reduces the loss', async () => {
+  const r = await inPage('runtimeScenario', 'train');
+  assert.equal(r.epochMeans.length, 10);
+  assert.ok(r.epochMeans[9] < 0.5 * r.epochMeans[0], `epoch means ${r.epochMeans}`);
+  assert.ok(r.gpuMs.every((ms) => ms > 0), `gpuMs ${r.gpuMs}`);
+});
+
 test('bad chunks are refused', async () => {
   assert.match(await inPage('chunkError', 'rows 20'), /multiple of 8/);
   assert.match(await inPage('chunkError', 'rows 0'), /no rows/);

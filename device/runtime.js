@@ -119,11 +119,13 @@ export class Runtime {
         }
         this.#encodeStep(enc, i, lossesBuf);
       }
+      const t0 = performance.now();
       this.device.queue.submit([enc.finish()]);
       await lossesBuf.mapAsync(GPUMapMode.READ);
+      const gpuMs = performance.now() - t0; // submit -> results back: the device-side GPU time M11 logs
       const losses = Array.from(new Float32Array(lossesBuf.getMappedRange().slice(0)));
       lossesBuf.unmap();
-      return { losses, steps, gpuMs: 0 };
+      return { losses, steps, gpuMs };
     } finally {
       lossesBuf.destroy();
       for (const buf of up.buffers.values()) buf.destroy();

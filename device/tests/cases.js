@@ -102,6 +102,16 @@ export async function runtimeScenario(name) {
       const losses = [...await run(sets.probe), ...await run(sets.chunk)];
       verifyClose(losses, [expected.probe_loss, ...expected.chunk_losses], 'probe+chunk losses', mismatches);
       verifyWeights(await rt.readWeights(), sets.after_chunk, 'after_chunk', mismatches);
+    } else if (name === 'epoch') {
+      verifyClose(await run(sets.epoch), expected.epoch_losses, 'epoch losses', mismatches);
+      verifyWeights(await rt.readWeights(), sets.after_epoch, 'after_epoch', mismatches);
+    } else if (name === 'train') {
+      const epochMeans = [];
+      for (let e = 0; e < 10; e++) {
+        const losses = await run(sets.epoch, { lr: 0.5 });
+        epochMeans.push(losses.reduce((a, b) => a + b, 0) / losses.length);
+      }
+      return { steps, gpuMs, mismatches, epochMeans };
     } else {
       throw new Error(`unknown scenario ${name}`);
     }
