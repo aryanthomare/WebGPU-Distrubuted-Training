@@ -41,6 +41,20 @@ test('ne with the ignore value present', async () => {
   assert.deepEqual(got.data, [1, 0, 1, 0]);
 });
 
+test('real nodes: layout', async () => {
+  assert.equal(await testOps(['aten.permute.default', 'aten.view.default', 'aten.squeeze.dims', 'aten.unsqueeze.default']), 14);
+});
+
+test('permute on a 3-d tensor', async () => {
+  const values = Array.from({ length: 24 }, (_, i) => i);
+  const got = await inPage('runSynthetic', 'aten.permute.default', [ref('x'), [2, 0, 1]], { dtype: 'float32', shape: [4, 2, 3] },
+    { x: t('float32', [2, 3, 4], values) });
+  // out[i][j][k] = in[j][k][i] for in of shape [2,3,4]
+  const want = [];
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 2; j++) for (let k = 0; k < 3; k++) want.push(j * 12 + k * 4 + i);
+  assert.deepEqual(got.data, want);
+});
+
 test('empty output does not dispatch', async () => {
   const got = await inPage('runSynthetic', 'aten.full_like.default', [ref('x'), 0], { dtype: 'float32', shape: [0, 3] },
     { x: t('float32', [0, 3], []) });
