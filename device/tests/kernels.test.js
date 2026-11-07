@@ -55,6 +55,17 @@ test('permute on a 3-d tensor', async () => {
   assert.deepEqual(got.data, want);
 });
 
+test('real nodes: reductions', async () => {
+  assert.equal(await testOps(['aten.sum.dim_IntList', 'aten._log_softmax.default']), 6);
+});
+
+test('log_softmax stays finite on huge logits', async () => {
+  const got = await inPage('runSynthetic', 'aten._log_softmax.default', [ref('x'), 1, false], { dtype: 'float32', shape: [2, 3] },
+    { x: t('float32', [2, 3], [1000, 0, -1000, 5, 5, 5]) });
+  const want = { dtype: 'float32', shape: [2, 3], data: [0, -1000, -2000, -Math.log(3), -Math.log(3), -Math.log(3)] };
+  assert.equal(compareTensors(got, want, 'log_softmax'), null);
+});
+
 test('empty output does not dispatch', async () => {
   const got = await inPage('runSynthetic', 'aten.full_like.default', [ref('x'), 0], { dtype: 'float32', shape: [0, 3] },
     { x: t('float32', [0, 3], []) });
