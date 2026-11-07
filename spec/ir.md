@@ -120,9 +120,10 @@ The first nodes:
 ```
 
 ## Tests
-`fixtures/ir/spiral_mlp/` holds the exported graph, a weights set, one probe batch, and the expected weights and loss
-after 1 step and after N steps, all produced by eager PyTorch. Checks:
-- M3 loads and validates the graph and matches eager PyTorch exactly.
+`fixtures/ir/spiral_mlp/` holds the exported graph, a weights set, one probe batch, a 5-step chunk, and the expected
+weights and losses after the probe and after the chunk, all produced by M3 (`python -m scripts.make_fixtures`). Checks:
+- M3 loads and validates the graph, matches the traced graph exactly, and matches eager PyTorch within 1e-6
+  (core decompositions reorder arithmetic, so eager differs in the last bits).
 - M5 matches within the verification tolerance ([assumptions.md](../docs/assumptions.md)).
 - For each op, the kernel tests use torch-generated inputs and outputs ([encoding.md](encoding.md) format).
 

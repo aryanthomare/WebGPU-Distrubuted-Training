@@ -1,0 +1,42 @@
+"""Write fixtures/ir/spiral_mlp/: the graph, inputs and M3's expected results that M4/M5 are tested against.
+
+Run from the repo root: python -m scripts.make_fixtures
+"""
+import json
+from pathlib import Path
+
+from host.encoding import encode_tensor_set
+from host.exporter import export
+from host.interp import run_chunk
+from host.models.spiral import make_spiral, spiral_loss, spiral_mlp
+
+LR = 0.1
+OUT = Path(__file__).resolve().parents[1] / "fixtures" / "ir" / "spiral_mlp"
+
+
+def make_spiral_fixtures(out_dir: Path) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    x, y = make_spiral()
+    res = export(spiral_mlp(seed=0), spiral_loss, x[:8], y[:8])
+    probe = {"x": x[:8], "y": y[:8]}
+    chunk = {"x": x[8:48], "y": y[8:48]}
+    after_probe, probe_losses = run_chunk(res.ir, res.weights, probe, {"lr": LR})
+    after_chunk, chunk_losses = run_chunk(res.ir, after_probe, chunk, {"lr": LR})
+
+    files = {
+        "graph.json": (json.dumps(res.ir, indent=1, allow_nan=False) + "\n").encode(),
+        "weights.wgts": encode_tensor_set(res.weights),
+        "probe.wgts": encode_tensor_set(probe),
+        "chunk.wgts": encode_tensor_set(chunk),
+        "after_probe.wgts": encode_tensor_set(after_probe),
+        "after_chunk.wgts": encode_tensor_set(after_chunk),
+        "expected.json": (json.dumps({"lr": LR, "probe_loss": probe_losses[0], "chunk_losses": chunk_losses},
+                                     indent=1) + "\n").encode(),
+    }
+    for name, data in files.items():
+        (out_dir / name).write_bytes(data)
+
+
+if __name__ == "__main__":
+    make_spiral_fixtures(OUT)
+    print(f"wrote {OUT}")

@@ -91,7 +91,7 @@ powers the simulated devices, and does live verification.
 0. **Tracing spike (throwaway):** trace the spiral MLP's training step with `make_fx` on the pinned torch version and
    list the ATen ops it produces. Confirms the capture approach and gives M4 its first op list.
    **Then specs:** IR (including batch inputs), protocol (control messages + bulk endpoints), tensor encoding.
-1. **Python only:** M2 + M3. The spiral MLP exports to IR, and the interpreter matches eager PyTorch.
+1. **Python only:** M2 + M3. The spiral MLP exports to IR, and the interpreter matches the traced graph exactly (eager PyTorch within 1e-6).
 2. **Browser only, on localhost:** M4 + M5 + the M10 device half (batch feeder). The runtime runs the saved IR and matches M3.
 3. **Python only, alongside 1–2:** M7 + the M10 host half (probe → size → train cycle, chunks served over HTTPS bulk) with simulated devices, including averaging and dropoffs. M11 starts here, so every run is logged from day one.
 4. **Joining the tracks:** M8 plus the LAN, with real laptops.
@@ -131,4 +131,5 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
 - [x] Answer the top questions (A–D) and the design questions for the proof of concept.
 - [x] Tracing spike: `make_fx` captures the full step (62 nodes, 21 ops), matches eager PyTorch.
 - [x] Specs v0: [IR](../spec/ir.md), [protocol](../spec/protocol.md), [tensor encoding](../spec/encoding.md).
-- [ ] Build step 1: M2 Exporter + M3 Reference interpreter (Python only).
+- [x] Build step 1: M2 Exporter + M3 Reference interpreter (Python only); fixtures in `fixtures/ir/spiral_mlp/`.
+- [ ] Build step 2: M4 Kernels + M5 Runtime + device half of M10.
