@@ -15,12 +15,15 @@ FIX = Path(__file__).resolve().parents[2] / "fixtures" / "ir" / "spiral_mlp"
 # so regenerated tensor files are compared with a tolerance. Exactness vs the traced graph is covered same-process
 # in test_run.py.
 EXACT_FILES = ["graph.json"]
-TENSOR_FILES = ["after_chunk.wgts", "after_probe.wgts", "chunk.wgts", "probe.wgts", "weights.wgts"]
+TENSOR_FILES = ["after_chunk.wgts", "after_probe.wgts", "chunk.wgts", "epoch.wgts", "probe.wgts", "weights.wgts"]
 TOL = 1e-6
+# 112 steps let last-bit CPU differences grow, so the epoch result gets a looser cross-machine tolerance
+EPOCH_FILES = {"after_epoch.wgts"}
+EPOCH_TOL = 1e-5
 
 
-def _close(a: dict, b: dict) -> bool:
-    return list(a) == list(b) and all(torch.allclose(a[k], b[k], rtol=0, atol=TOL) for k in a)
+def _close(a: dict, b: dict, tol: float = TOL) -> bool:
+    return list(a) == list(b) and all(torch.allclose(a[k], b[k], rtol=0, atol=tol) for k in a)
 
 
 def test_fixtures_regenerate(tmp_path):
@@ -28,13 +31,14 @@ def test_fixtures_regenerate(tmp_path):
     assert sorted(f.name for f in tmp_path.iterdir()) == sorted(f.name for f in FIX.iterdir())
     for name in EXACT_FILES:
         assert (tmp_path / name).read_bytes() == (FIX / name).read_bytes(), name
-    for name in TENSOR_FILES:
+    for name in TENSOR_FILES + sorted(EPOCH_FILES):
         got_t, want_t = (decode_tensor_set((d / name).read_bytes()) for d in (tmp_path, FIX))
-        assert _close(got_t, want_t), name
+        assert _close(got_t, want_t, EPOCH_TOL if name in EPOCH_FILES else TOL), name
     got, want = (json.loads((d / "expected.json").read_text()) for d in (tmp_path, FIX))
     assert got["lr"] == want["lr"]
     losses = lambda e: [e["probe_loss"], *e["chunk_losses"]]
     assert max(abs(a - b) for a, b in zip(losses(got), losses(want), strict=True)) < TOL
+    assert max(abs(a - b) for a, b in zip(got["epoch_losses"], want["epoch_losses"], strict=True)) < EPOCH_TOL
 
 
 def test_m3_reproduces_fixtures():
@@ -50,6 +54,10 @@ def test_m3_reproduces_fixtures():
     assert max(abs(a - b) for a, b in zip(l2, exp["chunk_losses"], strict=True)) < TOL
     for got, name in ((w1, "after_probe.wgts"), (w2, "after_chunk.wgts")):
         assert _close(got, load(name)), name
+    w3, l3 = run_chunk(ir, load("weights.wgts"), load("epoch.wgts"), {"lr": exp["lr"]})
+    assert len(l3) == 112
+    assert max(abs(a - b) for a, b in zip(l3, exp["epoch_losses"], strict=True)) < EPOCH_TOL
+    assert _close(w3, load("after_epoch.wgts"), EPOCH_TOL)
 
 
 def test_training_reduces_loss():

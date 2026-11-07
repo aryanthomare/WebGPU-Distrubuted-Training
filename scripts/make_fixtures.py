@@ -25,6 +25,8 @@ def make_spiral_fixtures(out_dir: Path) -> None:
     chunk = {"x": x[8:48], "y": y[8:48]}
     after_probe, probe_losses = run_chunk(res.ir, res.weights, probe, {"lr": LR})
     after_chunk, chunk_losses = run_chunk(res.ir, after_probe, chunk, {"lr": LR})
+    epoch = {"x": x[:896], "y": y[:896]}  # 112 steps of B=8 (900 is not a multiple of 8)
+    after_epoch, epoch_losses = run_chunk(res.ir, res.weights, epoch, {"lr": LR})
 
     files = {
         "graph.json": (json.dumps(res.ir, indent=1, allow_nan=False) + "\n").encode(),
@@ -33,8 +35,10 @@ def make_spiral_fixtures(out_dir: Path) -> None:
         "chunk.wgts": encode_tensor_set(chunk),
         "after_probe.wgts": encode_tensor_set(after_probe),
         "after_chunk.wgts": encode_tensor_set(after_chunk),
-        "expected.json": (json.dumps({"lr": LR, "probe_loss": probe_losses[0], "chunk_losses": chunk_losses},
-                                     indent=1) + "\n").encode(),
+        "epoch.wgts": encode_tensor_set(epoch),
+        "after_epoch.wgts": encode_tensor_set(after_epoch),
+        "expected.json": (json.dumps({"lr": LR, "probe_loss": probe_losses[0], "chunk_losses": chunk_losses,
+                                      "epoch_losses": epoch_losses}, indent=1, allow_nan=False) + "\n").encode(),
     }
     for name, data in files.items():
         (out_dir / name).write_bytes(data)
