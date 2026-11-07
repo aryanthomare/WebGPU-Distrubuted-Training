@@ -132,5 +132,5 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
 - [x] Tracing spike: `make_fx` captures the full step (62 nodes, 21 ops), matches eager PyTorch.
 - [x] Specs v0: [IR](../spec/ir.md), [protocol](../spec/protocol.md), [tensor encoding](../spec/encoding.md).
 - [x] Build step 1: M2 Exporter + M3 Reference interpreter (Python only); fixtures in `fixtures/ir/spiral_mlp/`.
-- [x] M4: kernels for all 21 spiral ops, verified on GPU (headless Chrome, RTX 5080) against M3 for all 62 nodes.
+- [x] M4: kernels for all 21 spiral ops, verified on GPU (headless Chrome) against M3 for all 62 nodes, on an NVIDIA RTX 5080 (Windows) and an Apple M4 (Mac).
 - [ ] Build step 2 (rest): M5 Runtime + device half of M10.

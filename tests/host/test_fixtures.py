@@ -10,11 +10,12 @@ from host.models.spiral import make_spiral, spiral_loss, spiral_mlp
 from scripts.make_fixtures import make_spiral_fixtures
 
 FIX = Path(__file__).resolve().parents[2] / "fixtures" / "ir" / "spiral_mlp"
-# Traced or seeded-RNG files are identical on every machine. Computed results come from CPU BLAS kernels whose
-# last bits can differ between CPUs, so they're compared with a tolerance (exactness vs the traced graph is
-# covered same-process in test_run.py).
-EXACT_FILES = ["chunk.wgts", "graph.json", "probe.wgts", "weights.wgts"]
-RESULT_FILES = ["after_chunk.wgts", "after_probe.wgts"]
+# The committed fixtures are the reference. Only the traced graph is byte-identical on every machine: seeded data
+# (sin/cos), weight init and computed results differ in the last bits between CPUs (x86 vs ARM, seen up to ~4e-7),
+# so regenerated tensor files are compared with a tolerance. Exactness vs the traced graph is covered same-process
+# in test_run.py.
+EXACT_FILES = ["graph.json"]
+TENSOR_FILES = ["after_chunk.wgts", "after_probe.wgts", "chunk.wgts", "probe.wgts", "weights.wgts"]
 TOL = 1e-6
 
 
@@ -27,8 +28,9 @@ def test_fixtures_regenerate(tmp_path):
     assert sorted(f.name for f in tmp_path.iterdir()) == sorted(f.name for f in FIX.iterdir())
     for name in EXACT_FILES:
         assert (tmp_path / name).read_bytes() == (FIX / name).read_bytes(), name
-    for name in RESULT_FILES:
-        assert _close(decode_tensor_set((tmp_path / name).read_bytes()), decode_tensor_set((FIX / name).read_bytes()))
+    for name in TENSOR_FILES:
+        got_t, want_t = (decode_tensor_set((d / name).read_bytes()) for d in (tmp_path, FIX))
+        assert _close(got_t, want_t), name
     got, want = (json.loads((d / "expected.json").read_text()) for d in (tmp_path, FIX))
     assert got["lr"] == want["lr"]
     losses = lambda e: [e["probe_loss"], *e["chunk_losses"]]
