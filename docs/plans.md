@@ -15,7 +15,7 @@ so Python and JS implement the same thing.
 | Contract | Between | Defines |
 |---|---|---|
 | **IR spec** | Exporter ↔ Runtime | Ops, tensor shapes/dtypes, input roles (params, batch, hyperparams), outputs (new params, loss) |
-| **Protocol spec** | Coordinator ↔ Device agent | Control messages on the WebSocket (`hello`, `welcome`, `probe`, `probe_result`, `job`, `result`, `ping`/`pong`, `error`: unsupported op, no GPU) and the HTTPS bulk endpoints (model, probe batches, data chunks, weights) |
+| **Protocol spec** | Coordinator ↔ Device agent | Control messages on the WebSocket (`hello`, `welcome`, `probe`, `probe_result`, `job`, `result`, `error`, `run_state`; heartbeat via WebSocket ping frames) and the HTTPS bulk endpoints (model, probe batches, data chunks, weights). Written: [spec/protocol.md](../spec/protocol.md) |
 | **Tensor encoding** | Both of the above | How weights and data become bytes (dtype, layout, names). The same bytes whether sent over HTTP or WebSocket |
 
 ### Transport (decided)
@@ -24,7 +24,7 @@ Going beyond the LAN changes deployment (real certificate, reverse proxy, maybe 
 
 | Traffic | Technology | Carries |
 |---|---|---|
-| Control (small, frequent) | One WebSocket over TLS (WSS) per device, JSON messages | `hello`, `welcome`, `probe`, `probe_result`, `job`, `result`, `ping`/`pong`, `error` |
+| Control (small, frequent) | One WebSocket over TLS (WSS) per device, JSON messages | `hello`, `welcome`, `probe`, `probe_result`, `job`, `result`, `error`, `run_state` (heartbeat: WebSocket ping frames) |
 | Bulk (large, per round) | Plain HTTPS: device `GET`s downloads, `POST`s uploads | IR graph (once), probe batch, data chunks, global weights, result weights |
 | Page | HTTPS | `index.html` and the JS |
 
@@ -130,4 +130,5 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
 - [x] Transport: WebSocket control + HTTPS bulk.
 - [x] Answer the top questions (A–D) and the design questions for the proof of concept.
 - [x] Tracing spike: `make_fx` captures the full step (62 nodes, 21 ops), matches eager PyTorch.
-- [ ] Specs: IR, protocol, tensor encoding.
+- [x] Specs v0: [IR](../spec/ir.md), [protocol](../spec/protocol.md), [tensor encoding](../spec/encoding.md).
+- [ ] Build step 1: M2 Exporter + M3 Reference interpreter (Python only).

@@ -3,9 +3,16 @@
 Federated training of PyTorch models on browser GPUs (WebGPU) over the local network.
 A Python host exports a training step as a graph plus weights, devices run N steps on their GPU, then send weights back for averaging.
 
-## Current phase: design, not implementation
-We are still pinning down the project. Don't write product code unless asked.
-Work through the open questions in `docs/issues.md`, starting with the top-level ones (A–D).
+## Current phase: design done, implementation not started
+Design questions for the proof of concept are answered and the three specs are written (`spec/`).
+Next is build step 1 in `docs/plans.md` (M2 Exporter + M3 Reference interpreter, Python only).
+Don't start product code until the user says to. Remaining items in `docs/issues.md` are later work or things to measure.
+
+## Specs (the contracts modules implement)
+- `spec/encoding.md`: tensor sets as bytes (dtypes, layout, deterministic encoding).
+- `spec/ir.md`: the graph format the exporter writes and the runtimes run.
+- `spec/protocol.md`: WebSocket messages, bulk endpoints, round flow, errors, timeouts.
+A change to a spec is a design change: confirm it with the user and update the spec before the code.
 
 ## Docs (the source of truth for the project)
 - `docs/plans.md`: vision, contracts, modules (M1–M11), build order, sub-projects, status checklist.
