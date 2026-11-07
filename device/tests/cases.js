@@ -142,6 +142,25 @@ export async function setWeightsError(change) {
   try { rt.setWeights(w); return 'no error'; } catch (e) { return e.message; } finally { rt.destroy(); }
 }
 
+/** Destroy the GPU device under a loaded runtime, then check the errors and that getDevice gives a fresh device. */
+export async function deviceLostScenario() {
+  const { loadGraph } = await import('../runtime.js');
+  const { ir, expected, sets } = await loadSpiralFixture();
+  const device = await getDevice();
+  const rt = await loadGraph(device, ir);
+  rt.setWeights(sets.weights);
+  device.destroy();
+  const message = async (fn) => { try { await fn(); return 'no error'; } catch (e) { return e.message; } };
+  const result = {
+    runChunk: await message(() => rt.runChunk(sets.probe, { lr: expected.lr })),
+    readWeights: await message(() => rt.readWeights()),
+  };
+  const fresh = await getDevice();
+  result.newDevice = fresh !== device;
+  result.afterRecovery = await runtimeScenario('probe');
+  return result;
+}
+
 /** The error runChunk gives for a deliberately bad chunk. */
 export async function chunkError(kind) {
   const { loadGraph } = await import('../runtime.js');

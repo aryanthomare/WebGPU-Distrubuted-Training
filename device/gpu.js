@@ -19,12 +19,17 @@ let devicePromise;
 
 /** The page's GPU device (browser WebGPU). Tests run in headless Chrome, so this is the same path devices use. */
 export function getDevice() {
-  devicePromise ??= (async () => {
+  if (devicePromise) return devicePromise;
+  const p = (async () => {
     if (!globalThis.navigator?.gpu) throw new Error('no WebGPU adapter available (navigator.gpu is missing)');
     const adapter = requireRealAdapter(await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }));
-    return adapter.requestDevice();
+    const device = await adapter.requestDevice();
+    device.lost.then(() => { if (devicePromise === p) devicePromise = undefined; }); // next call gets a fresh device
+    return device;
   })();
-  return devicePromise;
+  p.catch(() => { if (devicePromise === p) devicePromise = undefined; }); // don't cache a failure either
+  devicePromise = p;
+  return p;
 }
 
 function upload(device, t) {

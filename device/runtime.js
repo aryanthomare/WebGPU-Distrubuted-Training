@@ -38,6 +38,24 @@ export class Runtime {
     this.lossRef = ir.outputs.find((o) => o.role === 'loss').ref;
     this.buffers = new Map();
     this.steps = [];
+    this.lost = null;
+    device.lost.then((info) => { this.lost = info.message || info.reason || 'unknown reason'; });
+  }
+
+  #checkAlive() {
+    if (this.lost !== null) throw new Error(`GPU device lost (${this.lost}); load the graph again on a new device`);
+  }
+
+  /** Run GPU work; if it fails because the device was lost, report that instead of the raw browser error. */
+  async #guard(work) {
+    this.#checkAlive();
+    try {
+      return await work();
+    } catch (e) {
+      await new Promise((r) => setTimeout(r, 0)); // let device.lost settle
+      this.#checkAlive();
+      throw e;
+    }
   }
 
   async #build() {
@@ -59,6 +77,7 @@ export class Runtime {
 
   /** Upload weights (Map<state_dict name, Tensor>) into the param buffers, after checking them against the graph. */
   setWeights(weights) {
+    this.#checkAlive();
     const expected = this.params.map((p) => p.state_dict);
     const missing = expected.filter((k) => !weights.has(k));
     if (missing.length) throw new Error(`weights: missing ${missing.join(', ')}`);
@@ -104,7 +123,11 @@ export class Runtime {
    * Train on one chunk (Map<batch name, Tensor>, rows a positive multiple of batch_size): one step per B rows,
    * each step continuing from the previous one's weights. All steps go in one submit; weights stay on the GPU.
    */
-  async runChunk(chunk, hyper) {
+  runChunk(chunk, hyper) {
+    return this.#guard(() => this.#runChunk(chunk, hyper));
+  }
+
+  async #runChunk(chunk, hyper) {
     const up = uploadChunk(this.device, this.ir, chunk); // validates the chunk before any GPU work
     const b = this.ir.batch_size;
     const steps = up.rows / b;
@@ -133,7 +156,11 @@ export class Runtime {
   }
 
   /** Read the current weights back: one staging buffer, one map. Returns Map<state_dict name, Tensor> in graph order. */
-  async readWeights() {
+  readWeights() {
+    return this.#guard(() => this.#readWeights());
+  }
+
+  async #readWeights() {
     const sizes = this.params.map((p) => numelOf(p.shape) * BYTES);
     const offsets = sizes.map((_, k) => sizes.slice(0, k).reduce((a, b) => a + b, 0));
     const total = sizes.reduce((a, b) => a + b, 0);

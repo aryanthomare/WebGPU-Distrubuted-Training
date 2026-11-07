@@ -47,3 +47,12 @@ test('setWeights refuses weights that do not match the graph', async () => {
   assert.match(await inPage('setWeightsError', 'add extra'), /unexpected/);
   assert.match(await inPage('setWeightsError', 'reshape 0.weight'), /shape/);
 });
+
+// keep last: it destroys the page's GPU device on purpose
+test('a lost device fails clearly, and getDevice recovers', async () => {
+  const r = await inPage('deviceLostScenario');
+  assert.match(r.runChunk, /device lost/);
+  assert.match(r.readWeights, /device lost/);
+  assert.equal(r.newDevice, true);
+  assert.deepEqual(r.afterRecovery.mismatches, []);
+});
