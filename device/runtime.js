@@ -8,10 +8,14 @@ import { KERNELS } from './kernels/index.js';
 import { WORKGROUP } from './kernels/wgsl.js';
 
 const BYTES = 4; // every GPU storage type here (f32, i32, u32) is 4 bytes
+// Steps per submit: keeps each command buffer short, well under the OS GPU watchdog (~2 s on Windows).
+const STEPS_PER_SUBMIT = 64;
 const numelOf = (shape) => shape.reduce((a, b) => a * b, 1);
 
-/** Load a graph: refuse unsupported ops (all listed at once), compile every node, allocate buffers. */
+/** Load a graph: check format/version, refuse unsupported ops (all listed at once), compile every node, allocate buffers. */
 export async function loadGraph(device, ir) {
+  if (ir.format !== 'wgdt-ir') throw new Error(`graph format ${JSON.stringify(ir.format)} is not "wgdt-ir"`);
+  if (ir.version !== 1) throw new Error(`graph version ${ir.version} is not supported (this runtime reads version 1)`);
   const missing = ir.ops.filter((op) => !(op in KERNELS));
   if (missing.length) throw new Error(`unsupported ops: ${missing.join(', ')}`);
   return Runtime.create(device, ir);
@@ -35,6 +39,12 @@ export class Runtime {
     this.hyperInputs = ir.inputs.filter((i) => i.role === 'hyper');
     const outputOf = Object.fromEntries(ir.outputs.filter((o) => o.role === 'param').map((o) => [o.replaces, o.ref]));
     this.paramOutputs = this.params.map((p) => outputOf[p.name]);
+    // in-order copy-back would read a param another copy already overwrote
+    const paramNames = new Set(this.params.map((p) => p.name));
+    this.params.forEach((p, k) => {
+      const ref = this.paramOutputs[k];
+      if (ref !== p.name && paramNames.has(ref)) throw new Error(`param output for ${p.state_dict} refers to another param input (${ref}); not supported`);
+    });
     this.lossRef = ir.outputs.find((o) => o.role === 'loss').ref;
     this.buffers = new Map();
     this.steps = [];
@@ -44,6 +54,23 @@ export class Runtime {
 
   #checkAlive() {
     if (this.lost !== null) throw new Error(`GPU device lost (${this.lost}); load the graph again on a new device`);
+  }
+
+  /**
+   * Run synchronous GPU-encoding work inside validation + out-of-memory error scopes and throw if either caught an
+   * error. Without this, an invalid submit is silently skipped and the run looks like it succeeded (zero losses).
+   */
+  async #scoped(work) {
+    this.device.pushErrorScope('out-of-memory');
+    this.device.pushErrorScope('validation');
+    let result, thrown;
+    try { result = work(); } catch (e) { thrown = e; }
+    const validation = await this.device.popErrorScope();
+    const oom = await this.device.popErrorScope();
+    if (thrown) throw thrown;
+    if (validation) throw new Error(`GPU validation error: ${validation.message}`);
+    if (oom) throw new Error(`GPU out-of-memory error: ${oom.message}`);
+    return result;
   }
 
   /** Run GPU work; if it fails because the device was lost, report that instead of the raw browser error. */
@@ -115,43 +142,50 @@ export class Runtime {
     pass.end();
     enc.copyBufferToBuffer(this.buffers.get(this.lossRef), 0, lossesBuf, i * BYTES, BYTES);
     this.params.forEach((p, k) => {
+      if (this.paramOutputs[k] === p.name) return; // param passed through unchanged (frozen): nothing to copy
       enc.copyBufferToBuffer(this.buffers.get(this.paramOutputs[k]), 0, this.buffers.get(p.name), 0, numelOf(p.shape) * BYTES);
     });
   }
 
   /**
    * Train on one chunk (Map<batch name, Tensor>, rows a positive multiple of batch_size): one step per B rows,
-   * each step continuing from the previous one's weights. All steps go in one submit; weights stay on the GPU.
+   * each step continuing from the previous one's weights. Steps are submitted in groups of STEPS_PER_SUBMIT and
+   * losses are read back once; weights stay on the GPU. Any GPU validation/out-of-memory error is thrown.
    */
   runChunk(chunk, hyper) {
     return this.#guard(() => this.#runChunk(chunk, hyper));
   }
 
   async #runChunk(chunk, hyper) {
-    const up = uploadChunk(this.device, this.ir, chunk); // validates the chunk before any GPU work
     const b = this.ir.batch_size;
-    const steps = up.rows / b;
-    const lossesBuf = this.device.createBuffer({ size: steps * BYTES, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    let up, lossesBuf, steps, t0;
     try {
-      this.#writeHyper(hyper);
-      const enc = this.device.createCommandEncoder();
-      for (let i = 0; i < steps; i++) {
-        for (const inp of this.batchInputs) {
-          const size = up.rowBytes.get(inp.batch_name) * b;
-          enc.copyBufferToBuffer(up.buffers.get(inp.batch_name), i * size, this.buffers.get(inp.name), 0, size);
+      await this.#scoped(() => {
+        up = uploadChunk(this.device, this.ir, chunk); // validates the chunk before creating any buffer
+        steps = up.rows / b;
+        lossesBuf = this.device.createBuffer({ size: steps * BYTES, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+        this.#writeHyper(hyper);
+        t0 = performance.now();
+        for (let start = 0; start < steps; start += STEPS_PER_SUBMIT) {
+          const enc = this.device.createCommandEncoder();
+          for (let i = start; i < Math.min(start + STEPS_PER_SUBMIT, steps); i++) {
+            for (const inp of this.batchInputs) {
+              const size = up.rowBytes.get(inp.batch_name) * b;
+              enc.copyBufferToBuffer(up.buffers.get(inp.batch_name), i * size, this.buffers.get(inp.name), 0, size);
+            }
+            this.#encodeStep(enc, i, lossesBuf);
+          }
+          this.device.queue.submit([enc.finish()]);
         }
-        this.#encodeStep(enc, i, lossesBuf);
-      }
-      const t0 = performance.now();
-      this.device.queue.submit([enc.finish()]);
+      });
       await lossesBuf.mapAsync(GPUMapMode.READ);
-      const gpuMs = performance.now() - t0; // submit -> results back: the device-side GPU time M11 logs
+      const gpuMs = performance.now() - t0; // first submit -> results back: the device-side GPU time M11 logs
       const losses = Array.from(new Float32Array(lossesBuf.getMappedRange().slice(0)));
       lossesBuf.unmap();
       return { losses, steps, gpuMs };
     } finally {
-      lossesBuf.destroy();
-      for (const buf of up.buffers.values()) buf.destroy();
+      lossesBuf?.destroy();
+      if (up) for (const buf of up.buffers.values()) buf.destroy();
     }
   }
 
@@ -166,9 +200,11 @@ export class Runtime {
     const total = sizes.reduce((a, b) => a + b, 0);
     const staging = this.device.createBuffer({ size: Math.max(BYTES, total), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     try {
-      const enc = this.device.createCommandEncoder();
-      this.params.forEach((p, k) => enc.copyBufferToBuffer(this.buffers.get(p.name), 0, staging, offsets[k], sizes[k]));
-      this.device.queue.submit([enc.finish()]);
+      await this.#scoped(() => {
+        const enc = this.device.createCommandEncoder();
+        this.params.forEach((p, k) => enc.copyBufferToBuffer(this.buffers.get(p.name), 0, staging, offsets[k], sizes[k]));
+        this.device.queue.submit([enc.finish()]);
+      });
       await staging.mapAsync(GPUMapMode.READ);
       const all = staging.getMappedRange().slice(0);
       staging.unmap();

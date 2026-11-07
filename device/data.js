@@ -2,6 +2,9 @@
 // The runtime then copies B rows at a time from these buffers into the graph's batch inputs.
 
 const BYTES = 4; // GPU storage element size (f32 / i32 / u32)
+// shortcut: hard cap on steps per chunk so a host bug can't make the device encode millions of steps;
+// raise it if a real model needs bigger chunks.
+export const MAX_STEPS = 65536;
 const numelOf = (shape) => shape.reduce((a, b) => a * b, 1);
 
 /**
@@ -25,6 +28,13 @@ export function uploadChunk(device, ir, chunk) {
   }
   if (!rows) throw new Error('chunk has no rows');
   if (rows % b) throw new Error(`chunk has ${rows} rows, not a multiple of ${b} (the batch size)`);
+  if (rows / b > MAX_STEPS) throw new Error(`chunk has ${rows / b} steps: too many steps (max ${MAX_STEPS})`);
+  for (const i of inputs) {
+    const bytes = chunk.get(i.batch_name).data.byteLength;
+    if (bytes > device.limits.maxBufferSize) {
+      throw new Error(`chunk ${i.batch_name} is ${bytes} bytes, more than this GPU's maxBufferSize (${device.limits.maxBufferSize})`);
+    }
+  }
 
   const buffers = new Map(), rowBytes = new Map();
   for (const i of inputs) {

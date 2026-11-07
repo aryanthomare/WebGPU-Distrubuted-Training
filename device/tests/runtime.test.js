@@ -48,6 +48,27 @@ test('setWeights refuses weights that do not match the graph', async () => {
   assert.match(await inPage('setWeightsError', 'reshape 0.weight'), /shape/);
 });
 
+// review fixes
+test('a GPU validation error fails runChunk instead of returning zeros', async () => {
+  assert.match(await inPage('validationErrorScenario'), /GPU (validation|error)/);
+});
+
+test('a param passed through unchanged stays frozen; a param pointing at another param is refused', async () => {
+  const r = await inPage('passThroughScenario');
+  assert.equal(r.frozenUnchanged, true);
+  assert.ok(r.losses.every((l) => Number.isFinite(l) && l > 0), `losses ${r.losses}`);
+  assert.match(r.swapError, /another param/);
+});
+
+test('loadGraph checks format and version', async () => {
+  assert.match(await inPage('graphHeaderError', { version: 2 }), /version/);
+  assert.match(await inPage('graphHeaderError', { format: 'other' }), /format/);
+});
+
+test('a chunk with too many steps is refused', async () => {
+  assert.match(await inPage('chunkError', 'too many steps'), /too many steps/);
+});
+
 // keep last: it destroys the page's GPU device on purpose
 test('a lost device fails clearly, and getDevice recovers', async () => {
   const r = await inPage('deviceLostScenario');

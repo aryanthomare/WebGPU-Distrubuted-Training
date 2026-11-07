@@ -161,15 +161,60 @@ export async function deviceLostScenario() {
   return result;
 }
 
+/** Break one of the runtime's GPU buffers, then run: must throw, not return zeros. */
+export async function validationErrorScenario() {
+  const { loadGraph } = await import('../runtime.js');
+  const { ir, expected, sets } = await loadSpiralFixture();
+  const rt = await loadGraph(await getDevice(), ir);
+  try {
+    rt.setWeights(sets.weights);
+    rt.buffers.get(ir.nodes[0].name).destroy(); // any use of it in the submit is a validation error
+    const r = await rt.runChunk(sets.chunk, { lr: expected.lr });
+    return `no error; losses ${r.losses}`;
+  } catch (e) { return e.message; } finally { rt.destroy(); }
+}
+
+/** A graph where 2.bias's output is its own input (frozen), and one where a param output points at another param. */
+export async function passThroughScenario() {
+  const { loadGraph } = await import('../runtime.js');
+  const { ir, expected, sets } = await loadSpiralFixture();
+  const frozen = structuredClone(ir);
+  const biasIn = frozen.inputs.find((i) => i.state_dict === '2.bias').name;
+  frozen.outputs.find((o) => o.replaces === biasIn).ref = biasIn;
+  const rt = await loadGraph(await getDevice(), frozen);
+  let result;
+  try {
+    rt.setWeights(sets.weights);
+    const { losses } = await rt.runChunk(sets.chunk, { lr: expected.lr });
+    const after = (await rt.readWeights()).get('2.bias').data;
+    result = { losses, frozenUnchanged: Array.from(after).every((v, i) => v === sets.weights.get('2.bias').data[i]) };
+  } finally { rt.destroy(); }
+  const swapped = structuredClone(ir);
+  const [p0, p1] = swapped.inputs.filter((i) => i.role === 'param');
+  swapped.outputs.find((o) => o.replaces === p0.name).ref = p1.name;
+  try { (await loadGraph(await getDevice(), swapped)).destroy(); result.swapError = 'no error'; } catch (e) { result.swapError = e.message; }
+  return result;
+}
+
+/** The error loadGraph gives for a graph with a changed header field. */
+export async function graphHeaderError(change) {
+  const { loadGraph } = await import('../runtime.js');
+  const ir = { ...structuredClone((await loadSpiralFixture()).ir), ...change };
+  try { (await loadGraph(await getDevice(), ir)).destroy(); return 'no error'; } catch (e) { return e.message; }
+}
+
 /** The error runChunk gives for a deliberately bad chunk. */
 export async function chunkError(kind) {
   const { loadGraph } = await import('../runtime.js');
   const { ir, sets } = await loadSpiralFixture();
   const rows = (t, n) => ({ dtype: t.dtype, shape: [n, ...t.shape.slice(1)], data: t.data.slice(0, n * (t.data.length / t.shape[0])) });
   const x = sets.chunk.get('x'), y = sets.chunk.get('y');
+  const big = (t, n) => ({ dtype: t.dtype, shape: [n, ...t.shape.slice(1)], data: new t.data.constructor(n * (t.data.length / t.shape[0])) });
+  const tooMany = 65537 * 8; // one more step than the runtime's limit
   const chunk = kind === 'rows 20' ? new Map([['x', rows(x, 20)], ['y', rows(y, 20)]])
     : kind === 'rows 0' ? new Map([['x', rows(x, 0)], ['y', rows(y, 0)]])
-      : new Map([['x', x]]);
+      : kind === 'too many steps' ? new Map([['x', big(x, tooMany)], ['y', big(y, tooMany)]])
+        : new Map([['x', x]]);
   const rt = await loadGraph(await getDevice(), ir);
   try { rt.setWeights(sets.weights); await rt.runChunk(chunk, { lr: 0.1 }); return 'no error'; } catch (e) { return e.message; } finally { rt.destroy(); }
 }
