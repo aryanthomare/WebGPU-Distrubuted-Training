@@ -44,6 +44,90 @@ export async function graphOps() {
   return (await loadCases()).ir.ops;
 }
 
+// ---- M5 runtime scenarios (compared with M3's fixtures at the verification tolerance) ----
+
+let spiral;
+
+/** Graph, every spiral fixture tensor set, and expected.json. */
+export function loadSpiralFixture() {
+  spiral ??= (async () => {
+    const base = '/fixtures/ir/spiral_mlp/';
+    const ir = await (await fetch(base + 'graph.json')).json();
+    const expected = await (await fetch(base + 'expected.json')).json();
+    const sets = {};
+    for (const name of ['weights', 'probe', 'chunk', 'epoch', 'after_probe', 'after_chunk', 'after_epoch']) {
+      sets[name] = decodeTensorSet(await (await fetch(`${base}${name}.wgts`)).arrayBuffer());
+    }
+    return { ir, expected, sets };
+  })();
+  return spiral;
+}
+
+/** |got - want| <= 1e-4 * (1 + |want|): the decided verification tolerance. */
+function verifyClose(got, want, label, out) {
+  if (got.length !== want.length) { out.push(`${label}: length ${got.length} != ${want.length}`); return; }
+  for (let i = 0; i < want.length; i++) {
+    if (!(Math.abs(got[i] - want[i]) <= 1e-4 * (1 + Math.abs(want[i])))) {
+      out.push(`${label}[${i}]: got ${got[i]}, want ${want[i]}`);
+      return;
+    }
+  }
+}
+
+function verifyWeights(got, want, label, out) {
+  const names = [...want.keys()];
+  if (JSON.stringify([...got.keys()]) !== JSON.stringify(names)) out.push(`${label}: keys ${[...got.keys()]} != ${names}`);
+  for (const n of names) if (got.has(n)) verifyClose(got.get(n).data, want.get(n).data, `${label} ${n}`, out);
+}
+
+/** Run a named training scenario on a fresh runtime; returns plain JSON for Node. */
+export async function runtimeScenario(name) {
+  const { loadGraph } = await import('../runtime.js');
+  const { ir, expected, sets } = await loadSpiralFixture();
+  const rt = await loadGraph(await getDevice(), ir);
+  const lr = { lr: expected.lr };
+  const mismatches = [], steps = [], gpuMs = [];
+  try {
+    rt.setWeights(sets.weights);
+    const run = async (chunk, hyper = lr) => {
+      const r = await rt.runChunk(chunk, hyper);
+      steps.push(r.steps);
+      gpuMs.push(r.gpuMs);
+      return r.losses;
+    };
+    if (name === 'probe') {
+      verifyClose(await run(sets.probe), [expected.probe_loss], 'probe loss', mismatches);
+      verifyWeights(await rt.readWeights(), sets.after_probe, 'after_probe', mismatches);
+    } else {
+      throw new Error(`unknown scenario ${name}`);
+    }
+  } finally {
+    rt.destroy();
+  }
+  return { steps, gpuMs, mismatches };
+}
+
+/** The error message loadGraph gives for a graph whose ops include `fakeOps`. */
+export async function unsupportedOpsMessage(fakeOps) {
+  const { loadGraph } = await import('../runtime.js');
+  const ir = structuredClone((await loadSpiralFixture()).ir);
+  fakeOps.forEach((op, k) => { ir.nodes[k].op = op; });
+  ir.ops = [...new Set(ir.nodes.map((n) => n.op))].sort();
+  try { (await loadGraph(await getDevice(), ir)).destroy(); return 'no error'; } catch (e) { return e.message; }
+}
+
+/** The error setWeights gives for a deliberately wrong weights set. */
+export async function setWeightsError(change) {
+  const { loadGraph } = await import('../runtime.js');
+  const { ir, sets } = await loadSpiralFixture();
+  const w = new Map(sets.weights);
+  if (change === 'drop 0.bias') w.delete('0.bias');
+  if (change === 'add extra') w.set('extra', { dtype: 'float32', shape: [1], data: new Float32Array(1) });
+  if (change === 'reshape 0.weight') w.set('0.weight', { dtype: 'float32', shape: [2, 16], data: new Float32Array(32) });
+  const rt = await loadGraph(await getDevice(), ir);
+  try { rt.setWeights(w); return 'no error'; } catch (e) { return e.message; } finally { rt.destroy(); }
+}
+
 /**
  * Run a hand-built single node. `inputs` maps names to { dtype, shape, values } (values in wire form).
  * Returns the output as { dtype, shape, data: number[] }.
