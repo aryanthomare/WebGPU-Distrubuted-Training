@@ -12,6 +12,7 @@ from aiohttp import WSMsgType, web
 
 from host.coordinator.netdevice import NetDevice
 from host.coordinator.store import ObjectStore
+from host.coordinator.views import VIEWS
 from host.encoding import EncodingError, content_id, decode_tensor_set, encode_tensor_set
 
 mimetypes.add_type("text/javascript", ".js")  # Windows can map .js to text/plain; Chrome refuses such module scripts
@@ -62,6 +63,7 @@ class Server:
         app.router.add_get("/ws", self._ws)
         app.router.add_get("/dashboard", self._dashboard_page)
         app.router.add_get("/join-qr.svg", self._join_qr)
+        app.router.add_get("/dashboard/view.json", self._view)  # before the /dashboard/ static route
         app.router.add_static("/device/", DEVICE_DIR)
         app.router.add_static("/dashboard/", DASHBOARD_DIR)
         self.app = app
@@ -95,7 +97,8 @@ class Server:
         c = self.c
         return {"name": c.cfg.name, "state": c.state or "waiting", "round": c.round, "join_url": self.join_url,
                 "batch_size": c.cfg.batch_size, "min_devices": c.cfg.min_devices, "max_rounds": c.cfg.max_rounds,
-                "target_seconds": c.cfg.target_seconds, "view": None}
+                "target_seconds": c.cfg.target_seconds,
+                "view": VIEWS[c.cfg.model][0] if c.cfg.model in VIEWS else None}
 
     async def _dashboard(self, ws: web.WebSocketResponse) -> None:
         """Serve one dashboard: welcome and snapshot, then live events/run states, in order, from its outbox."""
@@ -159,6 +162,12 @@ class Server:
             raise web.HTTPNotFound()
         return web.Response(text=segno.make(self.join_url, error="m").svg_inline(scale=4),
                             content_type="image/svg+xml")
+
+    async def _view(self, request: web.Request) -> web.Response:
+        if self.c.cfg.model not in VIEWS:
+            raise web.HTTPNotFound()
+        c, view = self.c, VIEWS[self.c.cfg.model][1]
+        return web.json_response(view(c.model, c.weights, c.test_x, c.test_y))
 
     async def _obj(self, request: web.Request) -> web.Response:
         data = self.store.get(request.match_info["id"])

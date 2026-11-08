@@ -85,7 +85,7 @@ def test_dashboard_gets_snapshot_then_live_events(tmp_path):
     assert dash.welcome["accepted"] is True and "session_token" not in dash.welcome
     run = dash.snapshot["run"]
     assert dash.snapshot["type"] == "snapshot"
-    assert (run["name"], run["state"], run["batch_size"], run["view"]) == (NET.name, "waiting", 8, None)
+    assert (run["name"], run["state"], run["batch_size"], run["view"]) == (NET.name, "waiting", 8, "boundary")
     assert dash.snapshot["history"] + dash.live() == [stripped(e) for e in events(s)]
     assert not any("samples" in e or "losses" in e for e in dash.live())
     states = [m["state"] for m in dash.msgs if m["type"] == "run_state"]
@@ -210,3 +210,42 @@ def test_join_qr_and_dashboard_page(tmp_path):
         return out
 
     assert asyncio.run(main()) == [404, 200, "image/svg+xml", True, 200, "text/html"]
+
+
+def test_spiral_boundary_shape_and_agreement():
+    import torch
+    from host.coordinator.views import spiral_boundary
+    from host.models import MODELS
+    model_fn, _, data_fn = MODELS["spiral"]
+    model = model_fn(0)
+    weights = {k: v.detach().clone() for k, v in model.state_dict().items()}
+    x, y = data_fn()
+    v = spiral_boundary(model, weights, x[:100], y[:100], n=48)
+    assert v["kind"] == "boundary" and v["n"] == 48 and v["extent"] == [-1.1, 1.1]
+    assert len(v["grid"]) == 48 * 48 and set(v["grid"]) <= {0, 1, 2}
+    assert len(v["points"]) == 100 and all(len(p) == 3 for p in v["points"])
+    pred = torch.func.functional_call(model, weights, (x[:100],)).argmax(1)
+    step = 2.2 / 48
+    agree = 0
+    for (px, py, _), want in zip(v["points"], pred.tolist()):
+        col = min(47, int((px + 1.1) / step))
+        row = min(47, int((1.1 - py) / step))           # row 0 is the top (y = +1.1)
+        agree += v["grid"][row * 48 + col] == want
+    assert agree >= 90, agree
+
+
+def test_view_endpoint(tmp_path):
+    async def main():
+        c, server, base = await start(NET, tmp_path)
+        async with aiohttp.ClientSession() as http:
+            async with http.get(base + "dashboard/view.json") as r:
+                status, view = r.status, await r.json()
+        dash = await Dash(base).open()
+        await dash.close()
+        c.stop()
+        await c.run_async()
+        await server.close()
+        return status, view, dash.snapshot["run"]["view"]
+
+    status, view, run_view = asyncio.run(main())
+    assert (status, view["kind"], run_view) == (200, "boundary", "boundary")
