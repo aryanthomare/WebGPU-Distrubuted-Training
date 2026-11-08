@@ -1,6 +1,7 @@
 """M7 server (spec/protocol.md): the device page, bulk objects, uploads and one control WebSocket per device,
 all in one aiohttp app. TLS is added by host/serve.py."""
 import asyncio
+import io
 import json
 import mimetypes
 import re
@@ -51,6 +52,7 @@ class Server:
         self.join_url: str | None = None  # set by serve once listening
         self.dashboards: dict[web.WebSocketResponse, asyncio.Queue] = {}  # one ordered outbox per dashboard
         self._tasks: set[asyncio.Task] = set()
+        self._writers: dict[web.WebSocketResponse, asyncio.Task] = {}
         log_path = coordinator.log.dir / "events.jsonl"  # a resumed run's past events, then the live ones
         lines = log_path.read_text(encoding="utf-8").splitlines() if log_path.exists() else []
         self.history: list[dict] = [strip(json.loads(line)) for line in lines if line.strip()]
@@ -117,6 +119,7 @@ class Server:
                     return
 
         task = asyncio.get_running_loop().create_task(writer())
+        self._writers[ws] = task
         try:
             async for m in ws:
                 if m.type != WSMsgType.TEXT:
@@ -129,9 +132,19 @@ class Server:
                     msg = {}
                 self._dashboard_message(msg)
         finally:
-            del self.dashboards[ws]
+            self.dashboards.pop(ws, None)
             q.put_nowait(None)
             await task
+            self._writers.pop(ws, None)
+
+    async def shutdown(self) -> None:
+        """End of the run: let each dashboard receive what is queued (e.g. run_state done), then close every socket,
+        so the host exits promptly instead of waiting for heartbeats to fail."""
+        for q in self.dashboards.values():
+            q.put_nowait(None)
+        await asyncio.gather(*self._writers.values(), return_exceptions=True)
+        for ws in [*self.dashboards, *(d.ws for d in self.by_id.values())]:
+            await ws.close()
 
     def _dashboard_message(self, msg: dict) -> None:
         if msg.get("type") != "stop":
@@ -160,8 +173,9 @@ class Server:
     async def _join_qr(self, request: web.Request) -> web.Response:
         if not self.join_url:
             raise web.HTTPNotFound()
-        return web.Response(text=segno.make(self.join_url, error="m").svg_inline(scale=4),
-                            content_type="image/svg+xml")
+        buf = io.BytesIO()
+        segno.make(self.join_url, error="m").save(buf, kind="svg", scale=4, border=2)  # standalone file (xmlns)
+        return web.Response(body=buf.getvalue(), content_type="image/svg+xml")
 
     async def _view(self, request: web.Request) -> web.Response:
         if self.c.cfg.model not in VIEWS:

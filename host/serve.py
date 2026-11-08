@@ -52,6 +52,7 @@ async def serve(cfg: RunConfig, runs_root: Path, *, port: int, cert_dir: Path, r
             ready(f"https://localhost:{port}/")
         return await c.run_async()
     finally:
+        await server.shutdown()
         await runner.cleanup()
 
 
@@ -123,6 +124,7 @@ def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="python -m host.serve", description=__doc__.splitlines()[0])
     p.add_argument("config", type=Path)
     p.add_argument("--port", type=int, help="override the config's [server] port (0 = any free port)")
+    p.add_argument("--max-rounds", type=int, help="override the config's max_rounds")
     p.add_argument("--runs", default="runs", help="folder for run logs (default: runs)")
     p.add_argument("--resume", help="continue this run folder from its latest checkpoint")
     p.add_argument("--cert-dir", default="certs", help="where the self-signed certificate is kept (default: certs)")
@@ -130,6 +132,8 @@ def main(argv: list[str] | None = None) -> None:
     cfg = load_config(args.config)
     if args.port is not None:
         cfg = replace(cfg, port=args.port)
+    if args.max_rounds is not None:
+        cfg = replace(cfg, max_rounds=args.max_rounds)
     asyncio.run(_main(cfg, args))
 
 

@@ -201,7 +201,7 @@ def test_join_qr_and_dashboard_page(tmp_path):
                 out.append(r.status)
             server.wgdt.join_url = "https://192.168.1.5:8443/"
             async with http.get(base + "join-qr.svg") as r:
-                out += [r.status, r.content_type, "<svg" in await r.text()]
+                out += [r.status, r.content_type, 'xmlns="http://www.w3.org/2000/svg"' in await r.text()]  # standalone image
             async with http.get(base + "dashboard") as r:
                 out += [r.status, r.content_type]
         c.stop()

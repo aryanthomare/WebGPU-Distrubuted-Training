@@ -1,5 +1,6 @@
-// End to end: the real Python host (python -m host.serve) with two headless Chrome clients training on the GPU.
-// Needs the host's Python environment (torch, aiohttp, cryptography): $PYTHON, else ../.venv, else `python`.
+// End to end: the real Python host (python -m host.serve) with headless Chrome clients training on the GPU,
+// and the dashboard watching. Needs the host's Python environment (torch, aiohttp, cryptography, segno):
+// $PYTHON, else ../.venv, else `python`.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
@@ -23,49 +24,85 @@ async function waitFor(cond, ms, what) {
     if (cond()) return;
     await new Promise((r) => setTimeout(r, 100));
   }
-  throw new Error(`timed out waiting for ${what}`);
+  throw new Error(`timed out waiting for ${what()}`);
 }
 
-let host, browser;
+const hosts = [];
+let browser;
 after(async () => {
-  host?.kill();
+  for (const h of hosts) h.proc.kill();
   await browser?.close();
 });
 
-test('two Chrome clients train with the real host', { timeout: 240_000 }, async () => {
+/** Start python -m host.serve; resolves once it prints its local URL. */
+async function startHost(extraArgs = []) {
   const tmp = mkdtempSync(join(tmpdir(), 'wgdt-e2e-'));
-  host = spawn(python(), ['-m', 'host.serve', 'configs/spiral-e2e.toml', '--port', '0',
-    '--runs', join(tmp, 'runs'), '--cert-dir', join(tmp, 'certs')], { cwd: ROOT });
-  let out = '';
-  host.stdout.on('data', (d) => { out += d; });
-  host.stderr.on('data', (d) => { out += d; });
-  let exitCode = null;
-  const exited = new Promise((res) => host.on('exit', (code) => { exitCode = code; res(code); }));
-  await waitFor(() => /^local: /m.test(out) || exitCode !== null, 60_000, 'the host to start');
-  assert.equal(exitCode, null, `host exited early:\n${out}`);
-  const url = out.match(/^local: (\S+)/m)[1];
+  const proc = spawn(python(), ['-m', 'host.serve', 'configs/spiral-e2e.toml', '--port', '0',
+    '--runs', join(tmp, 'runs'), '--cert-dir', join(tmp, 'certs'), ...extraArgs], { cwd: ROOT });
+  const h = { proc, tmp, out: '', exitCode: null };
+  hosts.push(h);
+  proc.stdout.on('data', (d) => { h.out += d; });
+  proc.stderr.on('data', (d) => { h.out += d; });
+  h.exited = new Promise((res) => proc.on('exit', (code) => { h.exitCode = code; res(code); }));
+  await waitFor(() => /^local: /m.test(h.out) || h.exitCode !== null, 60_000, () => 'the host to start');
+  assert.equal(h.exitCode, null, `host exited early:\n${h.out}`);
+  h.url = h.out.match(/^local: (\S+)/m)[1];
+  return h;
+}
 
-  browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--enable-unsafe-webgpu'] });
-  for (let i = 0; i < 2; i++) { // separate contexts: separate localStorage, so two device IDs
-    const page = await (await browser.newContext({ ignoreHTTPSErrors: true })).newPage();
-    page.on('pageerror', (e) => { out += `\n[page ${i}] ${e.message}`; });
-    page.on('console', (m) => { if (m.type() === 'error') out += `\n[page ${i} console] ${m.text()}`; });
-    await page.goto(url);
-  }
-  await waitFor(() => (out.match(/^joined: /mg) ?? []).length >= 2 || exitCode !== null, 30_000, `two joins:\n${out}`);
+/** A page in its own context (separate localStorage, so each device page gets its own device ID). */
+async function openPage(h, path, label) {
+  browser ??= await chromium.launch({ channel: 'chrome', headless: true, args: ['--enable-unsafe-webgpu'] });
+  const page = await (await browser.newContext({ ignoreHTTPSErrors: true })).newPage();
+  page.on('pageerror', (e) => { h.out += `\n[${label}] ${e.message}`; });
+  page.on('console', (m) => { if (m.type() === 'error') h.out += `\n[${label} console] ${m.text()}`; });
+  await page.goto(h.url + path);
+  return page;
+}
+
+async function hostExit(h, ms) {
   let timer;
-  const code = await Promise.race([exited, new Promise((r) => { timer = setTimeout(() => r('timeout'), 180_000); })]);
+  const code = await Promise.race([h.exited, new Promise((r) => { timer = setTimeout(() => r('timeout'), ms); })]);
   clearTimeout(timer); // a pending timer would keep this test file open after the test finishes
-  assert.equal(code, 0, out);
+  return code;
+}
 
-  const runs = join(tmp, 'runs');
+function runEvents(h) {
+  const runs = join(h.tmp, 'runs');
   const runDir = join(runs, readdirSync(runs)[0]);
-  const ev = readFileSync(join(runDir, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  return [runDir, readFileSync(join(runDir, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))];
+}
+
+const roundShown = (page) => page.evaluate(() => Number(document.querySelector('#run-round')?.textContent) || 0);
+
+test('two Chrome clients train with the real host while the dashboard watches', { timeout: 240_000 }, async () => {
+  const h = await startHost();
+  await openPage(h, '', 'device 0');
+  await openPage(h, '', 'device 1');
+  await waitFor(() => (h.out.match(/^joined: /mg) ?? []).length >= 2 || h.exitCode !== null, 30_000, () => `two joins:\n${h.out}`);
+  const dash = await openPage(h, 'dashboard', 'dashboard'); // opened mid-run: rebuilt from the snapshot's history
+
+  let shown = 0; // round 3 has started, so rounds 1 and 2 are evaluated (two points per chart)
+  for (const end = Date.now() + 60_000; shown < 3 && Date.now() < end;) {
+    shown = await roundShown(dash);
+    if (shown < 3) await new Promise((r) => setTimeout(r, 250));
+  }
+  assert.ok(shown >= 3,`dashboard round ${shown}:\n${h.out}`);
+  assert.equal(await dash.locator('tr[data-device]').count(), 2);
+  const points = await dash.evaluate(() => document.querySelector('#chart-accuracy polyline')?.getAttribute('points')?.trim().split(/\s+/).length ?? 0);
+  assert.ok(points >= 2, `accuracy chart has ${points} points`);
+  assert.equal(await dash.locator('#view canvas').count(), 1);
+
+  assert.equal(await hostExit(h, 180_000), 0, h.out);
+  assert.equal(await dash.evaluate(() => document.querySelector('#run-state')?.textContent), 'done');
+  assert.equal(await dash.evaluate(() => document.querySelector('#stop')?.disabled), true);
+
+  const [runDir, ev] = runEvents(h);
   assert.equal(ev.find((e) => e.event === 'run_end').stopped_by, 'max_rounds');
   const results = ev.filter((e) => e.event === 'result');
   assert.equal(results.length, 10);
   assert.equal(new Set(results.map((e) => e.device)).size, 2);
-  assert.deepEqual(ev.filter((e) => e.event === 'dropped'), []); // Review Focus 2: slow first probe fits the deadline
+  assert.deepEqual(ev.filter((e) => e.event === 'dropped'), []); // the slow first probe fits the deadline
   const evals = ev.filter((e) => e.event === 'eval');
   assert.ok(evals.at(-1).loss < evals[0].loss, `loss ${evals[0].loss} -> ${evals.at(-1).loss}`);
   const rep = JSON.parse(execFileSync(python(), ['-m', 'host.experiments.replay', runDir], { cwd: ROOT, encoding: 'utf8' }));
@@ -75,4 +112,20 @@ test('two Chrome clients train with the real host', { timeout: 240_000 }, async 
   console.log(`GPU vs M3: per round ${JSON.stringify(rep.per_round)}; whole run (${rep.round} rounds) ${rep.max_rel_err}`);
   assert.equal(perRound.length, 5);
   assert.ok(Math.max(...perRound) <= 1e-4, `per-round error ${JSON.stringify(rep.per_round)}`);
+});
+
+test('dashboard Stop ends the run gracefully', { timeout: 180_000 }, async () => {
+  const h = await startHost(['--max-rounds', '50']);
+  await openPage(h, '', 'device 0');
+  await openPage(h, '', 'device 1');
+  const dash = await openPage(h, 'dashboard', 'dashboard');
+  for (const end = Date.now() + 60_000; (await roundShown(dash)) < 2 && Date.now() < end;) {
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  assert.equal(await dash.evaluate(() => document.querySelector('#stop').textContent.trim()), 'Stop after this round');
+  await dash.click('#stop');
+  assert.equal(await hostExit(h, 60_000), 0, h.out);
+  const [, ev] = runEvents(h);
+  assert.equal(ev.find((e) => e.event === 'run_end').stopped_by, 'stop');
+  assert.ok(ev.some((e) => e.event === 'stop_requested' && e.source === 'dashboard' && e.force === false));
 });
