@@ -1,10 +1,14 @@
 """Build step 5a: event enrichments and the dashboard WebSocket role."""
 import asyncio
+import json
 from dataclasses import replace
+
+import aiohttp
 
 from netclient import NetClient
 from test_engine import events
 from test_net import NET, start
+from test_server import until
 
 
 async def run_two_net_devices(tmp_path, **changes):
@@ -22,3 +26,120 @@ def test_events_have_time_gpu_ms_and_uploads(tmp_path):
     assert all(isinstance(e["t"], float) for e in ev)
     assert all(e["gpu_ms"] == 0.0 for e in ev if e["event"] in ("probe", "result"))
     assert sum(e["event"] == "uploaded" for e in ev) == 4
+
+
+class Dash:
+    """A dashboard client: hello -> welcome -> snapshot, then collects messages until run_state done."""
+    def __init__(self, base):
+        self.base, self.msgs = base, []
+
+    async def open(self):
+        self.http = aiohttp.ClientSession()
+        self.ws = await self.http.ws_connect(self.base + "ws")
+        await self.ws.send_json({"type": "hello", "role": "dashboard", "protocol": 1})
+        self.welcome = await self.ws.receive_json()
+        self.snapshot = await self.ws.receive_json()
+        return self
+
+    async def collect(self):
+        async for m in self.ws:
+            if m.type != aiohttp.WSMsgType.TEXT:
+                break
+            msg = json.loads(m.data)
+            self.msgs.append(msg)
+            if msg.get("type") == "run_state" and msg.get("state") == "done":
+                break
+
+    def live(self):
+        return [m["event"] for m in self.msgs if m["type"] == "event"]
+
+    async def close(self):
+        await self.ws.close()
+        await self.http.close()
+
+
+def stripped(e):
+    e = dict(e)
+    if "samples" in e:
+        e["n_samples"] = len(e.pop("samples"))
+    if "losses" in e:
+        losses = e.pop("losses")
+        e["n_losses"], e["last_loss"] = len(losses), (losses[-1] if losses else None)
+    return e
+
+
+def test_dashboard_gets_snapshot_then_live_events(tmp_path):
+    async def main():
+        c, server, base = await start(NET, tmp_path)
+        dash = await Dash(base).open()
+        collector = asyncio.create_task(dash.collect())
+        clients = [asyncio.create_task(NetClient(base, d).run()) for d in ("dev-a", "dev-b")]
+        s = await c.run_async()
+        await asyncio.wait_for(collector, 10)
+        await asyncio.gather(*clients)
+        await dash.close()
+        await server.close()
+        return dash, s
+
+    dash, s = asyncio.run(main())
+    assert dash.welcome["accepted"] is True and "session_token" not in dash.welcome
+    run = dash.snapshot["run"]
+    assert dash.snapshot["type"] == "snapshot"
+    assert (run["name"], run["state"], run["batch_size"], run["view"]) == (NET.name, "waiting", 8, None)
+    assert dash.snapshot["history"] + dash.live() == [stripped(e) for e in events(s)]
+    assert not any("samples" in e or "losses" in e for e in dash.live())
+    states = [m["state"] for m in dash.msgs if m["type"] == "run_state"]
+    assert "running" in states and states[-1] == "done"
+
+
+def test_dashboard_opened_mid_run_gets_full_history(tmp_path):   # Review Focus 1
+    async def main():
+        c, server, base = await start(replace(NET, max_rounds=4), tmp_path)
+        clients = [asyncio.create_task(NetClient(base, d).run()) for d in ("dev-a", "dev-b")]
+        run = asyncio.create_task(c.run_async())
+        await until(lambda: c.round >= 2)
+        dash = await Dash(base).open()
+        logged = [stripped(json.loads(line)) for line in (c.log.dir / "events.jsonl").read_text().splitlines()]
+        await run
+        await asyncio.gather(*clients)
+        await dash.close()
+        await server.close()
+        return dash.snapshot["history"], logged
+
+    history, logged = asyncio.run(main())
+    assert any(e["event"] == "eval" and e["round"] == 1 for e in history)
+    assert history == logged[:len(history)]
+
+
+def test_snapshot_stays_small(tmp_path):                         # Review Focus 2
+    async def main():
+        c, server, base = await start(replace(NET, target_seconds=2.0), tmp_path)
+        clients = [asyncio.create_task(NetClient(base, d).run()) for d in ("dev-a", "dev-b")]
+        await c.run_async()
+        await asyncio.gather(*clients)
+        dash = await Dash(base).open()
+        size = len(json.dumps(dash.snapshot))
+        logged = len((c.log.dir / "events.jsonl").read_bytes())
+        await dash.close()
+        await server.close()
+        return size, logged
+
+    size, logged = asyncio.run(main())
+    assert logged > 50_000 and size < 20_000, (size, logged)
+
+
+def test_dashboard_disconnect_does_not_affect_run(tmp_path):     # Review Focus 5
+    async def main():
+        c, server, base = await start(replace(NET, max_rounds=4), tmp_path)
+        dash = await Dash(base).open()
+        clients = [asyncio.create_task(NetClient(base, d).run()) for d in ("dev-a", "dev-b")]
+        run = asyncio.create_task(c.run_async())
+        await until(lambda: c.round >= 2)
+        await dash.close()
+        s = await run
+        await asyncio.gather(*clients)
+        await server.close()
+        return s
+
+    s = asyncio.run(main())
+    assert s.rounds == 4 and sum(e["event"] == "result" for e in events(s)) == 8
