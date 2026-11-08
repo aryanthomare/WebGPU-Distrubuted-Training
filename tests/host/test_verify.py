@@ -207,3 +207,21 @@ def test_force_stop_with_pending_check(tmp_path, monkeypatch):          # Review
     assert errors == []
     lines = (c.log.dir / "events.jsonl").read_text().splitlines()
     assert all(json.loads(line) for line in lines)
+
+
+def test_rel_err_keeps_nan_from_any_tensor():                   # final review Important 1
+    from host.coordinator.verify import rel_err
+    t = lambda v: torch.tensor(v)
+    err = rel_err({"probe": t(1.0), "step1": t(2.0)}, {"probe": t(1.0), "step1": t(float("inf"))})
+    assert verdict(err, 1e-4) == (None, False)
+
+
+def test_crashing_full_check_is_logged_not_fatal(tmp_path, monkeypatch):   # final review: a check must not end the run
+    def boom(*a):
+        raise RuntimeError("M3 failed")
+
+    monkeypatch.setattr(engine, "full_check", boom)
+    s = Coordinator(BASE, _devices(), tmp_path).run()
+    ev = _events(s)
+    assert s.rounds == 3 and ev[-1]["event"] == "run_end"
+    assert [(e["error"], e["ok"]) for e in _verifies(ev, "join")] == [(None, False), (None, False)]

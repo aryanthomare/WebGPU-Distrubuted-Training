@@ -8,7 +8,8 @@ from host.interp import run_chunk
 
 
 def rel_err(got: dict[str, torch.Tensor], ref: dict[str, torch.Tensor]) -> float:
-    return max(((got[k] - ref[k]).abs() / (1 + ref[k].abs())).max().item() for k in ref)
+    # torch's max keeps a NaN from any tensor (Python's max() drops one unless it comes first)
+    return torch.stack([((got[k] - ref[k]).abs() / (1 + ref[k].abs())).max() for k in ref]).max().item()
 
 
 def quick_check(ir: dict, weights: dict, probe_batch: dict, first_batch: dict, hyper: dict,

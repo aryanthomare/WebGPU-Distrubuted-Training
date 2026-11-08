@@ -165,8 +165,11 @@ class Coordinator:
                           chunk: torch.Tensor, final: dict) -> None:
         """Off the event loop (a full replay can take longer than a round); the event is logged on the loop."""
         hyper = {"lr": self.cfg.lr}
-        error = await asyncio.get_running_loop().run_in_executor(
-            self._verifier, full_check, self.ir, start, self._batch(probe), self._batch(chunk), hyper, final)
+        try:
+            error = await asyncio.get_running_loop().run_in_executor(
+                self._verifier, full_check, self.ir, start, self._batch(probe), self._batch(chunk), hyper, final)
+        except Exception:  # a failed check is a failed verification, never the end of the run
+            error = float("nan")
         self._log_verify(r, did, level, 1 + len(chunk) // self.cfg.batch_size, error)
 
     def _schedule_full_checks(self, r: int, start: dict, results: list, probe_idx: dict, chunk_idx: dict) -> None:
