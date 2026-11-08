@@ -29,6 +29,9 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 - **Full verification checks cost CPU time:** M3 takes 0.26 ms per spiral step on the PC (about 6 s for a 24k-step
   chunk, three times a 2 s round). They run on one worker thread, so with bigger models (MNIST CNN) or many devices
   they can fall behind. Options then: parallel workers, checking a sample of steps, or a larger K.
+  Measured errors (research data), LAN run 2026-11-08, 12 rounds, all checks passed: quick checks max 1.2e-6 on the
+  RTX 5080 and 1.8e-7 on the Apple M4; join checks (3 and 37 steps) 2.4e-7 and 1.1e-7; a periodic full check of
+  10,637 steps on the M4: 8.8e-6. Well inside the 1e-4 tolerance.
 - **Sizing takes ~3 rounds to settle, not 1** (PoC criterion 3 says "from round 2"). LAN test 2026-11-08: round times
   within 20% of each other from round 4 (then 1.01-1.09×), and 3 rounds after a device rejoins. Cause: a device's first
   probe includes downloading and compiling the graph (~0.2-0.4 s against ~5 ms later), so the first fit overestimates
@@ -39,6 +42,11 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   fit from probe + that tiny chunk is still poor. Per-step GPU time also drops on long chunks (one device: 0.17 ms per
   step at 1,135 steps, 0.08 ms at 23,694), so even round 3 comes out small. A different first-round rule is needed,
   e.g. using the device's reported GPU time to separate compute from network (changes the decided sizing model).
+- **One slow probe can overshoot a chunk to the step cap.** LAN run 2026-11-08 (5b), Mac round 3: the probe took 123 ms
+  (usually ~28 ms), close to the previous 931-step chunk's 131 ms, so the fit gave ~1e-6 s per sample (real ~9e-6) and
+  sized the chunk at the 65,536-step cap; the round took 4.9 s against the 6 s deadline (2 s target). Round 4 was back
+  to normal. Options: cap the per-round growth of a chunk (e.g. ×4), or sanity-check the fitted per-sample cost against
+  the device's GPU time. Same decision area as the sizing item above.
 
 **M10 Data pipeline**
 - MNIST encoding: send images as uint8 and convert to float on the GPU, or as float32? The 60k training images
