@@ -54,8 +54,10 @@ class Server:
         self._tasks: set[asyncio.Task] = set()
         self._writers: dict[web.WebSocketResponse, asyncio.Task] = {}
         log_path = coordinator.log.dir / "events.jsonl"  # a resumed run's past events, then the live ones
-        lines = log_path.read_text(encoding="utf-8").splitlines() if log_path.exists() else []
-        self.history: list[dict] = [strip(json.loads(line)) for line in lines if line.strip()]
+        self.history: list[dict] = []
+        if log_path.exists():
+            with open(log_path, encoding="utf-8") as f:  # line by line: a long run's log is hundreds of MB
+                self.history = [strip(json.loads(line)) for line in f if line.strip()]
         coordinator.log.listeners.append(self._on_event)
         coordinator.on_state = self._on_state
         app = web.Application(client_max_size=64 * 2**20)  # the real cap is per upload: weights size + 10%
@@ -140,6 +142,7 @@ class Server:
     async def shutdown(self) -> None:
         """End of the run: let each dashboard receive what is queued (e.g. run_state done), then close every socket,
         so the host exits promptly instead of waiting for heartbeats to fail."""
+        await asyncio.gather(*list(self._tasks), return_exceptions=True)  # devices' final run_state ("done")
         for q in self.dashboards.values():
             q.put_nowait(None)
         await asyncio.gather(*self._writers.values(), return_exceptions=True)

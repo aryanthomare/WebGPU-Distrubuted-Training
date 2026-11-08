@@ -1,5 +1,6 @@
 // Dashboard state reducer (dashboard/state.js): events in, view state out. No browser needed.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import { applyEvent, applyRunState, FEED_MAX, initialState } from '../../dashboard/state.js';
@@ -30,7 +31,9 @@ const history = () => [
 
 test('replaying history equals applying events live', () => { // Review Focus 1
   const events = history();
-  const replayed = initialState({ run: RUN, devices: [], history: events });
+  const connected = [{ device_id: 'a', name: 'Mac', gpu: { vendor: 'apple', description: 'Apple M4' } },
+    { device_id: 'b', name: 'PC', gpu: { vendor: 'nvidia', description: '' } }];
+  const replayed = initialState({ run: RUN, devices: connected, history: events });
   const live = initialState({ run: RUN, devices: [], history: [] });
   for (const e of events) applyEvent(live, e);
   assert.deepEqual(replayed, live);
@@ -80,7 +83,8 @@ test('feed keeps the newest 200 relevant events', () => { // Review Focus 2
 });
 
 test('rounds collect accuracy, loss and per-device time and steps for the charts', () => {
-  const s = initialState({ run: RUN, devices: [], history: history() });
+  const h = history();
+  const s = initialState({ run: RUN, devices: [], history: h });
   assert.deepEqual(s.rounds.map((r) => r.round), [1, 2]);
   assert.equal(s.rounds[1].accuracy, 0.52);
   assert.equal(s.rounds[1].loss, 0.5);
@@ -88,7 +92,25 @@ test('rounds collect accuracy, loss and per-device time and steps for the charts
   assert.ok(Math.abs(s.rounds[1].perDevice.b.seconds - 2.0) < 1e-9);
   assert.equal(s.run.round, 2);
   assert.equal(s.run.epoch, 0);
-  assert.equal(s.run.startedT, s.run.startedT);
+  assert.equal(s.run.startedT, h[0].t);
   applyRunState(s, { type: 'run_state', state: 'done', round: 2 });
   assert.equal(s.run.state, 'done');
+});
+
+test('a resumed run replays without duplicate rounds or ghost devices', () => { // review Important 2
+  const events = [...history(), ev('round_start', { round: 3, epoch: 0, devices: ['a', 'b'] }),
+    ev('run_resumed', { round: 2, devices: [] }), ev('run_start', { round: 2, devices: [] }),
+    ev('joined', { device: 'c', round: 2, name: 'Mac', gpu: {} }), ev('joined', { device: 'd', round: 2, name: 'PC', gpu: {} }),
+    ...oneRound(3, ['c', 'd'])];
+  const s = initialState({ run: RUN, history: events,
+    devices: [{ device_id: 'c', name: 'Mac', gpu: {} }, { device_id: 'd', name: 'PC', gpu: {} }] });
+  assert.deepEqual(s.rounds.map((r) => r.round), [1, 2, 3]);
+  assert.deepEqual([...s.devices.keys()], ['a', 'b', 'c', 'd']); // same order (and colours) as a dashboard open throughout
+  assert.deepEqual([...s.devices.values()].map((d) => d.connected), [false, false, true, true]);
+});
+
+test('only the event feed is a live region (the device table re-renders constantly)', () => { // review: accessibility
+  const html = readFileSync(new URL('../../dashboard/index.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(html, /<section id="devices"[^>]*aria-live/);
+  assert.match(html, /<section id="feed"[^>]*aria-live="polite"/);
 });

@@ -38,8 +38,12 @@ function feedText(state, e) {
 export function initialState(snapshot) {
   const state = { run: { ...snapshot.run, epoch: null, startedT: null, endedT: null, accuracy: null, loss: null },
     devices: new Map(), rounds: [], feed: [], probes: {} };
-  for (const d of snapshot.devices ?? []) Object.assign(device(state, d.device_id), { name: d.name, gpu: d.gpu });
   for (const e of snapshot.history ?? []) applyEvent(state, e);
+  if (Array.isArray(snapshot.devices)) { // the snapshot knows who is connected now (an earlier session's devices aren't)
+    const now = new Set(snapshot.devices.map((d) => d.device_id));
+    for (const d of state.devices.values()) d.connected = now.has(d.id);
+    for (const d of snapshot.devices) Object.assign(device(state, d.device_id), { name: d.name, gpu: d.gpu, connected: true });
+  }
   return state;
 }
 
@@ -49,6 +53,10 @@ export function applyEvent(state, e) {
   switch (e.event) {
     case 'run_start':
       state.run.startedT ??= e.t;
+      state.run.round = e.round;
+      break;
+    case 'run_resumed': // rounds after the checkpoint are redone: drop the crashed attempt's entries
+      state.rounds = state.rounds.filter((r) => r.round <= e.round);
       state.run.round = e.round;
       break;
     case 'round_start':

@@ -249,3 +249,38 @@ def test_view_endpoint(tmp_path):
 
     status, view, run_view = asyncio.run(main())
     assert (status, view["kind"], run_view) == (200, "boundary", "boundary")
+
+
+# final-review fixes
+def test_devices_get_done_without_a_dashboard(tmp_path):         # review Important 1
+    async def main():
+        c, server, base = await start(replace(NET, max_rounds=1), tmp_path)
+        clients = [NetClient(base, d) for d in ("dev-a", "dev-b")]
+        tasks = [asyncio.create_task(cl.run()) for cl in clients]
+        await c.run_async()
+        await server.wgdt.shutdown()                              # what serve() does right after the run
+        await asyncio.wait_for(asyncio.gather(*tasks), 10)
+        await server.close()
+        return clients
+
+    clients = asyncio.run(main())
+    for cl in clients:
+        assert any(m.get("type") == "run_state" and m.get("state") == "done" for m in cl.received), cl.device_id
+
+
+def test_history_preload_reads_the_log_line_by_line(tmp_path):    # review Important 3
+    import tracemalloc
+    from host.coordinator.engine import Coordinator
+    from host.coordinator.server import Server
+    c = Coordinator(NET, [], tmp_path, wait_for_devices=True)
+    big = json.dumps({"event": "job", "t": 1.0, "device": "x", "samples": list(range(40_000)), "steps": 5000})
+    with open(c.log.dir / "events.jsonl", "a", encoding="utf-8") as f:
+        for _ in range(80):                                       # ~20 MB, like a long run's log
+            f.write(big + "\n")
+    tracemalloc.start()
+    srv = Server(c)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    c.log.close()
+    assert len(srv.history) >= 80 and srv.history[-1]["n_samples"] == 40_000
+    assert peak < 12_000_000, peak
