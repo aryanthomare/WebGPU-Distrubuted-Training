@@ -81,6 +81,7 @@ class Coordinator:
         self.active = set(self.devices)
         self.last_chunk: dict[str, tuple[int, float]] = {}  # device -> (rows, seconds) of its previous chunk
         self.round = 0
+        self.checkpoint_round: int | None = None  # round of the latest checkpoint (a dashboard's Continue needs one)
         self.wait_for_devices = wait_for_devices
         self.on_state = on_state
         self.state: str | None = None
@@ -100,6 +101,7 @@ class Coordinator:
                 self.log.close()
                 raise
             self.round, self.weights, state = found
+            self.checkpoint_round = self.round
             self.pool = SamplePool.from_state(setup.train_idx, cfg.seed, state["pool"])
             self.last_chunk = {d: tuple(v) for d, v in state["last_chunk"].items()}
             self.log.event("run_resumed", round=self.round, devices=sorted(self.active))
@@ -138,6 +140,7 @@ class Coordinator:
         state = {"round": self.round, "pool": self.pool.state(), "active": sorted(self.active),
                  "last_chunk": {d: list(v) for d, v in self.last_chunk.items()}}
         self.log.checkpoint(self.round, self.weights, state)
+        self.checkpoint_round = self.round
         self.log.event("checkpoint", round=self.round)
 
     @staticmethod
@@ -264,6 +267,9 @@ class Coordinator:
         self._verifier = ThreadPoolExecutor(max_workers=1, thread_name_prefix="verify")
         try:
             return await self._run()
+        except asyncio.CancelledError:  # force stop: the run is abandoned, but devices and dashboards hear it ended
+            self._set_state("done")
+            raise
         finally:
             self._verifier.shutdown(wait=False, cancel_futures=True)
             self.log.close()  # also on a crash, so the run folder isn't left locked (Windows)

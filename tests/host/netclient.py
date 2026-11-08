@@ -10,7 +10,8 @@ from host.interp import run_chunk
 
 
 class NetClient:
-    def __init__(self, base_url: str, device_id: str, ssl=True, name: str | None = None):
+    def __init__(self, base_url: str, device_id: str, ssl=True, name: str | None = None, stay: bool = False):
+        """stay: keep the connection after run_state done (the host may start another run)."""
         self.base = base_url.rstrip("/")
         self.device_id, self.name, self.ssl = device_id, name or f"python {device_id}", ssl
         self.token = self.welcome = None
@@ -18,6 +19,7 @@ class NetClient:
         self.probe_rows = 0
         self.received: list[dict] = []
         self.close_code = None
+        self.stay = stay
 
     def hello(self) -> dict:
         return {"type": "hello", "role": "device", "protocol": 1, "device_id": self.device_id, "name": self.name,
@@ -45,7 +47,7 @@ class NetClient:
                         await self.on_probe(msg)
                     elif kind == "job":
                         await self.on_job(msg)
-                    elif kind == "run_state" and msg.get("state") == "done":
+                    elif kind == "run_state" and msg.get("state") == "done" and not self.stay:
                         break
             self.close_code = self.ws.close_code
 

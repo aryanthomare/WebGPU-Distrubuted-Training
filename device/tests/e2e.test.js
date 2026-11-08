@@ -39,6 +39,7 @@ async function startHost(extraArgs = []) {
   const tmp = mkdtempSync(join(tmpdir(), 'wgdt-e2e-'));
   const proc = spawn(python(), ['-m', 'host.serve', 'configs/spiral-e2e.toml', '--port', '0',
     '--runs', join(tmp, 'runs'), '--cert-dir', join(tmp, 'certs'), ...extraArgs], { cwd: ROOT });
+  // extraArgs carries --once for tests that wait for the host to exit after one run
   const h = { proc, tmp, out: '', exitCode: null };
   hosts.push(h);
   proc.stdout.on('data', (d) => { h.out += d; });
@@ -76,7 +77,7 @@ function runEvents(h) {
 const roundShown = (page) => page.evaluate(() => Number(document.querySelector('#run-round')?.textContent) || 0);
 
 test('two Chrome clients train with the real host while the dashboard watches', { timeout: 240_000 }, async () => {
-  const h = await startHost();
+  const h = await startHost(['--once']);
   await openPage(h, '', 'device 0');
   await openPage(h, '', 'device 1');
   await waitFor(() => (h.out.match(/^joined: /mg) ?? []).length >= 2 || h.exitCode !== null, 30_000, () => `two joins:\n${h.out}`);
@@ -122,7 +123,7 @@ test('two Chrome clients train with the real host while the dashboard watches', 
 });
 
 test('dashboard Stop ends the run gracefully', { timeout: 180_000 }, async () => {
-  const h = await startHost(['--max-rounds', '50']);
+  const h = await startHost(['--once', '--max-rounds', '50']);
   await openPage(h, '', 'device 0');
   await openPage(h, '', 'device 1');
   const dash = await openPage(h, 'dashboard', 'dashboard');
@@ -135,4 +136,43 @@ test('dashboard Stop ends the run gracefully', { timeout: 180_000 }, async () =>
   const [, ev] = runEvents(h);
   assert.equal(ev.find((e) => e.event === 'run_end').stopped_by, 'stop');
   assert.ok(ev.some((e) => e.event === 'stop_requested' && e.source === 'dashboard' && e.force === false));
+});
+
+const runState = (page) => page.evaluate(() => document.querySelector('#run-state')?.textContent);
+
+function runFolders(h) {
+  const runs = join(h.tmp, 'runs');
+  return existsSync(runs) ? readdirSync(runs).sort().map((d) => join(runs, d)) : [];
+}
+
+const eventsIn = (dir) => readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+
+test('New run from the dashboard restarts with the same Chrome clients', { timeout: 240_000 }, async () => {
+  const h = await startHost(['--max-rounds', '2']); // no --once: the host stays up after the run
+  await openPage(h, '', 'device 0');
+  await openPage(h, '', 'device 1');
+  const dash = await openPage(h, 'dashboard', 'dashboard');
+  await waitFor(() => /^done: /m.test(h.out), 90_000, () => `run 1 to end:\n${h.out}`);
+  for (const end = Date.now() + 10_000; (await runState(dash)) !== 'done' && Date.now() < end;) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.equal(await dash.locator('#continue').isVisible(), true);
+  assert.equal(await dash.inputValue('#more-rounds'), '2');
+  await dash.click('#new-run'); // the run is done, so no confirmation is asked
+  await waitFor(() => (h.out.match(/^done: /mg) ?? []).length >= 2, 90_000, () => `run 2 to end:\n${h.out}`);
+  assert.equal(h.exitCode, null, 'the host stays up after run 2');
+
+  const folders = runFolders(h);
+  assert.equal(folders.length, 2);
+  const devices = folders.map((f) => new Set(eventsIn(f).filter((e) => e.event === 'result').map((e) => e.device)));
+  // not an exact count: a sizing overshoot can drop a device for one round (docs/issues.md, M7)
+  assert.deepEqual([...devices[1]].sort(), [...devices[0]].sort()); // the same two Chrome clients
+  assert.equal(devices[0].size, 2);
+  for (const end = Date.now() + 10_000; (await runState(dash)) !== 'done' && Date.now() < end;) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  const points = await dash.evaluate(() => document.querySelector('#chart-accuracy polyline')?.getAttribute('points')?.trim().split(/\s+/).length ?? 0);
+  assert.equal(points, 2, 'the dashboard shows only run 2');
+  h.proc.kill();
+  assert.notEqual(await hostExit(h, 10_000), 'timeout');
 });

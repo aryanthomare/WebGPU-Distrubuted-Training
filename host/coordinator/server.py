@@ -12,6 +12,7 @@ import segno
 from aiohttp import WSMsgType, web
 
 from host.coordinator.netdevice import NetDevice
+from host.coordinator.runs import NextRun
 from host.coordinator.store import ObjectStore
 from host.coordinator.views import VIEWS
 from host.encoding import EncodingError, content_id, decode_tensor_set, encode_tensor_set
@@ -41,25 +42,22 @@ def strip(event: dict) -> dict:
 
 class Server:
     def __init__(self, coordinator, on_force_stop=None):
-        """on_force_stop(): what a dashboard's stop(force=true) does (serve: cancel the run, like a second Ctrl+C)."""
-        self.c = coordinator
+        """on_force_stop(): what a dashboard's stop(force=true) does; by default it cancels the current run's task
+        (run_task, set by the run loop), abandoning the run while the host stays up."""
         self.on_force_stop = on_force_stop
-        self.store = ObjectStore()
-        graph = json.dumps(coordinator.ir, sort_keys=True, separators=(",", ":")).encode()
-        self.graph_id = self.store.put(graph)
         self.by_id: dict[str, NetDevice] = {}
         self.by_token: dict[str, NetDevice] = {}
         self.join_url: str | None = None  # set by serve once listening
         self.dashboards: dict[web.WebSocketResponse, asyncio.Queue] = {}  # one ordered outbox per dashboard
         self._tasks: set[asyncio.Task] = set()
         self._writers: dict[web.WebSocketResponse, asyncio.Task] = {}
-        log_path = coordinator.log.dir / "events.jsonl"  # a resumed run's past events, then the live ones
-        self.history: list[dict] = []
-        if log_path.exists():
-            with open(log_path, encoding="utf-8") as f:  # line by line: a long run's log is hundreds of MB
-                self.history = [strip(json.loads(line)) for line in f if line.strip()]
-        coordinator.log.listeners.append(self._on_event)
-        coordinator.on_state = self._on_state
+        self.config_max_rounds = coordinator.cfg.max_rounds  # a continued run's max_rounds is checkpoint + N
+        self.run_task: asyncio.Task | None = None
+        self._next: NextRun | None = None  # the run a dashboard asked for, started once the current one ends
+        self._quit = False
+        self._wake = asyncio.Event()  # set by new_run / continue / quit
+        self.c = None
+        self.attach(coordinator)
         app = web.Application(client_max_size=64 * 2**20)  # the real cap is per upload: weights size + 10%
         app.router.add_get("/", self._page)
         app.router.add_get("/obj/{id}", self._obj)
@@ -71,6 +69,47 @@ class Server:
         app.router.add_static("/device/", DEVICE_DIR)
         app.router.add_static("/dashboard/", DASHBOARD_DIR)
         self.app = app
+
+    def attach(self, coordinator) -> None:
+        """Serve this run from now on: its events and state reach the dashboards, connected devices join it, and
+        every dashboard gets a fresh snapshot. A new object store, so a finished run's weights aren't kept."""
+        if self.c is not None and self._on_event in self.c.log.listeners:
+            self.c.log.listeners.remove(self._on_event)
+        self.c = coordinator
+        self.store = ObjectStore()
+        self.graph_id = self.store.put(json.dumps(coordinator.ir, sort_keys=True, separators=(",", ":")).encode())
+        log_path = coordinator.log.dir / "events.jsonl"  # a resumed run's past events, then the live ones
+        self.history: list[dict] = []
+        if log_path.exists():
+            with open(log_path, encoding="utf-8") as f:  # line by line: a long run's log is hundreds of MB
+                self.history = [strip(json.loads(line)) for line in f if line.strip()]
+        coordinator.log.listeners.append(self._on_event)
+        coordinator.on_state = self._on_state
+        for dev in list(self.by_id.values()):
+            dev.log, dev.store, dev.graph_id = coordinator.log, self.store, self.graph_id
+            if dev.alive:
+                coordinator.join(dev)
+        snapshot = self._snapshot()
+        for q in self.dashboards.values():
+            q.put_nowait(snapshot)
+
+    async def wait_next_run(self) -> NextRun | None:
+        """The next run a dashboard asks for (at once if one is pending); None once quit() is called."""
+        while True:
+            if self._quit:
+                return None
+            if self._next is not None:
+                nxt, self._next = self._next, None
+                return nxt
+            self._wake.clear()
+            await self._wake.wait()
+
+    def quit(self) -> None:
+        """The host is quitting: finish the current round (if a run is going), then the run loop returns."""
+        self._quit = True
+        self._wake.set()
+        if self.c.state != "done":
+            self.c.stop()
 
     def _event(self, kind: str, **fields) -> None:
         self.c.log.event(kind, **fields)
@@ -101,16 +140,20 @@ class Server:
         c = self.c
         return {"name": c.cfg.name, "state": c.state or "waiting", "round": c.round, "join_url": self.join_url,
                 "batch_size": c.cfg.batch_size, "min_devices": c.cfg.min_devices, "max_rounds": c.cfg.max_rounds,
-                "target_seconds": c.cfg.target_seconds,
+                "target_seconds": c.cfg.target_seconds, "checkpoint": c.checkpoint_round,
+                "config_max_rounds": self.config_max_rounds,
                 "view": VIEWS[c.cfg.model][0] if c.cfg.model in VIEWS else None}
+
+    def _snapshot(self) -> dict:
+        return {"type": "snapshot", "run": self._run_info(), "history": list(self.history),
+                "devices": [{"device_id": d.device_id, "name": d.name, "gpu": d.gpu}
+                            for d in self.by_id.values() if d.connected]}
 
     async def _dashboard(self, ws: web.WebSocketResponse) -> None:
         """Serve one dashboard: welcome and snapshot, then live events/run states, in order, from its outbox."""
         q: asyncio.Queue = asyncio.Queue()
         q.put_nowait({"type": "welcome", "protocol": PROTOCOL, "accepted": True, "run": self._run_info()})
-        q.put_nowait({"type": "snapshot", "run": self._run_info(), "history": list(self.history),
-                      "devices": [{"device_id": d.device_id, "name": d.name, "gpu": d.gpu}
-                                  for d in self.by_id.values() if d.connected]})
+        q.put_nowait(self._snapshot())
         self.dashboards[ws] = q
 
         async def writer():
@@ -146,19 +189,42 @@ class Server:
         for q in self.dashboards.values():
             q.put_nowait(None)
         await asyncio.gather(*self._writers.values(), return_exceptions=True)
-        for ws in [*self.dashboards, *(d.ws for d in self.by_id.values())]:
+        for ws in list(self.dashboards):  # copies: each close lets its handler remove the entry
             await ws.close()
+        for d in list(self.by_id.values()):  # 4000 tells a device the host quit: don't reconnect (any other close does)
+            await d.ws.close(code=4000, message=b"host quit")
 
     def _dashboard_message(self, msg: dict) -> None:
-        if msg.get("type") != "stop":
-            self._event("bad_message", device=None, type=str(msg.get("type"))[:64], role="dashboard")
-            return
-        force = msg.get("force") is True
-        self._event("stop_requested", source="dashboard", force=force)
-        if force and self.on_force_stop is not None:
-            self.on_force_stop()
+        kind, running = msg.get("type"), self.c.state != "done"
+        if kind in ("new_run", "continue") and self.c.state is None:
+            return  # the next run is being set up (e.g. a double click): it starts anyway
+        if kind == "stop":
+            if not running:
+                return
+            force = msg.get("force") is True
+            self._event("stop_requested", source="dashboard", force=force)
+            if force and self.on_force_stop is not None:
+                self.on_force_stop()
+            elif force and self.run_task is not None:
+                self.run_task.cancel()  # abandon the run; the coordinator still reports done
+            else:
+                self.c.stop()  # graceful: finish this round, then stop; repeating it changes nothing
+        elif kind == "new_run":
+            if running and self._next != NextRun("new"):  # stop this run once; the new one starts when it ends
+                self._event("stop_requested", source="dashboard", force=False, then="new_run")
+                self.c.stop()
+            self._next = NextRun("new")
+            self._wake.set()
+        elif kind == "continue":
+            rounds = msg.get("rounds")
+            if (running or self.c.checkpoint_round is None or not isinstance(rounds, int) or isinstance(rounds, bool)
+                    or not 1 <= rounds <= 100_000):
+                self._event("bad_message", device=None, type="continue", role="dashboard")  # dropped once done
+                return
+            self._next = NextRun("continue", rounds)
+            self._wake.set()
         else:
-            self.c.stop()  # graceful: finish this round, then stop; repeating it changes nothing
+            self._event("bad_message", device=None, type=str(kind)[:64], role="dashboard")
 
     @staticmethod
     async def _send(ws, msg: dict) -> None:

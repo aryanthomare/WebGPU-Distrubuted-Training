@@ -114,6 +114,17 @@ When an assumption gets confirmed or overturned, move or edit it here.
   - **Stopping is graceful:** the current round finishes, then a final checkpoint is saved.
   - **Stop command sources:** Ctrl+C in the host terminal (a second Ctrl+C forces it) and a Stop button on the
     dashboard (M9). Both go through one stop path in M7.
+  - **Restart from the dashboard (user confirmed 2026-11-08, build step 5c):**
+    - The host stays up after a run ends (`python -m host.serve`); `--once` exits after one run (tests, scripts).
+      Connected devices stay connected and take part in the next run.
+    - **New run** (always available): a fresh run with the same config in a new run folder. Mid-run it asks for
+      confirmation, stops the current run after its round (final checkpoint), then starts the new one.
+    - **Continue** + a "more rounds" box (default: the config's `max_rounds`), once a run has ended and has a
+      checkpoint: resume from the latest checkpoint in the same folder, run exactly that many more rounds, target
+      accuracy off.
+    - Dashboard Stop / Force stop end only the run; the host stays up. **Ctrl+C in the terminal quits**: the first
+      stops after the current round and exits, the second forces it.
+    - Not included: changing other settings from the UI, or continuing an older run than the one shown.
   - **Pause** whenever fewer than M devices are active, so every round has at least M; resume when M are back.
     (Clarified 2026-11-08: with M = 2 and two laptops, one dropping pauses the run.)
   - **Checkpoints** every K rounds (default 10) and at stop: global weights, round number, sample-pool state,
@@ -214,6 +225,14 @@ When an assumption gets confirmed or overturned, move or edit it here.
     A normal stop waits for queued checks before `run_end`; a force stop drops them.
   - The dashboard shows the latest check and a count of failed ones per device. Its feed shows full checks and failed
     quick checks (a passing quick check for every device every round would drown it).
+- **Restart, build choices (5c):**
+  - The run loop lives in `host/coordinator/runs.py` (`run_until_quit`); `host.serve` drives it. `Server.attach(c)`
+    switches the server to the next run: its log and state feed the dashboards, connected devices join it, every
+    dashboard gets a fresh snapshot, and a new object store is used (a finished run's weights aren't kept).
+  - A `new_run` during a run logs `stop_requested` with `"then": "new_run"` (once, however often it's pressed).
+  - Refused commands after `done` aren't logged (the run's log is closed); the page doesn't send them.
+  - A dashboard Stop after `done` does nothing. A force stop cancels only the run's task; the coordinator still
+    reports `done` (no `run_end`).
 - **`python -m host.serve --max-rounds N`** overrides the config's `max_rounds` (tests use it).
 - Weights are named as in `state_dict`, stored as float32.
 - The host serves chunks by sampling the dataset without replacement; an epoch ends when every sample has been served.

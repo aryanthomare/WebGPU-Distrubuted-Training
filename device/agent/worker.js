@@ -59,13 +59,17 @@ async function connect() {
       token = msg.session_token ?? null;
       if (!msg.accepted) stopped = true;
     }
-    if (msg.type === 'run_state' && msg.state === 'done') stopped = true;
     chain = chain.then(() => agent.handle(msg));
   };
   ws.onclose = (e) => {
     if (e.code === 4001) { // the host replaced this connection: the same device ID connected from another tab
       stopped = true;
       post({ type: 'conn', text: 'closed: this device is connected from another tab' });
+      return;
+    }
+    if (e.code === 4000) { // the host quit; any other close (even between runs) reconnects for the next run
+      stopped = true;
+      post({ type: 'conn', text: 'closed: the host quit' });
       return;
     }
     if (stopped) {

@@ -105,6 +105,9 @@ export function applyEvent(state, e) {
     case 'run_end':
       state.run.endedT = e.t;
       break;
+    case 'checkpoint':
+      state.run.checkpoint = e.round;
+      break;
     case 'verify': {
       const d = device(state, e.device);
       d.verify = { error: e.error, ok: e.ok, level: e.level, round: e.round };
