@@ -12,8 +12,9 @@ from host.experiments.config import RunConfig
 from host.interp import run_chunk
 
 
-def replay(run_dir: Path, upto: int | None = None) -> dict[str, torch.Tensor]:
-    """upto: stop after this many rounds (default: every round in the log)."""
+def replay(run_dir: Path, upto: int | None = None, start_round: int = 0,
+           start_weights: dict[str, torch.Tensor] | None = None) -> dict[str, torch.Tensor]:
+    """Replay rounds start_round+1 .. upto (default: all) from start_weights (default: the run's initial weights)."""
     meta = json.loads((Path(run_dir) / "config.json").read_text(encoding="utf-8"))
     cfg = RunConfig(**{f.name: meta[f.name] for f in fields(RunConfig) if f.name in meta})  # older runs lack newer fields
     setup = build_run(cfg)
@@ -32,8 +33,8 @@ def replay(run_dir: Path, upto: int | None = None) -> dict[str, torch.Tensor]:
         elif e["event"] == "result":
             rounds[-1][e["device"]]["done"] = True
 
-    weights = setup.weights
-    for devices in rounds[:upto]:
+    weights = setup.weights if start_weights is None else start_weights
+    for devices in rounds[start_round:upto]:
         results = []
         for did, d in devices.items():
             if not d.get("done"):
@@ -45,17 +46,27 @@ def replay(run_dir: Path, upto: int | None = None) -> dict[str, torch.Tensor]:
     return weights
 
 
-def max_rel_err(run_dir: Path) -> tuple[float, int]:
-    """Replay up to the run's latest checkpoint and compare: max |run - replay| / (1 + |replay|) over all weights."""
+def _rel_err(run_w: dict, ref: dict) -> float:
+    return max(((run_w[k] - ref[k]).abs() / (1 + ref[k].abs())).max().item() for k in ref)
+
+
+def compare(run_dir: Path) -> dict:
+    """How far the run's weights are from an M3 replay, as max |run - replay| / (1 + |replay|):
+    - max_rel_err: the whole run up to its latest checkpoint (float differences compound over rounds);
+    - per_round: each round replayed alone from the run's own weights before it (needs both checkpoints),
+      the measure live verification uses."""
     from host.encoding import decode_tensor_set
-    latest = sorted((Path(run_dir) / "checkpoints").glob("round-*.wgts"))[-1]
-    rnd = int(latest.stem.split("-")[1])
-    run_w, ref = decode_tensor_set(latest.read_bytes()), replay(run_dir, upto=rnd)
-    err = max(((run_w[k] - ref[k]).abs() / (1 + ref[k].abs())).max().item() for k in ref)
-    return err, rnd
+    ckpts = {int(f.stem.split("-")[1]): f for f in (Path(run_dir) / "checkpoints").glob("round-*.wgts")}
+    load = lambda r: decode_tensor_set(ckpts[r].read_bytes())
+    last = max(ckpts)
+    per_round = {}
+    for r in sorted(ckpts):
+        if r - 1 in ckpts or r == 1:
+            start = load(r - 1) if r > 1 else None
+            per_round[str(r)] = _rel_err(load(r), replay(run_dir, upto=r, start_round=r - 1, start_weights=start))
+    return {"max_rel_err": _rel_err(load(last), replay(run_dir, upto=last)), "round": last, "per_round": per_round}
 
 
 if __name__ == "__main__":
     import sys
-    err, rnd = max_rel_err(Path(sys.argv[1]))
-    print(json.dumps({"max_rel_err": err, "round": rnd}))
+    print(json.dumps(compare(Path(sys.argv[1]))))

@@ -41,4 +41,6 @@ def test_replay_cli_reports_zero_error_for_sim_run(tmp_path):
     s = Coordinator(BASE, devices(), tmp_path).run()
     out = subprocess.run([sys.executable, "-m", "host.experiments.replay", str(s.run_dir)],
                          capture_output=True, text=True, check=True)
-    assert json.loads(out.stdout)["max_rel_err"] == 0.0
+    rep = json.loads(out.stdout)
+    assert rep["max_rel_err"] == 0.0 and rep["round"] == 3
+    assert rep["per_round"] == {"3": 0.0}       # BASE checkpoints rounds 2 and 3: round 3 can be checked alone
