@@ -99,7 +99,9 @@
   #feed ol { list-style: none; margin: 0; padding: 0; max-height: 320px; overflow: auto; font-size: 13px; }
   #feed li { display: grid; grid-template-columns: 76px 1fr; gap: 8px; padding: 5px 0; border-bottom: 1px dashed var(--grid); }
   #feed time { font: 12px var(--mono); color: var(--muted); }
-  #feed li[data-kind="dropped"], #feed li[data-kind="device_error"], #feed li[data-kind="upload_rejected"] { color: var(--danger); }
+  #feed li[data-kind="dropped"], #feed li[data-kind="device_error"], #feed li[data-kind="upload_rejected"],
+  #feed li[data-kind="verify"][data-ok="false"] { color: var(--danger); }
+  .verify .fail { color: var(--danger); font-weight: 600; }
 
   #view canvas { width: 100%; max-width: 288px; aspect-ratio: 1; display: block; border: 1px solid var(--rule); background: var(--panel); }
 

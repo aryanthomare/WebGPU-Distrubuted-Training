@@ -149,7 +149,7 @@ function renderDevices() {
         </div>
         <div class="lane-nums">${fmtS(d.roundS)} <small>GPU ${fmtS(d.gpuS)} · net ${fmtS(d.netS)}</small></div>
       </td>
-      <td class="num">–</td>`;
+      <td class="num verify">${verifyCell(d)}</td>`;
     tr.querySelector('.dev-name').textContent = d.name;
     tr.querySelector('.dev-gpu').textContent = d.gpu ? (d.gpu.description || d.gpu.vendor || '') : '';
     tr.querySelector('.status').textContent = d.connected ? d.status : `${d.status} · disconnected`;
@@ -163,10 +163,19 @@ function renderDevices() {
   body.replaceChildren(...rows);
 }
 
+function verifyCell(d) {
+  const v = d.verify;
+  if (!v) return '–';
+  const err = v.error == null ? 'NaN' : v.error.toExponential(1);
+  const failed = d.failures ? ` <small class="fail">${d.failures} failed</small>` : '';
+  return `<span${v.ok ? '' : ' class="fail"'}>${err}</span> <small>${v.level}</small>${failed}`;
+}
+
 function renderFeed() {
   const items = state.feed.map((f) => {
     const li = document.createElement('li');
     li.dataset.kind = f.kind;
+    if (f.ok != null) li.dataset.ok = String(f.ok);
     const time = document.createElement('time');
     time.textContent = new Date(f.t * 1000).toLocaleTimeString();
     li.append(time, document.createTextNode(f.text));
