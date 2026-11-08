@@ -3,7 +3,7 @@ name = "wgdt-host"
 version = "0.1.0"
 description = "Host side of federated training on browser GPUs: exporter, reference interpreter, coordinator"
 requires-python = ">=3.14"
-dependencies = ["torch==2.13.0", "numpy", "aiohttp", "cryptography"]  # numpy: torch doesn't pull it in; the encoder needs it
+dependencies = ["torch==2.13.0", "numpy", "aiohttp", "cryptography", "segno"]  # numpy: torch doesn't pull it in; the encoder needs it
 
 [build-system]
 requires = ["setuptools>=69"]

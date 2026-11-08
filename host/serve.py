@@ -10,6 +10,7 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
+import segno
 from aiohttp import web
 
 from host.coordinator.cert import ensure_cert
@@ -29,15 +30,15 @@ def lan_ip() -> str:
 
 
 async def serve(cfg: RunConfig, runs_root: Path, *, port: int, cert_dir: Path, resume_from: Path | None = None,
-                ready=None, on_coordinator=None) -> RunSummary:
+                ready=None, on_coordinator=None, on_force_stop=None) -> RunSummary:
     """ready(url): called once the server listens (url is the localhost one). on_coordinator(c): called before the
-    server starts, e.g. to add log listeners or wire Ctrl+C."""
+    server starts, e.g. to add log listeners or wire Ctrl+C. on_force_stop(): what a dashboard's force stop does."""
     host = socket.gethostname()
     cert, key = ensure_cert(cert_dir, sorted({"localhost", host, f"{host}.local"}), sorted({"127.0.0.1", lan_ip()}))
     ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
     ctx.load_cert_chain(cert, key)
     c = Coordinator(cfg, [], runs_root, resume_from=resume_from, wait_for_devices=True)
-    server = Server(c)
+    server = Server(c, on_force_stop=on_force_stop)
     if on_coordinator:
         on_coordinator(c)
     runner = web.AppRunner(server.app)
@@ -45,8 +46,10 @@ async def serve(cfg: RunConfig, runs_root: Path, *, port: int, cert_dir: Path, r
     try:
         site = web.TCPSite(runner, "0.0.0.0", port, ssl_context=ctx)
         await site.start()
+        port = runner.addresses[0][1]
+        server.join_url = f"https://{lan_ip()}:{port}/"
         if ready:
-            ready(f"https://localhost:{runner.addresses[0][1]}/")
+            ready(f"https://localhost:{port}/")
         return await c.run_async()
     finally:
         await runner.cleanup()
@@ -71,11 +74,15 @@ async def _main(cfg: RunConfig, args) -> None:
     loop, task = asyncio.get_running_loop(), asyncio.current_task()
     state = {"hits": 0, "c": None}
 
-    def on_sigint(*_):
+    def graceful_stop():
+        print("stopping after this round (Ctrl+C again to force)", flush=True)
+        state["c"].log.event("stop_requested", source="terminal", force=False)
+        state["c"].stop()
+
+    def on_sigint(*_):  # keep it minimal: no printing here (a print can be interrupted mid-print)
         state["hits"] += 1
         if state["hits"] == 1 and state["c"] is not None:
-            print("stopping after this round (Ctrl+C again to force)", flush=True)
-            loop.call_soon_threadsafe(state["c"].stop)
+            loop.call_soon_threadsafe(graceful_stop)
         else:
             loop.call_soon_threadsafe(task.cancel)
 
@@ -85,7 +92,13 @@ async def _main(cfg: RunConfig, args) -> None:
 
     def ready(url: str) -> None:
         port = url.rsplit(":", 1)[1].rstrip("/")
-        print(f"join:  https://{lan_ip()}:{port}/\nlocal: {url}", flush=True)
+        join = f"https://{lan_ip()}:{port}/"
+        print(f"join:  {join}", flush=True)
+        try:
+            segno.make(join).terminal(compact=True)
+        except UnicodeEncodeError:  # a console that can't show the block characters; the URL is above
+            pass
+        print(f"dashboard: {join}dashboard\nlocal: {url}", flush=True)
 
     def quiet_resets(lp, context):
         # asyncio's Windows transport logs a traceback when a browser resets its connection; the server already
@@ -98,7 +111,7 @@ async def _main(cfg: RunConfig, args) -> None:
     try:
         s = await serve(cfg, Path(args.runs), port=cfg.port, cert_dir=Path(args.cert_dir),
                         resume_from=Path(args.resume) if args.resume else None, ready=ready,
-                        on_coordinator=on_coordinator)
+                        on_coordinator=on_coordinator, on_force_stop=task.cancel)
     except asyncio.CancelledError:
         print("forced stop (no final checkpoint)", flush=True)
         return

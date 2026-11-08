@@ -5,6 +5,8 @@ import subprocess
 import sys
 from dataclasses import replace
 
+import aiohttp
+
 from host.coordinator.engine import Coordinator
 from host.experiments.config import load_config
 from host.serve import serve
@@ -21,10 +23,15 @@ def test_serve_over_tls(tmp_path):
                                         ready=url.set_result))
         base = await asyncio.wait_for(url, 30)
         ctx = ssl.create_default_context(cafile=tmp_path / "certs" / "host.pem")
+        async with aiohttp.ClientSession() as http:
+            async with http.get(base + "join-qr.svg", ssl=ctx) as r:
+                qr = r.status
         await asyncio.wait_for(asyncio.gather(*(NetClient(base, d, ssl=ctx).run() for d in ("dev-a", "dev-b"))), 30)
-        return base, await run
+        return base, qr, await run
 
-    base, s = asyncio.run(main())
+    base, qr, s = asyncio.run(main())
+    assert qr == 200
+
     assert base.startswith("https://localhost:")
     assert s.rounds == 2 and s.stopped_by == "max_rounds"
 

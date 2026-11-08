@@ -143,3 +143,70 @@ def test_dashboard_disconnect_does_not_affect_run(tmp_path):     # Review Focus 
 
     s = asyncio.run(main())
     assert s.rounds == 4 and sum(e["event"] == "result" for e in events(s)) == 8
+
+
+def test_dashboard_stop_is_graceful_and_idempotent(tmp_path):    # Review Focus 3
+    async def main():
+        c, server, base = await start(replace(NET, max_rounds=50), tmp_path)
+        clients = [asyncio.create_task(NetClient(base, d).run()) for d in ("dev-a", "dev-b")]
+        run = asyncio.create_task(c.run_async())
+        await until(lambda: c.round >= 1)
+        dashes = [await Dash(base).open() for _ in range(2)]
+        for d in dashes:
+            await d.ws.send_json({"type": "stop", "force": False})
+        s = await asyncio.wait_for(run, 30)
+        await asyncio.gather(*clients)
+        for d in dashes:
+            await d.close()
+        await server.close()
+        return s
+
+    s = asyncio.run(main())
+    assert s.stopped_by == "stop" and s.rounds <= 3
+    stops = [e for e in events(s) if e["event"] == "stop_requested"]
+    assert [(e["source"], e["force"]) for e in stops] == [("dashboard", False)] * 2
+    assert (s.run_dir / "checkpoints" / f"round-{s.rounds:05d}.wgts").exists()
+
+
+def test_dashboard_force_stop_calls_hook(tmp_path):
+    calls = []
+
+    async def main():
+        c, server, base = await start(NET, tmp_path, on_force_stop=lambda: calls.append(1))
+        d = await Dash(base).open()
+        await d.ws.send_json({"type": "stop", "force": True})
+        await until(lambda: calls)
+        await d.close()
+        c2, server2, base2 = await start(NET, tmp_path / "nohook")
+        d2 = await Dash(base2).open()
+        await d2.ws.send_json({"type": "stop", "force": True})
+        await until(lambda: c2.state == "stopping")
+        await d2.close()
+        for coord in (c, c2):
+            coord.stop()
+            await coord.run_async()
+        await server.close()
+        await server2.close()
+
+    asyncio.run(main())
+    assert calls == [1]
+
+
+def test_join_qr_and_dashboard_page(tmp_path):
+    async def main():
+        c, server, base = await start(NET, tmp_path)
+        out = []
+        async with aiohttp.ClientSession() as http:
+            async with http.get(base + "join-qr.svg") as r:
+                out.append(r.status)
+            server.wgdt.join_url = "https://192.168.1.5:8443/"
+            async with http.get(base + "join-qr.svg") as r:
+                out += [r.status, r.content_type, "<svg" in await r.text()]
+            async with http.get(base + "dashboard") as r:
+                out += [r.status, r.content_type]
+        c.stop()
+        await c.run_async()
+        await server.close()
+        return out
+
+    assert asyncio.run(main()) == [404, 200, "image/svg+xml", True, 200, "text/html"]

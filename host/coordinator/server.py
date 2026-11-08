@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 import torch
+import segno
 from aiohttp import WSMsgType, web
 
 from host.coordinator.netdevice import NetDevice
@@ -16,6 +17,7 @@ from host.encoding import EncodingError, content_id, decode_tensor_set, encode_t
 mimetypes.add_type("text/javascript", ".js")  # Windows can map .js to text/plain; Chrome refuses such module scripts
 
 DEVICE_DIR = Path(__file__).resolve().parents[2] / "device"
+DASHBOARD_DIR = Path(__file__).resolve().parents[2] / "dashboard"
 DEVICE_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 REFUSALS = {"no_webgpu", "fallback_adapter"}
 PROTOCOL = 1
@@ -36,8 +38,10 @@ def strip(event: dict) -> dict:
 
 
 class Server:
-    def __init__(self, coordinator):
+    def __init__(self, coordinator, on_force_stop=None):
+        """on_force_stop(): what a dashboard's stop(force=true) does (serve: cancel the run, like a second Ctrl+C)."""
         self.c = coordinator
+        self.on_force_stop = on_force_stop
         self.store = ObjectStore()
         graph = json.dumps(coordinator.ir, sort_keys=True, separators=(",", ":")).encode()
         self.graph_id = self.store.put(graph)
@@ -56,7 +60,10 @@ class Server:
         app.router.add_get("/obj/{id}", self._obj)
         app.router.add_post("/upload/{round}", self._upload)
         app.router.add_get("/ws", self._ws)
+        app.router.add_get("/dashboard", self._dashboard_page)
+        app.router.add_get("/join-qr.svg", self._join_qr)
         app.router.add_static("/device/", DEVICE_DIR)
+        app.router.add_static("/dashboard/", DASHBOARD_DIR)
         self.app = app
 
     def _event(self, kind: str, **fields) -> None:
@@ -124,7 +131,15 @@ class Server:
             await task
 
     def _dashboard_message(self, msg: dict) -> None:
-        self._event("bad_message", device=None, type=str(msg.get("type"))[:64], role="dashboard")
+        if msg.get("type") != "stop":
+            self._event("bad_message", device=None, type=str(msg.get("type"))[:64], role="dashboard")
+            return
+        force = msg.get("force") is True
+        self._event("stop_requested", source="dashboard", force=force)
+        if force and self.on_force_stop is not None:
+            self.on_force_stop()
+        else:
+            self.c.stop()  # graceful: finish this round, then stop; repeating it changes nothing
 
     @staticmethod
     async def _send(ws, msg: dict) -> None:
@@ -135,6 +150,15 @@ class Server:
 
     async def _page(self, request: web.Request) -> web.StreamResponse:
         return web.FileResponse(DEVICE_DIR / "agent" / "index.html")
+
+    async def _dashboard_page(self, request: web.Request) -> web.StreamResponse:
+        return web.FileResponse(DASHBOARD_DIR / "index.html")
+
+    async def _join_qr(self, request: web.Request) -> web.Response:
+        if not self.join_url:
+            raise web.HTTPNotFound()
+        return web.Response(text=segno.make(self.join_url, error="m").svg_inline(scale=4),
+                            content_type="image/svg+xml")
 
     async def _obj(self, request: web.Request) -> web.Response:
         data = self.store.get(request.match_info["id"])
