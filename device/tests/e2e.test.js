@@ -39,6 +39,7 @@ async function startHost(extraArgs = []) {
   const tmp = mkdtempSync(join(tmpdir(), 'wgdt-e2e-'));
   const proc = spawn(python(), ['-m', 'host.serve', 'configs/spiral-e2e.toml', '--port', '0',
     '--runs', join(tmp, 'runs'), '--cert-dir', join(tmp, 'certs'), ...extraArgs], { cwd: ROOT });
+  // extraArgs carries --once for tests that wait for the host to exit after one run
   const h = { proc, tmp, out: '', exitCode: null };
   hosts.push(h);
   proc.stdout.on('data', (d) => { h.out += d; });
@@ -76,7 +77,7 @@ function runEvents(h) {
 const roundShown = (page) => page.evaluate(() => Number(document.querySelector('#run-round')?.textContent) || 0);
 
 test('two Chrome clients train with the real host while the dashboard watches', { timeout: 240_000 }, async () => {
-  const h = await startHost();
+  const h = await startHost(['--once']);
   await openPage(h, '', 'device 0');
   await openPage(h, '', 'device 1');
   await waitFor(() => (h.out.match(/^joined: /mg) ?? []).length >= 2 || h.exitCode !== null, 30_000, () => `two joins:\n${h.out}`);
@@ -122,7 +123,7 @@ test('two Chrome clients train with the real host while the dashboard watches', 
 });
 
 test('dashboard Stop ends the run gracefully', { timeout: 180_000 }, async () => {
-  const h = await startHost(['--max-rounds', '50']);
+  const h = await startHost(['--once', '--max-rounds', '50']);
   await openPage(h, '', 'device 0');
   await openPage(h, '', 'device 1');
   const dash = await openPage(h, 'dashboard', 'dashboard');
