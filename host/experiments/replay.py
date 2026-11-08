@@ -14,7 +14,7 @@ from host.interp import run_chunk
 
 def replay(run_dir: Path) -> dict[str, torch.Tensor]:
     meta = json.loads((Path(run_dir) / "config.json").read_text(encoding="utf-8"))
-    cfg = RunConfig(**{f.name: meta[f.name] for f in fields(RunConfig)})
+    cfg = RunConfig(**{f.name: meta[f.name] for f in fields(RunConfig) if f.name in meta})  # older runs lack newer fields
     setup = build_run(cfg)
     strategy, hyper = STRATEGIES[cfg.strategy](), {"lr": cfg.lr}
     batch = lambda idx: {"x": setup.x[torch.tensor(idx)], "y": setup.y[torch.tensor(idx)]}

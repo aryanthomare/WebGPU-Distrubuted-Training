@@ -40,14 +40,14 @@ class SimDevice:
         if rnd in self.drop_rounds and self.drop_phase == phase:
             raise DeviceDropped(f"{self.device_id} dropped in round {rnd} ({phase})")
 
-    def probe(self, rnd: int, ir: dict, weights: dict, batch: dict, hyper: dict) -> ProbeResult:
+    async def probe(self, rnd: int, ir: dict, weights: dict, batch: dict, hyper: dict) -> ProbeResult:
         self._maybe_drop(rnd, "probe")
         self._ir = ir
         self._weights, losses = run_chunk(ir, weights, batch, hyper)
         self._probe_rows = self._rows(batch)
         return ProbeResult(loss=losses[0], seconds=self.fixed_s + self.per_sample_s * self._probe_rows)
 
-    def train(self, rnd: int, chunk: dict, hyper: dict) -> TrainResult:
+    async def train(self, rnd: int, chunk: dict, hyper: dict) -> TrainResult:
         self._maybe_drop(rnd, "train")
         weights, losses = run_chunk(self._ir, self._weights, chunk, hyper)  # continues from the probe weights
         rows = self._rows(chunk)

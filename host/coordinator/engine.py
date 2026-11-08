@@ -1,5 +1,7 @@
-"""M7 core: the round loop (probe -> size -> train -> average) and the run lifecycle, in one process.
-Devices are anything with probe()/train() raising DeviceDropped (SimDevice now, network devices in 3b)."""
+"""M7 core: the round loop (probe -> size -> train -> average) and the run lifecycle.
+A device is anything with device_id, async probe()/train() (raising DeviceDropped) and optionally `alive`:
+SimDevice in-process, NetDevice over the network."""
+import asyncio
 import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -24,10 +26,6 @@ class RunSummary:
     loss: float
     stopped_by: str  # "max_rounds" | "target_accuracy" | "stop" | "no_devices"
     run_dir: Path
-
-
-class _MissedDeadline(Exception):
-    pass
 
 
 STOP_FIELDS = {"max_rounds", "target_accuracy"}  # may change on resume (e.g. to extend a run); nothing else may
@@ -64,8 +62,11 @@ def build_run(cfg: RunConfig) -> RunSetup:
 
 
 class Coordinator:
-    def __init__(self, cfg: RunConfig, devices: list, runs_root: Path, resume_from: Path | None = None):
-        """resume_from: an earlier run folder; continue from its latest checkpoint, logging into the same folder."""
+    def __init__(self, cfg: RunConfig, devices: list, runs_root: Path, resume_from: Path | None = None,
+                 wait_for_devices: bool = False, on_state=None):
+        """resume_from: an earlier run folder; continue from its latest checkpoint, logging into the same folder.
+        wait_for_devices: with too few devices, wait for joins (network) instead of ending the run (in-process).
+        on_state(state, round): called on every run-state change (waiting/running/paused/stopping/done)."""
         self.cfg = cfg
         setup = build_run(cfg)
         self.model, self.loss_fn, self.x, self.y = setup.model, setup.loss_fn, setup.x, setup.y
@@ -77,7 +78,11 @@ class Coordinator:
         self.active = set(self.devices)
         self.last_chunk: dict[str, tuple[int, float]] = {}  # device -> (rows, seconds) of its previous chunk
         self.round = 0
+        self.wait_for_devices = wait_for_devices
+        self.on_state = on_state
+        self.state: str | None = None
         self._stop = False
+        self._wake = asyncio.Event()  # set by join() and stop() to end a wait for devices
         self.log = RunLog(runs_root, cfg, run_dir=resume_from)
         if resume_from is not None:
             try:
@@ -93,14 +98,32 @@ class Coordinator:
             self.last_chunk = {d: tuple(v) for d, v in state["last_chunk"].items()}
             self.log.event("run_resumed", round=self.round, devices=sorted(self.active))
 
+    def _set_state(self, state: str) -> None:
+        if state != self.state:
+            self.state = state
+            if self.on_state:
+                self.on_state(state, self.round)
+
     def stop(self) -> None:
-        """Finish the current round, then stop."""
+        """Finish the current round, then stop (also ends a wait for devices)."""
         self._stop = True
+        self._set_state("stopping")
+        self._wake.set()
 
     def join(self, device) -> None:
         """A (re)joining device takes part from the next round."""
         self.devices[device.device_id] = device
         self.active.add(device.device_id)
+        info = {k: getattr(device, k) for k in ("name", "gpu") if hasattr(device, k)}
+        self.log.event("joined", device=device.device_id, round=self.round, **info)
+        self._wake.set()
+
+    def leave(self, device) -> None:
+        """A device disconnected. Ignored if a newer connection with the same ID has already joined."""
+        did = device.device_id
+        if self.devices.get(did) is device:
+            self.active.discard(did)
+            self.log.event("left", device=did, round=self.round)
 
     def _batch(self, idx: torch.Tensor) -> dict:
         return {"x": self.x[idx], "y": self.y[idx]}
@@ -111,40 +134,77 @@ class Coordinator:
         self.log.checkpoint(self.round, self.weights, state)
         self.log.event("checkpoint", round=self.round)
 
-    def _round(self) -> dict:
+    @staticmethod
+    async def _phase(call, timeout: float):
+        """Run one device phase under the host-side deadline. Returns its result, or the drop reason."""
+        try:
+            return await asyncio.wait_for(call(), timeout)
+        except TimeoutError:
+            return "deadline"
+        except DeviceDropped:
+            return "dropped"
+
+    def _drop(self, did: str, dev, reason: str, phase: str, served: torch.Tensor) -> None:
+        self.pool.give_back(served)  # its samples are served next
+        # a still-connected device takes part again next round; a newer connection with this ID is left alone
+        if not getattr(dev, "alive", False) and self.devices.get(did) is dev:
+            self.active.discard(did)
+        self.log.event("dropped", device=did, reason=reason, phase=phase)
+
+    async def _round(self) -> dict:
         cfg, b = self.cfg, self.cfg.batch_size
         self.round += 1
         r, hyper = self.round, {"lr": cfg.lr}
         deadline = cfg.deadline_factor * cfg.target_seconds
-        self.log.event("round_start", round=r, epoch=self.pool.epoch, devices=sorted(self.active))
+        self._set_state("running")
+        ids = sorted(self.active)
+        devs = {did: self.devices[did] for did in ids}  # this round's connections, even if one rejoins mid-round
+        self.log.event("round_start", round=r, epoch=self.pool.epoch, devices=ids)
+
+        # probe every device at once; samples are taken in device-ID order so runs are repeatable
+        probe_idx = {did: self.pool.take(b) for did in ids}
+        outs = await asyncio.gather(*(self._phase(
+            lambda d=devs[did], i=probe_idx[did]: d.probe(r, self.ir, self.weights, self._batch(i), hyper), deadline)
+            for did in ids))
+        probes = {}
+        for did, p in zip(ids, outs):
+            if isinstance(p, str):
+                self._drop(did, devs[did], p, "probe", probe_idx[did])
+                continue
+            self.log.event("probe", device=did, samples=probe_idx[did].tolist(), loss=p.loss, seconds=p.seconds)
+            if p.seconds > deadline:
+                self._drop(did, devs[did], "deadline", "probe", probe_idx[did])
+                continue
+            probes[did] = p
+
+        # size and take chunks in device-ID order, once every probe is in
+        chunk_idx = {}
+        for did, p in probes.items():
+            fixed, per = ((cfg.fixed_s, cfg.per_sample_s) if cfg.timing_override
+                          else fit_timing((b, p.seconds), self.last_chunk.get(did)))
+            # the chunk fills the time left after the probe; deterministic mode uses the predicted probe time
+            probe_s = fixed + per * b if cfg.timing_override else p.seconds
+            rows = chunk_rows(fixed, per, cfg.target_seconds - probe_s, b)
+            chunk_idx[did] = self.pool.take(rows)
+            self.log.event("job", device=did, samples=chunk_idx[did].tolist(), steps=rows // b)
+
+        # train every surviving device at once
+        tids = list(probes)
+        outs = await asyncio.gather(*(self._phase(
+            lambda d=devs[did], i=chunk_idx[did]: d.train(r, self._batch(i), hyper), deadline) for did in tids))
         results = []
-        for did in sorted(self.active):
-            dev, chunk_idx = self.devices[did], None
-            probe_idx = self.pool.take(b)
-            try:
-                p = dev.probe(r, self.ir, self.weights, self._batch(probe_idx), hyper)
-                self.log.event("probe", device=did, samples=probe_idx.tolist(), loss=p.loss, seconds=p.seconds)
-                if p.seconds > deadline:
-                    raise _MissedDeadline()
-                fixed, per = ((cfg.fixed_s, cfg.per_sample_s) if cfg.timing_override
-                              else fit_timing((b, p.seconds), self.last_chunk.get(did)))
-                # the chunk fills the time left after the probe; deterministic mode uses the predicted probe time
-                probe_s = fixed + per * b if cfg.timing_override else p.seconds
-                rows = chunk_rows(fixed, per, cfg.target_seconds - probe_s, b)
-                chunk_idx = self.pool.take(rows)
-                self.log.event("job", device=did, samples=chunk_idx.tolist(), steps=rows // b)
-                t = dev.train(r, self._batch(chunk_idx), hyper)
-                if p.seconds + t.seconds > deadline:
-                    raise _MissedDeadline()
-                self.log.event("result", device=did, samples_trained=t.samples, losses=t.losses, seconds=t.seconds)
-                self.last_chunk[did] = (rows, t.seconds)
-                results.append(Result(did, t.weights, t.samples, t.losses))
-            except (DeviceDropped, _MissedDeadline) as e:
-                served = probe_idx if chunk_idx is None else torch.cat([probe_idx, chunk_idx])
-                self.pool.give_back(served)  # its samples are served next
-                self.active.discard(did)
-                self.log.event("dropped", device=did, reason="deadline" if isinstance(e, _MissedDeadline) else "dropped",
-                               phase="probe" if chunk_idx is None else "train")
+        for did, t in zip(tids, outs):
+            served = torch.cat([probe_idx[did], chunk_idx[did]])
+            if isinstance(t, str):
+                self._drop(did, devs[did], t, "train", served)
+                continue
+            if probes[did].seconds + t.seconds > deadline:
+                self._drop(did, devs[did], "deadline", "train", served)
+                continue
+            self.log.event("result", device=did, samples_trained=t.samples, losses=t.losses, seconds=t.seconds)
+            self.last_chunk[did] = (len(chunk_idx[did]), t.seconds)
+            results.append(Result(did, t.weights, t.samples, t.losses))
+
         self.weights = self.strategy.combine(self.weights, results)
         metrics = evaluate(self.model, self.loss_fn, self.weights, self.test_x, self.test_y)
         self.log.event("eval", round=r, **metrics)
@@ -153,12 +213,15 @@ class Coordinator:
         return metrics
 
     def run(self) -> RunSummary:
+        return asyncio.run(self.run_async())
+
+    async def run_async(self) -> RunSummary:
         try:
-            return self._run()
+            return await self._run()
         finally:
             self.log.close()  # also on a crash, so the run folder isn't left locked (Windows)
 
-    def _run(self) -> RunSummary:
+    async def _run(self) -> RunSummary:
         cfg = self.cfg
         metrics = evaluate(self.model, self.loss_fn, self.weights, self.test_x, self.test_y)
         self.log.event("run_start", round=self.round, devices=sorted(self.active))
@@ -167,11 +230,20 @@ class Coordinator:
                 stopped_by = "max_rounds"
                 break
             if len(self.active) < cfg.min_devices:
-                # shortcut: in-process runs can't gain devices mid-run, so a pause ends the run; 3b waits instead
                 self.log.event("paused", round=self.round, devices=sorted(self.active))
-                stopped_by = "no_devices"
-                break
-            metrics = self._round()
+                if not self.wait_for_devices:  # in-process runs can't gain devices mid-run
+                    stopped_by = "no_devices"
+                    break
+                if not self._stop:
+                    self._set_state("waiting" if self.round == 0 else "paused")
+                while len(self.active) < cfg.min_devices and not self._stop:
+                    self._wake.clear()
+                    await self._wake.wait()
+                if self._stop:
+                    stopped_by = "stop"
+                    break
+                continue
+            metrics = await self._round()
             if cfg.target_accuracy > 0 and metrics["accuracy"] >= cfg.target_accuracy:
                 stopped_by = "target_accuracy"
                 break
@@ -181,4 +253,5 @@ class Coordinator:
         if self.round % cfg.checkpoint_every != 0:  # the final checkpoint is always written
             self._checkpoint()
         self.log.event("run_end", round=self.round, stopped_by=stopped_by, **metrics)
+        self._set_state("done")
         return RunSummary(self.round, metrics["accuracy"], metrics["loss"], stopped_by, self.log.dir)

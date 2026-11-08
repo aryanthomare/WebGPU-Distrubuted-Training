@@ -1,3 +1,4 @@
+import asyncio
 import json
 from collections import Counter
 from dataclasses import replace
@@ -189,3 +190,94 @@ def test_resume_refuses_changed_config(tmp_path):         # Important 5
     with pytest.raises(ValueError, match="lr"):
         Coordinator(replace(BASE, max_rounds=4, lr=0.2), devices(), tmp_path, resume_from=s.run_dir)
     Coordinator(replace(BASE, max_rounds=4), devices(), tmp_path, resume_from=s.run_dir).run()  # stop fields may change
+
+
+# build step 3b: async engine
+class TrackingDevice(SimDevice):                         # records start/end of each probe
+    trace = []
+
+    async def probe(self, *a):
+        self.trace.append(("start", self.device_id))
+        await asyncio.sleep(0.05)
+        r = await super().probe(*a)
+        self.trace.append(("end", self.device_id))
+        return r
+
+
+def test_probes_run_in_parallel(tmp_path):
+    TrackingDevice.trace = []
+    devs = [TrackingDevice("a", .05, 1e-3), TrackingDevice("b", .05, 1e-3)]
+    Coordinator(replace(BASE, max_rounds=1), devs, tmp_path).run()
+    assert [k for k, _ in TrackingDevice.trace] == ["start", "start", "end", "end"]
+
+
+class HangingDevice(SimDevice):
+    async def probe(self, *a):
+        await asyncio.Event().wait()
+
+
+def test_hung_device_dropped_by_host_timeout(tmp_path):
+    cfg = replace(BASE, max_rounds=1, min_devices=1, target_seconds=0.1, deadline_factor=1.0)
+    s = Coordinator(cfg, [SimDevice("a", 0.01, 1e-5), HangingDevice("b", 0, 0)], tmp_path).run()
+    assert [(e["device"], e["reason"]) for e in events(s) if e["event"] == "dropped"] == [("b", "deadline")]
+    assert sum(e["event"] == "result" for e in events(s)) == 1
+
+
+def test_waits_for_devices_then_runs(tmp_path):
+    states = []
+
+    async def main():
+        c = Coordinator(replace(BASE, max_rounds=1), [], tmp_path, wait_for_devices=True,
+                        on_state=lambda st, r: states.append(st))
+        task = asyncio.create_task(c.run_async())
+        await asyncio.sleep(0.05)
+        c.join(SimDevice("a", .05, 1e-3))
+        await asyncio.sleep(0.05)
+        assert c.round == 0
+        c.join(SimDevice("b", .05, 1e-3))
+        return await task
+
+    s = asyncio.run(main())
+    assert s.rounds == 1 and s.stopped_by == "max_rounds"
+    assert states[0] == "waiting" and "running" in states and states[-1] == "done"
+
+
+def test_stop_while_waiting(tmp_path):                   # Review Focus 3
+    async def main():
+        c = Coordinator(BASE, [], tmp_path, wait_for_devices=True)
+        task = asyncio.create_task(c.run_async())
+        await asyncio.sleep(0.05)
+        c.stop()
+        return await asyncio.wait_for(task, 2)
+
+    assert asyncio.run(main()).stopped_by == "stop"
+
+
+class RejoinTrigger(SimDevice):                          # in round 2, a fresh "b" joins mid-round
+    coordinator = None
+
+    async def train(self, rnd, chunk, hyper):
+        if rnd == 2:
+            self.coordinator.join(SimDevice("b", .05, 1e-3))
+        return await super().train(rnd, chunk, hyper)
+
+
+def test_rejoin_mid_round_keeps_new_connection(tmp_path):  # Review Focus 1
+    a = RejoinTrigger("a", .05, 1e-3)
+    b = SimDevice("b", .05, 1e-3, drop_rounds={2}, drop_phase="train")
+    c = Coordinator(replace(BASE, min_devices=1), [a, b], tmp_path)
+    a.coordinator = c
+    s = c.run()
+    r3 = next(e for e in events(s) if e["event"] == "round_start" and e["round"] == 3)
+    assert r3["devices"] == ["a", "b"]
+
+
+def test_replay_accepts_config_without_newer_fields(tmp_path):
+    from host.experiments.replay import replay
+    c = Coordinator(BASE, devices(), tmp_path)
+    s = c.run()
+    meta = json.loads((s.run_dir / "config.json").read_text())
+    del meta["per_sample_s"]                             # as if logged before the field existed (default value)
+    (s.run_dir / "config.json").write_text(json.dumps(meta))
+    replayed = replay(s.run_dir)
+    assert all(torch.equal(replayed[k], c.weights[k]) for k in c.weights)
