@@ -223,6 +223,36 @@ def test_attach_resets_object_store(tmp_path):
     assert old_n > 1 and new_n == 1 and same
 
 
+def test_host_quit_closes_devices_with_4000(tmp_path):            # final review Important 1
+    async def main():
+        h = await Host().start(tmp_path)
+        await until(lambda: len(h.ends) == 1, 30)
+        await h.quit()
+        return h
+
+    h = asyncio.run(main())
+    assert [c.close_code for c in h.clients] == [4000, 4000]   # the code that tells a device the host quit
+
+
+def test_second_new_run_while_next_run_starts_is_ignored(tmp_path):   # final review Important 2 (double click)
+    async def main():
+        h = await Host().start(tmp_path)
+        await until(lambda: len(h.ends) == 1, 30)
+        nxt = Coordinator(NET, [], h.root, wait_for_devices=True)
+        h.server.attach(nxt)                                     # as the run loop does, before the run starts
+        h.server._dashboard_message({"type": "new_run"})
+        h.server._dashboard_message({"type": "continue", "rounds": 2})
+        result = (nxt._stop, h.server._next)
+        nxt.log.close()
+        h.loop.cancel()
+        await asyncio.gather(h.loop, return_exceptions=True)
+        await h.close()
+        return result
+
+    stopped, pending = asyncio.run(main())
+    assert stopped is False and pending is None
+
+
 def test_once_returns_after_first_run(tmp_path):
     async def main():
         h = await Host().start(tmp_path, once=True)

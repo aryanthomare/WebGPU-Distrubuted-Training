@@ -8,6 +8,7 @@ const $ = (sel) => document.querySelector(sel);
 let state = null, ws = null, connected = false, frame = 0;
 let lastT = null, lastArrival = 0; // host clock of the latest event, and when it arrived here (clocks may differ)
 let roundsTyped = false; // the user edited the Continue box: keep their value until the next run's snapshot
+let restartSent = false; // New run / Continue was sent: both stay disabled until the next run's snapshot
 
 function schedule() {
   if (!frame) frame = requestAnimationFrame(() => { frame = 0; render(); });
@@ -21,6 +22,7 @@ function connect() {
     if (msg.type === 'snapshot') { // also sent when a new run starts: the page rebuilds from it
       state = initialState(msg);
       roundsTyped = false;
+      restartSent = false;
       connected = true;
       const last = msg.history.at(-1);
       if (last) { lastT = last.t; lastArrival = Date.now(); }
@@ -125,7 +127,8 @@ function renderHeader() {
   stop.textContent = stopping ? 'Force stop' : 'Stop after this round';
   stop.dataset.force = String(stopping);
   stop.disabled = r.state === 'done' || !connected;
-  $('#new-run').disabled = !connected;
+  $('#new-run').disabled = !connected || restartSent;
+  $('#continue').disabled = restartSent;
   $('#continue-group').hidden = !(r.state === 'done' && r.checkpoint != null);
   if (!roundsTyped) $('#more-rounds').value = String(r.config_max_rounds ?? r.max_rounds);
 }
@@ -232,6 +235,8 @@ const send = (msg) => { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON
 $('#new-run').addEventListener('click', () => {
   if (state?.run.state !== 'done' && !confirm('Stop this run after the current round and start a new one?')) return;
   send({ type: 'new_run' });
+  restartSent = state?.run.state === 'done'; // mid-run the button stays usable until the run ends
+  schedule();
 });
 $('#continue').addEventListener('click', () => {
   const box = $('#more-rounds');
@@ -243,6 +248,8 @@ $('#continue').addEventListener('click', () => {
   }
   box.setCustomValidity('');
   send({ type: 'continue', rounds });
+  restartSent = true;
+  schedule();
 });
 $('#more-rounds').addEventListener('input', () => { roundsTyped = true; $('#more-rounds').setCustomValidity(''); });
 $('#join-qr').addEventListener('error', () => { $('#join-qr').hidden = true; });

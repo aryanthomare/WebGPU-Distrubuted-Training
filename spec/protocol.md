@@ -101,7 +101,9 @@ in device-ID order.
 
 `done` means this run is over. The host may start another run on the same connections (a dashboard's `new_run` or
 `continue`): a device stays connected and takes part when the next run's `run_state` arrives, and a new run counts
-rounds from 1 again. A device stops reconnecting only when the host closes its connection after `done` (the host quit).
+rounds from 1 again. A device stops reconnecting only when the host closes its connection with close code **4000**
+(the host quit) or **4001** (the same device ID connected again elsewhere); any other disconnect, including one between
+runs, reconnects.
 
 ## Upload responses
 | Status | When |

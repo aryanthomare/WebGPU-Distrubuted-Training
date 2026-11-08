@@ -189,11 +189,15 @@ class Server:
         for q in self.dashboards.values():
             q.put_nowait(None)
         await asyncio.gather(*self._writers.values(), return_exceptions=True)
-        for ws in [*self.dashboards, *(d.ws for d in self.by_id.values())]:
+        for ws in list(self.dashboards):  # copies: each close lets its handler remove the entry
             await ws.close()
+        for d in list(self.by_id.values()):  # 4000 tells a device the host quit: don't reconnect (any other close does)
+            await d.ws.close(code=4000, message=b"host quit")
 
     def _dashboard_message(self, msg: dict) -> None:
         kind, running = msg.get("type"), self.c.state != "done"
+        if kind in ("new_run", "continue") and self.c.state is None:
+            return  # the next run is being set up (e.g. a double click): it starts anyway
         if kind == "stop":
             if not running:
                 return
