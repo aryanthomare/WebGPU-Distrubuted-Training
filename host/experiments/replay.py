@@ -8,6 +8,7 @@ import torch
 
 from host.coordinator.engine import build_run
 from host.coordinator.strategy import STRATEGIES, Result
+from host.coordinator.verify import rel_err
 from host.experiments.config import RunConfig
 from host.interp import run_chunk
 
@@ -46,10 +47,6 @@ def replay(run_dir: Path, upto: int | None = None, start_round: int = 0,
     return weights
 
 
-def _rel_err(run_w: dict, ref: dict) -> float:
-    return max(((run_w[k] - ref[k]).abs() / (1 + ref[k].abs())).max().item() for k in ref)
-
-
 def compare(run_dir: Path) -> dict:
     """How far the run's weights are from an M3 replay, as max |run - replay| / (1 + |replay|):
     - max_rel_err: the whole run up to its latest checkpoint (float differences compound over rounds);
@@ -63,8 +60,8 @@ def compare(run_dir: Path) -> dict:
     for r in sorted(ckpts):
         if r - 1 in ckpts or r == 1:
             start = load(r - 1) if r > 1 else None
-            per_round[str(r)] = _rel_err(load(r), replay(run_dir, upto=r, start_round=r - 1, start_weights=start))
-    return {"max_rel_err": _rel_err(load(last), replay(run_dir, upto=last)), "round": last, "per_round": per_round}
+            per_round[str(r)] = rel_err(load(r), replay(run_dir, upto=r, start_round=r - 1, start_weights=start))
+    return {"max_rel_err": rel_err(load(last), replay(run_dir, upto=last)), "round": last, "per_round": per_round}
 
 
 if __name__ == "__main__":
