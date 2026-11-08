@@ -1,0 +1,28 @@
+# LAN run: python -m host.serve configs/spiral-lan.toml, then open the printed join URL in Chrome on each device.
+name = "spiral-lan"
+seed = 0
+model = "spiral"
+
+[data]
+test_fraction = 0.2
+
+[train]
+batch_size = 8
+lr = 0.1
+strategy = "fedavg"
+
+[rounds]
+target_seconds = 2.0
+deadline_factor = 3.0   # deadline = deadline_factor * target_seconds
+min_devices = 2
+max_rounds = 100
+target_accuracy = 0.95  # 0 = off
+checkpoint_every = 10
+
+[timing_override]       # deterministic mode: size chunks from these instead of measured timings
+enabled = false
+fixed_s = 0.05
+per_sample_s = 0.001
+
+[server]
+port = 8443

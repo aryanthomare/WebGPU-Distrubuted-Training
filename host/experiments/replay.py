@@ -12,7 +12,8 @@ from host.experiments.config import RunConfig
 from host.interp import run_chunk
 
 
-def replay(run_dir: Path) -> dict[str, torch.Tensor]:
+def replay(run_dir: Path, upto: int | None = None) -> dict[str, torch.Tensor]:
+    """upto: stop after this many rounds (default: every round in the log)."""
     meta = json.loads((Path(run_dir) / "config.json").read_text(encoding="utf-8"))
     cfg = RunConfig(**{f.name: meta[f.name] for f in fields(RunConfig) if f.name in meta})  # older runs lack newer fields
     setup = build_run(cfg)
@@ -32,7 +33,7 @@ def replay(run_dir: Path) -> dict[str, torch.Tensor]:
             rounds[-1][e["device"]]["done"] = True
 
     weights = setup.weights
-    for devices in rounds:
+    for devices in rounds[:upto]:
         results = []
         for did, d in devices.items():
             if not d.get("done"):
@@ -42,3 +43,19 @@ def replay(run_dir: Path) -> dict[str, torch.Tensor]:
             results.append(Result(did, w, len(d["probe"]) + len(d["job"]), probe_losses + losses))
         weights = strategy.combine(weights, results)
     return weights
+
+
+def max_rel_err(run_dir: Path) -> tuple[float, int]:
+    """Replay up to the run's latest checkpoint and compare: max |run - replay| / (1 + |replay|) over all weights."""
+    from host.encoding import decode_tensor_set
+    latest = sorted((Path(run_dir) / "checkpoints").glob("round-*.wgts"))[-1]
+    rnd = int(latest.stem.split("-")[1])
+    run_w, ref = decode_tensor_set(latest.read_bytes()), replay(run_dir, upto=rnd)
+    err = max(((run_w[k] - ref[k]).abs() / (1 + ref[k].abs())).max().item() for k in ref)
+    return err, rnd
+
+
+if __name__ == "__main__":
+    import sys
+    err, rnd = max_rel_err(Path(sys.argv[1]))
+    print(json.dumps({"max_rel_err": err, "round": rnd}))

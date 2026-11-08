@@ -22,6 +22,7 @@ class RunConfig:
     timing_override: bool = False  # deterministic mode: size chunks from fixed_s/per_sample_s, not measurements
     fixed_s: float = 0.05
     per_sample_s: float = 0.001
+    port: int = 8443  # HTTPS port of the host server (build step 3b)
 
 
 # TOML layout: top-level keys plus these sections, flattened into RunConfig fields
@@ -30,6 +31,7 @@ SECTIONS = {
     "train": {"batch_size", "lr", "strategy"},
     "rounds": {"target_seconds", "deadline_factor", "min_devices", "max_rounds", "target_accuracy", "checkpoint_every"},
     "timing_override": {"enabled", "fixed_s", "per_sample_s"},
+    "server": {"port"},
 }
 TOP = {"name", "seed", "model"}
 
