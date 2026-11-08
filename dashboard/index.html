@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Training run</title>
+<link rel="icon" href="data:,">
+<style>
+  /* Graph-paper instrument panel. System fonts only: the page must work on a LAN without internet. */
+  :root {
+    --paper: #e9eeec; --panel: #f6f8f7; --ink: #16212b; --muted: #5c6b72; --grid: #c9d3cf; --rule: #b4c0bb;
+    --accent: #0b5d7a; --danger: #b3261e; --ok: #1d7a46;
+    --series-1: #0b7f8a; --series-2: #c46a00; --series-3: #6b4fb5; --series-4: #c2185b; --series-5: #1f64c0; --series-6: #6f8a0b;
+    --class-0: #d1495b; --class-1: #2e86ab; --class-2: #e0a100;
+    --display: "Bahnschrift", "DIN Alternate", "Avenir Next Condensed", "Roboto Condensed", "Arial Narrow", system-ui, sans-serif;
+    --body: system-ui, -apple-system, "Segoe UI", sans-serif;
+    --mono: "Cascadia Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --paper: #10171c; --panel: #162028; --ink: #dce4e1; --muted: #8fa0a6; --grid: #22303a; --rule: #2e3e49;
+      --accent: #5cc3e0; --danger: #ff8a80; --ok: #7bd88f;
+      --series-1: #38c6d1; --series-2: #f0a040; --series-3: #a58cf0; --series-4: #f06292; --series-5: #64a8ff; --series-6: #b5cf3a;
+      --class-0: #ff6b7d; --class-1: #4fb0d9; --class-2: #ffc933;
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; color: var(--ink); font: 14px/1.45 var(--body);
+    background-color: var(--paper);
+    background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+    background-size: 24px 24px; background-position: -1px -1px;
+  }
+  main { max-width: 1400px; margin: 0 auto; padding: 16px; }
+  h2 { font: 600 12px/1 var(--display); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin: 0 0 10px; }
+  section, header { background: var(--panel); border: 1px solid var(--rule); border-radius: 6px; padding: 14px 16px; }
+  small { color: var(--muted); font-size: 12px; }
+  .num, .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  /* header */
+  header { display: grid; grid-template-columns: 1fr auto auto; gap: 12px 24px; align-items: center; margin-bottom: 16px; }
+  .title { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  #run-name { font: 600 30px/1.05 var(--display); letter-spacing: .01em; margin: 0; }
+  #run-state { font: 600 12px/1 var(--display); letter-spacing: .08em; text-transform: uppercase; padding: 5px 8px;
+    border-radius: 4px; border: 1px solid currentColor; color: var(--muted); }
+  #run-state[data-state="running"] { color: var(--ok); }
+  #run-state[data-state="paused"], #run-state[data-state="waiting"], #run-state[data-state="stopping"] { color: #b06d00; }
+  #conn { font-size: 12px; color: var(--muted); }
+  #conn[data-live="false"] { color: var(--danger); }
+  .figures { display: flex; gap: 22px; flex-wrap: wrap; margin-top: 8px; }
+  .figures div { display: grid; }
+  .figures dt { font: 600 11px/1 var(--display); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  .figures dd { margin: 4px 0 0; font: 500 22px/1 var(--display); font-variant-numeric: tabular-nums; }
+  .join { display: grid; grid-template-columns: auto auto; gap: 4px 12px; align-items: center; justify-items: start; }
+  .join img { width: 84px; height: 84px; grid-row: span 2; background: #fff; padding: 4px; border-radius: 4px; }
+  #join-url { font: 13px var(--mono); color: var(--accent); word-break: break-all; }
+  #stop { font: 600 14px var(--display); letter-spacing: .03em; padding: 10px 16px; border-radius: 6px; cursor: pointer;
+    border: 1px solid var(--danger); color: var(--danger); background: transparent; }
+  #stop[data-force="true"] { background: var(--danger); color: var(--panel); }
+  #stop:disabled { opacity: .45; cursor: default; }
+
+  /* columns */
+  .cols { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+  .stack { display: grid; gap: 16px; }
+  .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
+  .charts figure { margin: 0; }
+  .charts figcaption { font-size: 12px; color: var(--muted); margin-bottom: 2px; }
+  .charts svg { width: 100%; height: auto; display: block; }
+  .chart-axis { stroke: var(--rule); stroke-width: 1; }
+  .chart-tick, .chart-legend, .chart-empty { font: 10px var(--mono); fill: var(--muted); }
+  .chart-line { fill: none; stroke-width: 2; stroke-linejoin: round; }
+
+  /* devices: the round-time lane is the signature (GPU solid, network hatched, tick at the target) */
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 8px 8px 8px 0; border-bottom: 1px solid var(--grid); vertical-align: top; }
+  thead th { font: 600 11px/1 var(--display); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  tbody th { font-weight: 600; }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
+  .dev-gpu { display: block; font-weight: 400; font-size: 12px; color: var(--muted); margin-left: 16px; }
+  .status { font: 600 11px/1 var(--display); letter-spacing: .06em; text-transform: uppercase; padding: 3px 6px; border-radius: 3px;
+    background: var(--grid); white-space: nowrap; }
+  tr[data-status="training"] .status { background: var(--series-1); color: var(--panel); }
+  tr[data-status="probing"] .status { background: var(--series-2); color: var(--panel); }
+  tr[data-status="uploading"] .status { background: var(--series-5); color: var(--panel); }
+  tr[data-status="dropped"] .status { background: var(--danger); color: var(--panel); }
+  tr.gone { opacity: .5; }
+  .lane-cell { width: 42%; }
+  .lane { position: relative; height: 14px; background: var(--grid); border-radius: 2px; display: flex; overflow: visible; }
+  .lane-gpu { height: 100%; }
+  .lane-net { height: 100%; background: repeating-linear-gradient(135deg, currentColor 0 2px, transparent 2px 5px); opacity: .7; }
+  .lane-target { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--ink); }
+  .lane-nums { font: 12px var(--mono); margin-top: 4px; }
+  .empty { color: var(--muted); }
+
+  /* feed */
+  #feed ol { list-style: none; margin: 0; padding: 0; max-height: 320px; overflow: auto; font-size: 13px; }
+  #feed li { display: grid; grid-template-columns: 76px 1fr; gap: 8px; padding: 5px 0; border-bottom: 1px dashed var(--grid); }
+  #feed time { font: 12px var(--mono); color: var(--muted); }
+  #feed li[data-kind="dropped"], #feed li[data-kind="device_error"], #feed li[data-kind="upload_rejected"] { color: var(--danger); }
+
+  #view canvas { width: 100%; max-width: 288px; aspect-ratio: 1; display: block; border: 1px solid var(--rule); background: var(--panel); }
+
+  @media (max-width: 900px) {
+    header { grid-template-columns: 1fr; }
+    .cols { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 520px) {
+    main { padding: 16px 16px; }
+    .charts { grid-template-columns: 1fr; }
+    #run-name { font-size: 24px; }
+    .lane-cell { width: auto; }
+    thead th:nth-child(5), tbody td:nth-child(5) { display: none; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header id="header">
+    <div>
+      <div class="title"><h1 id="run-name">Training run</h1><span id="run-state">connecting</span><span id="conn">connecting…</span></div>
+      <dl class="figures">
+        <div><dt>Round</dt><dd><span id="run-round">–</span><small> / <span id="run-max">–</span></small></dd></div>
+        <div><dt>Epoch</dt><dd id="run-epoch">–</dd></div>
+        <div><dt>Elapsed</dt><dd id="run-elapsed">–</dd></div>
+        <div><dt>Test accuracy</dt><dd id="run-accuracy">–</dd></div>
+      </dl>
+    </div>
+    <div class="join">
+      <img id="join-qr" src="/join-qr.svg" alt="QR code for the join URL" hidden>
+      <small>Join from Chrome on each device</small>
+      <a id="join-url" href="#">–</a>
+    </div>
+    <button id="stop" type="button" disabled>Stop after this round</button>
+  </header>
+
+  <div class="cols">
+    <div class="stack">
+      <section id="devices">
+        <h2>Devices</h2>
+        <table>
+          <thead><tr><th>Device</th><th>Status</th><th>Chunk</th><th>Round time</th><th>Verification</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </section>
+      <section id="feed" aria-live="polite">
+        <h2>Events</h2>
+        <ol></ol>
+      </section>
+    </div>
+    <div class="stack">
+      <section>
+        <h2>Over rounds</h2>
+        <div class="charts">
+          <figure><figcaption>Test accuracy</figcaption><svg id="chart-accuracy"></svg></figure>
+          <figure><figcaption>Test loss</figcaption><svg id="chart-loss"></svg></figure>
+          <figure><figcaption>Round time per device (s)</figcaption><svg id="chart-round-time"></svg></figure>
+          <figure><figcaption>Chunk size per device (steps)</figcaption><svg id="chart-chunk"></svg></figure>
+        </div>
+      </section>
+      <section id="view">
+        <h2>Decision boundary</h2>
+        <p class="empty">Shown after the first round.</p>
+      </section>
+    </div>
+  </div>
+</main>
+<script type="module" src="/dashboard/app.js"></script>
+</body>
+</html>

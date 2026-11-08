@@ -7,9 +7,10 @@ A Python host exports a training step as a graph plus weights, devices run N ste
 Done: M2 Exporter + M3 Reference interpreter (Python), M4 Kernels + M5 Runtime (`device/`, verified on an RTX 5080
 and an Apple M4), build step 3: M7 Coordinator (round engine + HTTPS/WebSocket server), M10 host half, M11 run logs,
 and a thin M8 device agent (`device/agent/`). The PC hosts and the Mac trains as a client over the LAN.
-Next: M9 dashboard and live verification (build step 5), then the MNIST CNN.
+Also done: the M9 live dashboard (build step 5a). Next: live verification against M3 (5b), then the MNIST CNN.
 Each step is planned in `docs/superpowers/plans/`, built test-first, reviewed, then tested on the Mac.
-Run: `python -m host.serve configs/spiral-lan.toml`, then open the printed join URL in Chrome on each device
+Run: `python -m host.serve configs/spiral-lan.toml`, then open the printed join URL in Chrome on each device and
+the printed dashboard URL to watch
 (or `node device/join.js <url>` for a headless client). Compare a run with M3: `python -m host.experiments.replay <run dir>`.
 Tests: `python -m pytest -q -p no:logging` at the root; `npm test` in `device/` (headless Chrome; includes an
 end-to-end run that needs the host's Python environment).

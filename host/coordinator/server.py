@@ -1,55 +1,164 @@
 """M7 server (spec/protocol.md): the device page, bulk objects, uploads and one control WebSocket per device,
 all in one aiohttp app. TLS is added by host/serve.py."""
 import asyncio
+import io
 import json
 import mimetypes
 import re
 from pathlib import Path
 
 import torch
+import segno
 from aiohttp import WSMsgType, web
 
 from host.coordinator.netdevice import NetDevice
 from host.coordinator.store import ObjectStore
+from host.coordinator.views import VIEWS
 from host.encoding import EncodingError, content_id, decode_tensor_set, encode_tensor_set
 
 mimetypes.add_type("text/javascript", ".js")  # Windows can map .js to text/plain; Chrome refuses such module scripts
 
 DEVICE_DIR = Path(__file__).resolve().parents[2] / "device"
+DASHBOARD_DIR = Path(__file__).resolve().parents[2] / "dashboard"
 DEVICE_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 REFUSALS = {"no_webgpu", "fallback_adapter"}
 PROTOCOL = 1
 
 
+def strip(event: dict) -> dict:
+    """What dashboards get: an events.jsonl line with its long per-sample/per-step lists replaced by summaries
+    (samples -> n_samples; losses -> n_losses + last_loss). They grow with chunk size: MBs per round."""
+    if "samples" not in event and "losses" not in event:
+        return event
+    e = dict(event)
+    if "samples" in e:
+        e["n_samples"] = len(e.pop("samples"))
+    if "losses" in e:
+        losses = e.pop("losses")
+        e["n_losses"], e["last_loss"] = len(losses), (losses[-1] if losses else None)
+    return e
+
+
 class Server:
-    def __init__(self, coordinator):
+    def __init__(self, coordinator, on_force_stop=None):
+        """on_force_stop(): what a dashboard's stop(force=true) does (serve: cancel the run, like a second Ctrl+C)."""
         self.c = coordinator
+        self.on_force_stop = on_force_stop
         self.store = ObjectStore()
         graph = json.dumps(coordinator.ir, sort_keys=True, separators=(",", ":")).encode()
         self.graph_id = self.store.put(graph)
         self.by_id: dict[str, NetDevice] = {}
         self.by_token: dict[str, NetDevice] = {}
+        self.join_url: str | None = None  # set by serve once listening
+        self.dashboards: dict[web.WebSocketResponse, asyncio.Queue] = {}  # one ordered outbox per dashboard
+        self._tasks: set[asyncio.Task] = set()
+        self._writers: dict[web.WebSocketResponse, asyncio.Task] = {}
+        log_path = coordinator.log.dir / "events.jsonl"  # a resumed run's past events, then the live ones
+        self.history: list[dict] = []
+        if log_path.exists():
+            with open(log_path, encoding="utf-8") as f:  # line by line: a long run's log is hundreds of MB
+                self.history = [strip(json.loads(line)) for line in f if line.strip()]
+        coordinator.log.listeners.append(self._on_event)
         coordinator.on_state = self._on_state
         app = web.Application(client_max_size=64 * 2**20)  # the real cap is per upload: weights size + 10%
         app.router.add_get("/", self._page)
         app.router.add_get("/obj/{id}", self._obj)
         app.router.add_post("/upload/{round}", self._upload)
         app.router.add_get("/ws", self._ws)
+        app.router.add_get("/dashboard", self._dashboard_page)
+        app.router.add_get("/join-qr.svg", self._join_qr)
+        app.router.add_get("/dashboard/view.json", self._view)  # before the /dashboard/ static route
         app.router.add_static("/device/", DEVICE_DIR)
+        app.router.add_static("/dashboard/", DASHBOARD_DIR)
         self.app = app
 
     def _event(self, kind: str, **fields) -> None:
         self.c.log.event(kind, **fields)
 
+    def _on_event(self, event: dict) -> None:
+        e = strip(event)
+        self.history.append(e)
+        self._to_dashboards({"type": "event", "event": e})
+
+    def _to_dashboards(self, msg: dict) -> None:
+        for q in self.dashboards.values():
+            q.put_nowait(msg)
+
     def _on_state(self, state: str, rnd: int) -> None:
         msg = {"type": "run_state", "state": state, "round": rnd}
+        self._to_dashboards(msg)
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
         for dev in list(self.by_id.values()):
             if dev.connected:
-                loop.create_task(self._send(dev.ws, msg))
+                task = loop.create_task(self._send(dev.ws, msg))
+                self._tasks.add(task)
+                task.add_done_callback(self._tasks.discard)
+
+    def _run_info(self) -> dict:
+        c = self.c
+        return {"name": c.cfg.name, "state": c.state or "waiting", "round": c.round, "join_url": self.join_url,
+                "batch_size": c.cfg.batch_size, "min_devices": c.cfg.min_devices, "max_rounds": c.cfg.max_rounds,
+                "target_seconds": c.cfg.target_seconds,
+                "view": VIEWS[c.cfg.model][0] if c.cfg.model in VIEWS else None}
+
+    async def _dashboard(self, ws: web.WebSocketResponse) -> None:
+        """Serve one dashboard: welcome and snapshot, then live events/run states, in order, from its outbox."""
+        q: asyncio.Queue = asyncio.Queue()
+        q.put_nowait({"type": "welcome", "protocol": PROTOCOL, "accepted": True, "run": self._run_info()})
+        q.put_nowait({"type": "snapshot", "run": self._run_info(), "history": list(self.history),
+                      "devices": [{"device_id": d.device_id, "name": d.name, "gpu": d.gpu}
+                                  for d in self.by_id.values() if d.connected]})
+        self.dashboards[ws] = q
+
+        async def writer():
+            while (msg := await q.get()) is not None:
+                try:
+                    await ws.send_json(msg)
+                except (ConnectionError, RuntimeError):
+                    return
+
+        task = asyncio.get_running_loop().create_task(writer())
+        self._writers[ws] = task
+        try:
+            async for m in ws:
+                if m.type != WSMsgType.TEXT:
+                    continue
+                try:
+                    msg = json.loads(m.data)
+                    if not isinstance(msg, dict):
+                        raise ValueError("not an object")
+                except ValueError:
+                    msg = {}
+                self._dashboard_message(msg)
+        finally:
+            self.dashboards.pop(ws, None)
+            q.put_nowait(None)
+            await task
+            self._writers.pop(ws, None)
+
+    async def shutdown(self) -> None:
+        """End of the run: let each dashboard receive what is queued (e.g. run_state done), then close every socket,
+        so the host exits promptly instead of waiting for heartbeats to fail."""
+        await asyncio.gather(*list(self._tasks), return_exceptions=True)  # devices' final run_state ("done")
+        for q in self.dashboards.values():
+            q.put_nowait(None)
+        await asyncio.gather(*self._writers.values(), return_exceptions=True)
+        for ws in [*self.dashboards, *(d.ws for d in self.by_id.values())]:
+            await ws.close()
+
+    def _dashboard_message(self, msg: dict) -> None:
+        if msg.get("type") != "stop":
+            self._event("bad_message", device=None, type=str(msg.get("type"))[:64], role="dashboard")
+            return
+        force = msg.get("force") is True
+        self._event("stop_requested", source="dashboard", force=force)
+        if force and self.on_force_stop is not None:
+            self.on_force_stop()
+        else:
+            self.c.stop()  # graceful: finish this round, then stop; repeating it changes nothing
 
     @staticmethod
     async def _send(ws, msg: dict) -> None:
@@ -60,6 +169,22 @@ class Server:
 
     async def _page(self, request: web.Request) -> web.StreamResponse:
         return web.FileResponse(DEVICE_DIR / "agent" / "index.html")
+
+    async def _dashboard_page(self, request: web.Request) -> web.StreamResponse:
+        return web.FileResponse(DASHBOARD_DIR / "index.html")
+
+    async def _join_qr(self, request: web.Request) -> web.Response:
+        if not self.join_url:
+            raise web.HTTPNotFound()
+        buf = io.BytesIO()
+        segno.make(self.join_url, error="m").save(buf, kind="svg", scale=4, border=2)  # standalone file (xmlns)
+        return web.Response(body=buf.getvalue(), content_type="image/svg+xml")
+
+    async def _view(self, request: web.Request) -> web.Response:
+        if self.c.cfg.model not in VIEWS:
+            raise web.HTTPNotFound()
+        c, view = self.c, VIEWS[self.c.cfg.model][1]
+        return web.json_response(view(c.model, c.weights, c.test_x, c.test_y))
 
     async def _obj(self, request: web.Request) -> web.Response:
         data = self.store.get(request.match_info["id"])
@@ -96,6 +221,7 @@ class Server:
             return reject(422, "weights contain NaN or infinity")
         wid = content_id(body)
         dev.accept_upload(rnd, weights, wid)
+        self._event("uploaded", device=dev.device_id, round=rnd, bytes=len(body))
         return web.json_response({"id": wid})
 
     async def _hello(self, ws: web.WebSocketResponse, msg: dict) -> NetDevice | None:
@@ -143,7 +269,10 @@ class Server:
                     continue
                 if dev is not None:
                     dev.on_message(msg)
-                elif msg.get("type") == "hello":
+                elif msg.get("type") == "hello" and msg.get("role") == "dashboard" and msg.get("protocol") == PROTOCOL:
+                    await self._dashboard(ws)
+                    break
+                elif msg.get("type") == "hello":  # devices; anything else gets a refusal with its reason
                     dev = await self._hello(ws, msg)
                     if dev is None:
                         break

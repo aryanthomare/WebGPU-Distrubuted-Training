@@ -39,7 +39,7 @@ class RunLog:
     def event(self, kind: str, **fields) -> None:
         if self._events.closed:  # the run has ended; devices disconnecting afterwards aren't part of it
             return
-        e = {"event": kind, **fields}
+        e = {"event": kind, "t": round(time.time(), 3), **fields}
         self._events.write(json.dumps(e, allow_nan=False) + "\n")
         self._events.flush()
         for listener in self.listeners:

@@ -11,6 +11,7 @@ from host.interp import run_chunk
 class ProbeResult:
     loss: float
     seconds: float
+    gpu_ms: float | None = None  # device-reported GPU time (round time minus this = network)
 
 
 @dataclass
@@ -19,6 +20,7 @@ class TrainResult:
     losses: list[float]
     samples: int  # probe + chunk
     seconds: float
+    gpu_ms: float | None = None
 
 
 class DeviceDropped(Exception):
@@ -45,11 +47,13 @@ class SimDevice:
         self._ir = ir
         self._weights, losses = run_chunk(ir, weights, batch, hyper)
         self._probe_rows = self._rows(batch)
-        return ProbeResult(loss=losses[0], seconds=self.fixed_s + self.per_sample_s * self._probe_rows)
+        seconds = self.fixed_s + self.per_sample_s * self._probe_rows
+        return ProbeResult(loss=losses[0], seconds=seconds, gpu_ms=seconds * 1000)  # simulated: all GPU
 
     async def train(self, rnd: int, chunk: dict, hyper: dict) -> TrainResult:
         self._maybe_drop(rnd, "train")
         weights, losses = run_chunk(self._ir, self._weights, chunk, hyper)  # continues from the probe weights
         rows = self._rows(chunk)
-        return TrainResult(weights=weights, losses=losses, samples=self._probe_rows + rows,
-                           seconds=self.fixed_s + self.per_sample_s * rows)
+        seconds = self.fixed_s + self.per_sample_s * rows
+        return TrainResult(weights=weights, losses=losses, samples=self._probe_rows + rows, seconds=seconds,
+                           gpu_ms=seconds * 1000)

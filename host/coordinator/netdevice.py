@@ -13,6 +13,11 @@ def _number(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
+def _gpu_ms(reply: dict) -> float | None:
+    v = reply.get("gpu_ms")
+    return float(v) if _number(v) and v >= 0 else None
+
+
 def _rows(tensors: dict) -> int:
     return next(iter(tensors.values())).shape[0]
 
@@ -61,7 +66,7 @@ class NetDevice:
             "hyper": hyper})
         if not _number(reply.get("loss")):
             raise DeviceDropped(f"{self.device_id}: probe_result has no valid loss")
-        return ProbeResult(loss=float(reply["loss"]), seconds=seconds)
+        return ProbeResult(loss=float(reply["loss"]), seconds=seconds, gpu_ms=_gpu_ms(reply))
 
     async def train(self, rnd: int, chunk: dict, hyper: dict) -> TrainResult:
         cid = self.store.put(encode_tensor_set(chunk), rnd)
@@ -78,7 +83,7 @@ class NetDevice:
             raise DeviceDropped(f"{self.device_id}: result needs {steps} finite losses")
         # samples counted by the host, not taken from the device's report
         return TrainResult(weights=weights, losses=[float(v) for v in losses], samples=self._probe_rows + rows,
-                           seconds=seconds)
+                           seconds=seconds, gpu_ms=_gpu_ms(reply))
 
     def expects_upload(self, rnd: int) -> bool:
         return self.alive and self._expect == "result" and self._round == rnd

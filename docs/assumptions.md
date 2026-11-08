@@ -94,6 +94,10 @@ When an assumption gets confirmed or overturned, move or edit it here.
   Runs are compared with a small script/notebook that loads several run folders and plots them (part of M11).
 - **One event stream:** the coordinator emits events; M11 writes them to `events.jsonl` and the dashboard (M9)
   receives the same events live over its WebSocket, so the two can't disagree.
+- **Dashboard (M9) build choices (user confirmed 2026-11-08):** dashboards get events with the sample index lists
+  replaced by their count (`n_samples`; `events.jsonl` keeps the lists); QR codes via the `segno` package; layout:
+  header across the top, devices + event feed on the left, charts + model view on the right, one column on narrow
+  screens, light and dark themes. Served at `/dashboard`; system fonts and hand-drawn SVG charts (works offline).
 - **Dashboard content (M9):**
   1. Run header: name, state (waiting / running / paused / stopping / done), round and epoch, elapsed time,
      join URL + QR code, Stop button.
@@ -197,8 +201,9 @@ When an assumption gets confirmed or overturned, move or edit it here.
   before it and compared with tolerance 1e-4 (the live-verification measure). Over a whole run the float differences
   compound (RTX 5080, 5 rounds: 8e-5 to 1.25e-4 across runs, against 1.5e-5 to 3.5e-5 per round); that figure is
   logged as research data. `python -m host.experiments.replay RUN_DIR` prints both.
-- **Not built yet:** the QR code for the join URL (needs a library) and the dashboard (build step 5); the host
-  terminal prints the URL and one line per round instead.
+- **Dashboards also get per-step `losses` summarized** (`n_losses`, `last_loss`), by the same reasoning as the
+  sample lists: 26k numbers per device per round on the LAN. `events.jsonl` keeps them.
+- **`python -m host.serve --max-rounds N`** overrides the config's `max_rounds` (tests use it).
 - Weights are named as in `state_dict`, stored as float32.
 - The host serves chunks by sampling the dataset without replacement; an epoch ends when every sample has been served.
   Samples from a dropped device's chunk go back in the pool.

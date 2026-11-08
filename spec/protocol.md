@@ -120,7 +120,11 @@ Rejected uploads are logged as events.
 ## Dashboard
 **`hello`** with `"role": "dashboard"` → `welcome` (no token), then:
 - host → dashboard: one **`snapshot`** (`run`, `devices`, `history` of past events), then an **`event`** for every new
-  event: `{"type": "event", "event": { … }}`, where the inner object is exactly an `events.jsonl` line (M11).
+  event: `{"type": "event", "event": { … }}`, where the inner object is an `events.jsonl` line (M11) with its long lists
+  summarized: `samples` becomes `n_samples` (its length) and `losses` becomes `n_losses` and `last_loss`. Those lists grow
+  with chunk size (megabytes per round); `events.jsonl` keeps them in full. `history` uses the same form.
+  `run` = `{name, state, round, join_url, batch_size, min_devices, max_rounds, target_seconds, view}`;
+  `devices` = the connected devices `[{device_id, name, gpu}]`. Dashboards also receive every `run_state`.
 - dashboard → host: **`stop`** `{"type": "stop", "force": false}`. This is the same stop path as Ctrl+C
   (`force: true` is the second Ctrl+C).
 

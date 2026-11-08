@@ -14,9 +14,11 @@ from test_engine import BASE, events
 NET = replace(BASE, max_rounds=3, timing_override=True, deadline_factor=50)
 
 
-async def start(cfg, tmp_path):
+async def start(cfg, tmp_path, **server_options):
     c = Coordinator(cfg, [], tmp_path, wait_for_devices=True)
-    server = TestServer(Server(c).app)
+    srv = Server(c, **server_options)
+    server = TestServer(srv.app)
+    server.wgdt = srv  # the Server object, for tests that set or inspect it
     await server.start_server()
     return c, server, str(server.make_url("/"))
 
