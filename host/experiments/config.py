@@ -23,13 +23,16 @@ class RunConfig:
     fixed_s: float = 0.05
     per_sample_s: float = 0.001
     port: int = 8443  # HTTPS port of the host server (build step 3b)
+    verify_every: int = 10  # full M3 check of one device every K rounds; 0 = off (build step 5b)
+    verify_tolerance: float = 1e-4  # max |gpu - ref| / (1 + |ref|)
 
 
 # TOML layout: top-level keys plus these sections, flattened into RunConfig fields
 SECTIONS = {
     "data": {"test_fraction"},
     "train": {"batch_size", "lr", "strategy"},
-    "rounds": {"target_seconds", "deadline_factor", "min_devices", "max_rounds", "target_accuracy", "checkpoint_every"},
+    "rounds": {"target_seconds", "deadline_factor", "min_devices", "max_rounds", "target_accuracy", "checkpoint_every",
+               "verify_every", "verify_tolerance"},
     "timing_override": {"enabled", "fixed_s", "per_sample_s"},
     "server": {"port"},
 }

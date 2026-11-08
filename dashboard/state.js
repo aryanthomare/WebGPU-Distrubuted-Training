@@ -3,12 +3,12 @@
 
 export const FEED_MAX = 200;
 const FEED_KINDS = new Set(['joined', 'left', 'refused', 'dropped', 'paused', 'checkpoint', 'stop_requested',
-  'device_error', 'upload_rejected', 'run_end']);
+  'device_error', 'upload_rejected', 'run_end', 'verify']);
 
 function device(state, id) {
   if (!state.devices.has(id)) {
     state.devices.set(id, { id, name: id.slice(0, 8), gpu: null, status: 'idle', connected: true,
-      steps: null, rows: null, roundS: null, gpuS: null, netS: null });
+      steps: null, rows: null, roundS: null, gpuS: null, netS: null, verify: null, failures: 0 });
   }
   return state.devices.get(id);
 }
@@ -30,6 +30,8 @@ function feedText(state, e) {
     case 'device_error': return `${name(e.device)}: ${e.code}${e.message ? ` (${e.message})` : ''}`;
     case 'upload_rejected': return `upload rejected (${e.status}) from ${e.device ? name(e.device) : 'unknown device'}`;
     case 'run_end': return `run ended: ${e.stopped_by}`;
+    case 'verify': return `${name(e.device)} ${e.level === 'quick' ? 'quick check' : 'full check'} round ${e.round} `
+      + `${e.ok ? 'passed' : 'failed'} (${e.steps} steps, error ${e.error == null ? 'not a number' : e.error.toExponential(1)})`;
     default: return e.event;
   }
 }
@@ -103,11 +105,18 @@ export function applyEvent(state, e) {
     case 'run_end':
       state.run.endedT = e.t;
       break;
+    case 'verify': {
+      const d = device(state, e.device);
+      d.verify = { error: e.error, ok: e.ok, level: e.level, round: e.round };
+      if (!e.ok) d.failures += 1;
+      break;
+    }
     default:
       break;
   }
-  if (FEED_KINDS.has(e.event)) {
-    state.feed.unshift({ t: e.t, kind: e.event, text: feedText(state, e) });
+  const quiet = e.event === 'verify' && e.level === 'quick' && e.ok; // every device every round: only failures shown
+  if (FEED_KINDS.has(e.event) && !quiet) {
+    state.feed.unshift({ t: e.t, kind: e.event, text: feedText(state, e), ...(e.event === 'verify' && { ok: e.ok }) });
     if (state.feed.length > FEED_MAX) state.feed.length = FEED_MAX;
   }
   return state;

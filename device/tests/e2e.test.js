@@ -92,6 +92,8 @@ test('two Chrome clients train with the real host while the dashboard watches', 
   const points = await dash.evaluate(() => document.querySelector('#chart-accuracy polyline')?.getAttribute('points')?.trim().split(/\s+/).length ?? 0);
   assert.ok(points >= 2, `accuracy chart has ${points} points`);
   assert.equal(await dash.locator('#view canvas').count(), 1);
+  const cells = await dash.locator('tr[data-device] td:nth-child(5)').allTextContents(); // round 1's quick checks are in
+  assert.ok(cells.every((c) => /\d\.\de[+-]\d+/.test(c)), `verification cells: ${JSON.stringify(cells)}`);
 
   assert.equal(await hostExit(h, 180_000), 0, h.out);
   assert.equal(await dash.evaluate(() => document.querySelector('#run-state')?.textContent), 'done');
@@ -103,6 +105,11 @@ test('two Chrome clients train with the real host while the dashboard watches', 
   assert.equal(results.length, 10);
   assert.equal(new Set(results.map((e) => e.device)).size, 2);
   assert.deepEqual(ev.filter((e) => e.event === 'dropped'), []); // the slow first probe fits the deadline
+  const verifies = ev.filter((e) => e.event === 'verify'); // live verification against M3 on this GPU
+  assert.ok(verifies.every((e) => e.ok && e.error < 1e-4), `verify: ${JSON.stringify(verifies.filter((e) => !e.ok))}`);
+  assert.equal(verifies.filter((e) => e.level === 'quick').length, results.length);
+  assert.deepEqual(verifies.filter((e) => e.level === 'join').map((e) => e.device).sort(),
+    [...new Set(results.map((e) => e.device))].sort());
   const evals = ev.filter((e) => e.event === 'eval');
   assert.ok(evals.at(-1).loss < evals[0].loss, `loss ${evals[0].loss} -> ${evals.at(-1).loss}`);
   const rep = JSON.parse(execFileSync(python(), ['-m', 'host.experiments.replay', runDir], { cwd: ROOT, encoding: 'utf8' }));

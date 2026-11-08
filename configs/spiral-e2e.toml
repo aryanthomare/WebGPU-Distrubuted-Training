@@ -18,6 +18,8 @@ min_devices = 2
 max_rounds = 5
 target_accuracy = 0.0   # 0 = off
 checkpoint_every = 1     # every round, so each round can be checked against M3 alone
+verify_every = 10      # full M3 check of one device (rotating) every K rounds; 0 = off
+verify_tolerance = 1e-4 # max |gpu - ref| / (1 + |ref|); quick checks run every round, full ones on join
 
 [timing_override]       # deterministic mode: size chunks from these instead of measured timings
 enabled = false

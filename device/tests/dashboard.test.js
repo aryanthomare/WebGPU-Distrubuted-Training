@@ -26,7 +26,10 @@ const history = () => [
   ev('run_start', { round: 0, devices: [] }),
   ev('joined', { device: 'a', round: 0, name: 'Mac', gpu: { vendor: 'apple', description: 'Apple M4' } }),
   ev('joined', { device: 'b', round: 0, name: 'PC', gpu: { vendor: 'nvidia', description: '' } }),
-  ...oneRound(1), ...oneRound(2),
+  ...oneRound(1),
+  ev('verify', { round: 1, device: 'a', level: 'quick', steps: 2, error: 3e-5, ok: true }),
+  ev('verify', { round: 1, device: 'b', level: 'join', steps: 12, error: 2e-4, ok: false }),
+  ...oneRound(2),
 ];
 
 test('replaying history equals applying events live', () => { // Review Focus 1
@@ -113,4 +116,33 @@ test('only the event feed is a live region (the device table re-renders constant
   const html = readFileSync(new URL('../../dashboard/index.html', import.meta.url), 'utf8');
   assert.doesNotMatch(html, /<section id="devices"[^>]*aria-live/);
   assert.match(html, /<section id="feed"[^>]*aria-live="polite"/);
+});
+
+test('verify events set the latest check and count failures', () => {
+  const s = initialState({ run: RUN, devices: [], history: history().slice(0, 3) });
+  for (const e of oneRound(1)) applyEvent(s, e);
+  applyEvent(s, ev('verify', { round: 1, device: 'a', level: 'quick', steps: 2, error: 3e-5, ok: true }));
+  const a = s.devices.get('a');
+  assert.deepEqual(a.verify, { error: 3e-5, ok: true, level: 'quick', round: 1 });
+  assert.equal(a.failures, 0);
+  applyEvent(s, ev('verify', { round: 1, device: 'a', level: 'join', steps: 11, error: 5e-3, ok: false }));
+  applyEvent(s, ev('verify', { round: 2, device: 'a', level: 'quick', steps: 2, error: 1e-5, ok: true }));
+  assert.equal(a.verify.ok, true);
+  assert.equal(a.failures, 1); // a failure stays visible after later passing checks
+  assert.equal(s.devices.get('b').verify, null);
+});
+
+test('feed shows full checks and failures, not passing quick checks', () => {
+  const s = initialState({ run: RUN, devices: [], history: history().slice(0, 3) });
+  const n = s.feed.length;
+  applyEvent(s, ev('verify', { round: 1, device: 'a', level: 'quick', steps: 2, error: 3e-5, ok: true }));
+  assert.equal(s.feed.length, n);
+  applyEvent(s, ev('verify', { round: 1, device: 'a', level: 'join', steps: 11, error: 3e-5, ok: true }));
+  assert.equal(s.feed[0].kind, 'verify');
+  assert.equal(s.feed[0].ok, true);
+  assert.match(s.feed[0].text, /Mac full check .*passed/);
+  applyEvent(s, ev('verify', { round: 2, device: 'b', level: 'quick', steps: 2, error: null, ok: false }));
+  assert.equal(s.feed[0].ok, false);
+  assert.match(s.feed[0].text, /failed/);
+  assert.match(s.feed[0].text, /not a number/);
 });
