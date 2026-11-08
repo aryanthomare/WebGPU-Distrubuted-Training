@@ -71,6 +71,7 @@ function drawBoundary(v) {
   const cls = [0, 1, 2].map((k) => css.getPropertyValue(`--class-${k}`).trim());
   const ctx = canvas.getContext('2d');
   const size = canvas.width, cell = size / v.n, [lo, hi] = v.extent;
+  ctx.clearRect(0, 0, size, size); // translucent cells: without this, earlier boundaries show through
   ctx.globalAlpha = 0.28;
   for (let i = 0; i < v.grid.length; i++) {
     ctx.fillStyle = cls[v.grid[i]] ?? '#888';
