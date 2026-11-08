@@ -1,4 +1,4 @@
-// Tensor sets <-> bytes, JS side of spec/encoding.md (decode only for now).
+// Tensor sets <-> bytes, JS side of spec/encoding.md. The encoder writes the same bytes as host/encoding.py.
 // A Tensor is { dtype, shape, data } where data is the wire/GPU array: int64 -> Int32Array, bool -> Uint32Array.
 
 const MAGIC = 'WGTS';
@@ -55,4 +55,47 @@ export function decodeTensorSet(input) {
     out.set(name, { dtype, shape, data });
   }
   return out;
+}
+
+/**
+ * Encode tensors (Map<name, Tensor>, in the caller's order) deterministically: header JSON with sorted keys and no
+ * whitespace (non-ASCII escaped, as Python's json.dumps does), each tensor's data at the next 256-byte boundary.
+ * @returns {Uint8Array}
+ */
+export function encodeTensorSet(tensors) {
+  const entries = [];
+  let offset = 0;
+  for (const [name, t] of tensors) {
+    if (!(t.dtype in DTYPES)) throw new Error(`tensor "${name}": dtype ${t.dtype} is not supported`);
+    const [wire, Ctor] = DTYPES[t.dtype];
+    const numel = t.shape.reduce((a, b) => a * b, 1);
+    if (!(t.data instanceof Ctor) || t.data.length !== numel) {
+      throw new Error(`tensor "${name}": data must be a ${Ctor.name} of ${numel} elements`);
+    }
+    // keys in sorted order, matching Python's sort_keys
+    entries.push({ dtype: t.dtype, name, nbytes: t.data.byteLength, offset, shape: t.shape, wire_dtype: wire });
+    offset = align(offset + t.data.byteLength);
+  }
+  const json = JSON.stringify({ tensors: entries })
+    .replace(/[\u0080-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  const header = new TextEncoder().encode(json);
+  const dataStart = align(12 + header.length);
+  const last = entries.at(-1);
+  const out = new Uint8Array(dataStart + (last ? last.offset + last.nbytes : 0));
+  const view = new DataView(out.buffer);
+  out.set(new TextEncoder().encode(MAGIC), 0);
+  view.setUint32(4, VERSION, true);
+  view.setUint32(8, header.length, true);
+  out.set(header, 12);
+  let k = 0;
+  for (const t of tensors.values()) {
+    out.set(new Uint8Array(t.data.buffer, t.data.byteOffset, t.data.byteLength), dataStart + entries[k++].offset);
+  }
+  return out;
+}
+
+/** Content ID: lowercase hex SHA-256 of the bytes (spec/protocol.md). */
+export async function contentId(bytes) {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
 }
