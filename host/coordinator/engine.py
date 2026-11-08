@@ -29,25 +29,53 @@ class _MissedDeadline(Exception):
     pass
 
 
+@dataclass
+class RunSetup:
+    """Everything a run derives from its config; shared by Coordinator and replay so both see the same run."""
+    model: torch.nn.Module
+    loss_fn: object
+    x: torch.Tensor
+    y: torch.Tensor
+    train_idx: torch.Tensor
+    test_idx: torch.Tensor
+    ir: dict
+    weights: dict[str, torch.Tensor]
+
+
+def build_run(cfg: RunConfig) -> RunSetup:
+    model_fn, loss_fn, data_fn = MODELS[cfg.model]
+    model = model_fn(cfg.seed)
+    x, y = data_fn()
+    train_idx, test_idx = split_train_test(len(x), cfg.test_fraction, cfg.seed)
+    b = cfg.batch_size
+    res = export(model, loss_fn, x[train_idx[:b]], y[train_idx[:b]])
+    return RunSetup(model, loss_fn, x, y, train_idx, test_idx, res.ir, res.weights)
+
+
 class Coordinator:
-    def __init__(self, cfg: RunConfig, devices: list, runs_root: Path):
+    def __init__(self, cfg: RunConfig, devices: list, runs_root: Path, resume_from: Path | None = None):
+        """resume_from: an earlier run folder; continue from its latest checkpoint, logging into the same folder."""
         self.cfg = cfg
-        model_fn, self.loss_fn, data_fn = MODELS[cfg.model]
-        self.model = model_fn(cfg.seed)
-        self.x, self.y = data_fn()
-        train_idx, test_idx = split_train_test(len(self.x), cfg.test_fraction, cfg.seed)
-        b = cfg.batch_size
-        res = export(self.model, self.loss_fn, self.x[train_idx[:b]], self.y[train_idx[:b]])
-        self.ir, self.weights = res.ir, res.weights
-        self.test_x, self.test_y = self.x[test_idx], self.y[test_idx]
-        self.pool = SamplePool(train_idx, cfg.seed)
+        setup = build_run(cfg)
+        self.model, self.loss_fn, self.x, self.y = setup.model, setup.loss_fn, setup.x, setup.y
+        self.ir, self.weights = setup.ir, setup.weights
+        self.test_x, self.test_y = self.x[setup.test_idx], self.y[setup.test_idx]
+        self.pool = SamplePool(setup.train_idx, cfg.seed)
         self.strategy = STRATEGIES[cfg.strategy]()
         self.devices = {d.device_id: d for d in devices}
         self.active = set(self.devices)
         self.last_chunk: dict[str, tuple[int, float]] = {}  # device -> (rows, seconds) of its previous chunk
         self.round = 0
         self._stop = False
-        self.log = RunLog(runs_root, cfg)
+        self.log = RunLog(runs_root, cfg, run_dir=resume_from)
+        if resume_from is not None:
+            found = self.log.latest_checkpoint()
+            if found is None:
+                raise ValueError(f"{resume_from}: no checkpoint to resume from")
+            self.round, self.weights, state = found
+            self.pool = SamplePool.from_state(setup.train_idx, cfg.seed, state["pool"])
+            self.last_chunk = {d: tuple(v) for d, v in state["last_chunk"].items()}
+            self.log.event("run_resumed", round=self.round, devices=sorted(self.active))
 
     def stop(self) -> None:
         """Finish the current round, then stop."""

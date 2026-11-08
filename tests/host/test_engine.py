@@ -122,3 +122,29 @@ def _round_of(ev, i):
 def _batch(x, y, idx):
     idx = torch.tensor(idx)
     return {"x": x[idx], "y": y[idx]}
+
+
+def test_replay_reproduces_run(tmp_path):
+    from host.experiments.replay import replay
+    devs = [SimDevice("a", 0.05, 1e-3), SimDevice("b", 0.05, 1e-3, drop_rounds={2}, drop_phase="train")]
+    c = Coordinator(replace(BASE, min_devices=1), devs, tmp_path)
+    s = c.run()
+    replayed = replay(s.run_dir)
+    assert list(replayed) == list(c.weights)
+    assert all(torch.equal(replayed[k], c.weights[k]) for k in c.weights)
+
+
+def test_resume_equals_uninterrupted(tmp_path):            # Review Focus 5
+    cfg = replace(BASE, timing_override=True, max_rounds=4)
+    a = Coordinator(cfg, devices(), tmp_path / "a")
+    a.run()
+    stopper = StoppingDevice("a", 0.05, 1e-3)
+    b1 = Coordinator(cfg, [stopper, SimDevice("b", 0.05, 1e-3)], tmp_path / "b")
+    stopper.coordinator = b1
+    first = b1.run()
+    assert first.stopped_by == "stop" and first.rounds == 2
+    b2 = Coordinator(cfg, devices(), tmp_path / "b", resume_from=first.run_dir)
+    second = b2.run()
+    assert second.rounds == 4 and second.run_dir == first.run_dir
+    assert all(torch.equal(b2.weights[k], a.weights[k]) for k in a.weights)
+    assert any(e["event"] == "run_resumed" for e in events(second))
