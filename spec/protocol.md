@@ -99,6 +99,10 @@ in device-ID order.
 **`run_state`** (host → devices and dashboards, whenever it changes)
 `{"type": "run_state", "state": "waiting" | "running" | "paused" | "stopping" | "done", "round": 12}`
 
+`done` means this run is over. The host may start another run on the same connections (a dashboard's `new_run` or
+`continue`): a device stays connected and takes part when the next run's `run_state` arrives, and a new run counts
+rounds from 1 again. A device stops reconnecting only when the host closes its connection after `done` (the host quit).
+
 ## Upload responses
 | Status | When |
 |---|---|
@@ -125,8 +129,16 @@ Rejected uploads are logged as events.
   with chunk size (megabytes per round); `events.jsonl` keeps them in full. `history` uses the same form.
   `run` = `{name, state, round, join_url, batch_size, min_devices, max_rounds, target_seconds, view}`;
   `devices` = the connected devices `[{device_id, name, gpu}]`. Dashboards also receive every `run_state`.
-- dashboard → host: **`stop`** `{"type": "stop", "force": false}`. This is the same stop path as Ctrl+C
-  (`force: true` is the second Ctrl+C).
+- dashboard → host: **`stop`** `{"type": "stop", "force": false}`: stop after the current round (final checkpoint);
+  `force: true` abandons the current round. Either way the host stays up for another run.
+- dashboard → host: **`new_run`** `{"type": "new_run"}`: a fresh run with the same config (new weights, new run folder).
+  During a run it first stops that run after its current round (as `stop`), then starts the new one.
+- dashboard → host: **`continue`** `{"type": "continue", "rounds": 20}`: once a run is `done`, resume it from its latest
+  checkpoint in the same folder and run exactly `rounds` more rounds (an integer, 1 to 100000), with the
+  target-accuracy stop off. Refused (logged as `bad_message`) during a run, without a checkpoint, or with a bad `rounds`.
+- When a run starts (`new_run` or `continue`), every dashboard receives a fresh **`snapshot`** for that run and rebuilds
+  from it. `run` also carries `checkpoint` (the latest checkpoint's round, or `null`), so the page knows whether
+  Continue is possible.
 
 ## Example round (two devices)
 ```
@@ -141,7 +153,7 @@ host → A, B   probe{round 13} ...
 ## Tests
 M7 is tested with simulated Python devices that speak this protocol and train with M3, including: joining and
 refusal; a full round; a device that disconnects mid-round (its chunk returns to the pool); a late `result` (ignored);
-bad uploads (401 / 409 / 413 / 422); a hash mismatch; `unsupported_ops`; the dashboard `stop`.
+bad uploads (401 / 409 / 413 / 422); a hash mismatch; `unsupported_ops`; the dashboard `stop`, `new_run` and `continue`.
 M8 is tested against a stub host that replays recorded messages.
 
 ## Versioning

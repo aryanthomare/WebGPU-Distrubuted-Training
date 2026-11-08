@@ -114,6 +114,17 @@ When an assumption gets confirmed or overturned, move or edit it here.
   - **Stopping is graceful:** the current round finishes, then a final checkpoint is saved.
   - **Stop command sources:** Ctrl+C in the host terminal (a second Ctrl+C forces it) and a Stop button on the
     dashboard (M9). Both go through one stop path in M7.
+  - **Restart from the dashboard (user confirmed 2026-11-08, build step 5c):**
+    - The host stays up after a run ends (`python -m host.serve`); `--once` exits after one run (tests, scripts).
+      Connected devices stay connected and take part in the next run.
+    - **New run** (always available): a fresh run with the same config in a new run folder. Mid-run it asks for
+      confirmation, stops the current run after its round (final checkpoint), then starts the new one.
+    - **Continue** + a "more rounds" box (default: the config's `max_rounds`), once a run has ended and has a
+      checkpoint: resume from the latest checkpoint in the same folder, run exactly that many more rounds, target
+      accuracy off.
+    - Dashboard Stop / Force stop end only the run; the host stays up. **Ctrl+C in the terminal quits**: the first
+      stops after the current round and exits, the second forces it.
+    - Not included: changing other settings from the UI, or continuing an older run than the one shown.
   - **Pause** whenever fewer than M devices are active, so every round has at least M; resume when M are back.
     (Clarified 2026-11-08: with M = 2 and two laptops, one dropping pauses the run.)
   - **Checkpoints** every K rounds (default 10) and at stop: global weights, round number, sample-pool state,
