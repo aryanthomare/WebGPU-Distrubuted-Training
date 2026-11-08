@@ -3,10 +3,11 @@
 Federated training of PyTorch models on browser GPUs (WebGPU) over the local network.
 A Python host exports a training step as a graph plus weights, devices run N steps on their GPU, then send weights back for averaging.
 
-## Current phase: design done, implementation not started
-Design questions for the proof of concept are answered and the three specs are written (`spec/`).
-Next is build step 1 in `docs/plans.md` (M2 Exporter + M3 Reference interpreter, Python only).
-Don't start product code until the user says to. Remaining items in `docs/issues.md` are later work or things to measure.
+## Current phase: building (build steps 1–2 done, step 3 next)
+Done: M2 Exporter + M3 Reference interpreter (Python), M4 Kernels + M5 Runtime (`device/`, verified on an RTX 5080
+and an Apple M4). Next: build step 3 (M7 Coordinator + M10 host half + M11), planned as 3a (in-process round engine)
+then 3b (networking). Each step is planned in `docs/superpowers/plans/`, built test-first, reviewed, then tested on the Mac.
+Tests: `python -m pytest -q -p no:logging` at the root; `npm test` in `device/` (headless Chrome).
 
 ## Specs (the contracts modules implement)
 - `spec/encoding.md`: tensor sets as bytes (dtypes, layout, deterministic encoding).

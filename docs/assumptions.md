@@ -174,6 +174,10 @@ When an assumption gets confirmed or overturned, move or edit it here.
   rejoining clients take part from the next round.
 - **Round timing (all adjustable in the run config):** target round time default **2 s** (spiral MLP);
   deadline default **3 × target**. Replaces the earlier fixed 10 s deadline.
+- **Build step 3 is split:** 3a = in-process round engine (M10 host half, sizing, strategy, lifecycle, evaluation,
+  M11, simulated devices training with M3); 3b = networking (protocol.md server, simulated devices over localhost).
+- **Host libraries:** aiohttp for the HTTPS/WebSocket server (3b); run configs in **TOML** (stdlib `tomllib`);
+  the self-signed certificate is generated with the `cryptography` package (same on Windows and the Mac).
 
 ## Assumed
 - Weights are named as in `state_dict`, stored as float32.
