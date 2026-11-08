@@ -1,0 +1,111 @@
+"""A browser connected over the network, behind the same probe()/train() interface as SimDevice.
+Speaks spec/protocol.md: probe -> probe_result, job -> (upload) -> result. Times are host wall time."""
+import asyncio
+import math
+import secrets
+import time
+
+from host.coordinator.sim import DeviceDropped, ProbeResult, TrainResult
+from host.encoding import encode_tensor_set
+
+
+def _number(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _rows(tensors: dict) -> int:
+    return next(iter(tensors.values())).shape[0]
+
+
+class NetDevice:
+    def __init__(self, device_id: str, name: str, hello: dict, ws, store, graph_id: str, log):
+        self.device_id, self.name, self.hello = device_id, name, hello
+        self.gpu = hello.get("gpu")
+        self.ws, self.store, self.graph_id, self.log = ws, store, graph_id, log
+        self.token = secrets.token_hex(16)
+        self.connected = True
+        self.excluded = False  # sent unsupported_ops: out for the rest of the run
+        self._round: int | None = None
+        self._expect: str | None = None  # the reply the pending phase waits for
+        self._fut: asyncio.Future | None = None
+        self._uploads: dict[str, dict] = {}  # weights_id -> weights uploaded this round
+        self._probe_rows = 0
+
+    @property
+    def alive(self) -> bool:
+        return self.connected and not self.excluded
+
+    async def _exchange(self, expect: str, rnd: int, msg: dict) -> tuple[dict, float]:
+        if not self.alive:
+            raise DeviceDropped(f"{self.device_id} is not available")
+        self._round, self._expect = rnd, expect
+        self._fut = asyncio.get_running_loop().create_future()
+        t0 = time.monotonic()
+        try:
+            try:
+                await self.ws.send_json(msg)
+            except (ConnectionError, RuntimeError) as e:
+                raise DeviceDropped(f"{self.device_id}: send failed ({e})") from None
+            return await self._fut, time.monotonic() - t0
+        finally:
+            self._fut = self._expect = None
+
+    async def probe(self, rnd: int, ir: dict, weights: dict, batch: dict, hyper: dict) -> ProbeResult:
+        self._uploads.clear()
+        wid = self.store.put(encode_tensor_set(weights), rnd)
+        bid = self.store.put(encode_tensor_set(batch), rnd)
+        self._probe_rows = _rows(batch)
+        reply, seconds = await self._exchange("probe_result", rnd, {
+            "type": "probe", "round": rnd, "graph_id": self.graph_id, "weights_id": wid, "batch_id": bid,
+            "hyper": hyper})
+        if not _number(reply.get("loss")):
+            raise DeviceDropped(f"{self.device_id}: probe_result has no valid loss")
+        return ProbeResult(loss=float(reply["loss"]), seconds=seconds)
+
+    async def train(self, rnd: int, chunk: dict, hyper: dict) -> TrainResult:
+        cid = self.store.put(encode_tensor_set(chunk), rnd)
+        rows = _rows(chunk)
+        steps = rows // self._probe_rows
+        reply, seconds = await self._exchange("result", rnd, {
+            "type": "job", "round": rnd, "chunk_id": cid, "steps": steps, "hyper": hyper})
+        weights = self._uploads.pop(reply.get("weights_id"), None)
+        if weights is None:
+            raise DeviceDropped(f"{self.device_id}: result names no upload of this device in round {rnd}")
+        losses = reply.get("losses")
+        if not isinstance(losses, list) or len(losses) != steps or not all(_number(v) for v in losses):
+            raise DeviceDropped(f"{self.device_id}: result needs {steps} finite losses")
+        # samples counted by the host, not taken from the device's report
+        return TrainResult(weights=weights, losses=[float(v) for v in losses], samples=self._probe_rows + rows,
+                           seconds=seconds)
+
+    def expects_upload(self, rnd: int) -> bool:
+        return self.alive and self._expect == "result" and self._round == rnd
+
+    def accept_upload(self, rnd: int, weights: dict, wid: str) -> None:
+        self._uploads[wid] = weights
+
+    def _fail(self, why: str) -> None:
+        if self._fut is not None and not self._fut.done():
+            self._fut.set_exception(DeviceDropped(why))
+
+    def on_message(self, msg: dict) -> None:
+        kind, rnd = msg.get("type"), msg.get("round")
+        if kind == "error":
+            code = msg.get("code")
+            if code == "unsupported_ops":
+                self.excluded = True
+            self.log.event("device_error", device=self.device_id, round=rnd if _number(rnd) else None,
+                           code=str(code)[:64], message=str(msg.get("message"))[:500])
+            if rnd is None or rnd == self._round:
+                self._fail(f"{self.device_id}: error {code}")
+        elif kind in ("probe_result", "result"):
+            if self._fut is not None and not self._fut.done() and kind == self._expect and rnd == self._round:
+                self._fut.set_result(msg)
+            else:
+                self.log.event("late_message", device=self.device_id, type=kind, round=rnd if _number(rnd) else None)
+        else:
+            self.log.event("bad_message", device=self.device_id, type=str(kind)[:64])
+
+    def close(self) -> None:
+        self.connected = False
+        self._fail(f"{self.device_id} disconnected")

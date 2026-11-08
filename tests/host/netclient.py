@@ -1,0 +1,78 @@
+"""A test device that speaks spec/protocol.md over a real WebSocket and HTTP, and trains with M3.
+Tests subclass it and override on_probe/on_job to misbehave."""
+import hashlib
+import json
+
+import aiohttp
+
+from host.encoding import decode_tensor_set, encode_tensor_set
+from host.interp import run_chunk
+
+
+class NetClient:
+    def __init__(self, base_url: str, device_id: str, ssl=True, name: str | None = None):
+        self.base = base_url.rstrip("/")
+        self.device_id, self.name, self.ssl = device_id, name or f"python {device_id}", ssl
+        self.token = self.welcome = None
+        self.graph_id = self.ir = self.weights = None
+        self.probe_rows = 0
+        self.received: list[dict] = []
+
+    def hello(self) -> dict:
+        return {"type": "hello", "role": "device", "protocol": 1, "device_id": self.device_id, "name": self.name,
+                "gpu": {"vendor": "python", "architecture": "m3", "description": "reference interpreter",
+                        "is_fallback": False},
+                "limits": {"max_buffer_size": 2**31, "max_storage_buffer_binding_size": 2**31},
+                "machine": {"platform": "python", "cores": 1, "memory_gb": 1, "user_agent": "netclient"},
+                "refusal": None}
+
+    async def run(self) -> None:
+        async with aiohttp.ClientSession() as self.http:
+            async with self.http.ws_connect(f"{self.base}/ws", ssl=self.ssl) as self.ws:
+                await self.ws.send_json(self.hello())
+                async for m in self.ws:
+                    if m.type != aiohttp.WSMsgType.TEXT:
+                        break
+                    msg = json.loads(m.data)
+                    self.received.append(msg)
+                    kind = msg.get("type")
+                    if kind == "welcome":
+                        self.welcome, self.token = msg, msg.get("session_token")
+                        if not msg.get("accepted"):
+                            break
+                    elif kind == "probe":
+                        await self.on_probe(msg)
+                    elif kind == "job":
+                        await self.on_job(msg)
+                    elif kind == "run_state" and msg.get("state") == "done":
+                        break
+
+    async def get(self, oid: str) -> bytes:
+        async with self.http.get(f"{self.base}/obj/{oid}", ssl=self.ssl) as r:
+            r.raise_for_status()
+            data = await r.read()
+        assert hashlib.sha256(data).hexdigest() == oid
+        return data
+
+    async def post_upload(self, rnd, body: bytes, token: str | None = None) -> tuple[int, dict]:
+        headers = {"X-Session-Token": self.token if token is None else token}
+        async with self.http.post(f"{self.base}/upload/{rnd}", data=body, headers=headers, ssl=self.ssl) as r:
+            return r.status, (await r.json() if r.content_type == "application/json" else {})
+
+    async def on_probe(self, msg: dict) -> None:
+        if msg["graph_id"] != self.graph_id:
+            self.ir, self.graph_id = json.loads(await self.get(msg["graph_id"])), msg["graph_id"]
+        weights = decode_tensor_set(await self.get(msg["weights_id"]))
+        batch = decode_tensor_set(await self.get(msg["batch_id"]))
+        self.weights, losses = run_chunk(self.ir, weights, batch, msg["hyper"])
+        self.probe_rows = next(iter(batch.values())).shape[0]
+        await self.ws.send_json({"type": "probe_result", "round": msg["round"], "gpu_ms": 0.0, "loss": losses[0]})
+
+    async def on_job(self, msg: dict) -> None:
+        chunk = decode_tensor_set(await self.get(msg["chunk_id"]))
+        self.weights, losses = run_chunk(self.ir, self.weights, chunk, msg["hyper"])
+        status, body = await self.post_upload(msg["round"], encode_tensor_set(self.weights))
+        assert status == 200, (status, body)
+        rows = next(iter(chunk.values())).shape[0]
+        await self.ws.send_json({"type": "result", "round": msg["round"], "weights_id": body["id"],
+                                 "samples": self.probe_rows + rows, "losses": losses, "gpu_ms": 0.0})

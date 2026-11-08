@@ -36,6 +36,8 @@ class RunLog:
         self._events = open(self.dir / "events.jsonl", "a", encoding="utf-8")
 
     def event(self, kind: str, **fields) -> None:
+        if self._events.closed:  # the run has ended; devices disconnecting afterwards aren't part of it
+            return
         self._events.write(json.dumps({"event": kind, **fields}, allow_nan=False) + "\n")
         self._events.flush()
 

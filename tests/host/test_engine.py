@@ -281,3 +281,12 @@ def test_replay_accepts_config_without_newer_fields(tmp_path):
     (s.run_dir / "config.json").write_text(json.dumps(meta))
     replayed = replay(s.run_dir)
     assert all(torch.equal(replayed[k], c.weights[k]) for k in c.weights)
+
+
+def test_join_and_leave_after_run_end_are_ignored(tmp_path):  # devices disconnect after the log is closed
+    c = Coordinator(BASE, devices(), tmp_path)
+    s = c.run()
+    late = SimDevice("late", .05, 1e-3)
+    c.join(late)
+    c.leave(late)
+    assert not any(e["device"] == "late" for e in events(s) if "device" in e)
