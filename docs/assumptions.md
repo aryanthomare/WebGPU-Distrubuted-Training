@@ -183,6 +183,22 @@ When an assumption gets confirmed or overturned, move or edit it here.
 ## Assumed
 - **Smallest chunk is two batches** (not one), so a chunk is never the probe's size and the probe + previous-chunk
   fit always has two distinct sizes; with a one-batch floor a slow device stays stuck at the floor. (Found in build step 3a.)
+- **Chunks are handed out after every probe is in** (build step 3b): probes go to all devices at once, then chunks are
+  sized and taken in device-ID order, then jobs go to all at once. Keeps runs repeatable; a fast device idles for
+  about the slowest probe's time each round. Upgrade if that idle time matters: start each device's job as soon as
+  its own probe returns, recording the sample order for replay.
+- **A device dropped from a round but still connected takes part again next round** (deadline miss, `hash_mismatch`,
+  `gpu_error`, `limit_exceeded`). Only a disconnect or `unsupported_ops` removes it until it reconnects.
+- **The host port is in the run config** (`[server] port = 8443`; `--port` overrides it, and it may change on resume).
+- **Network devices' sample counts are counted by the host**, not taken from the device's `result`.
+- **A download that fails twice is reported as `hash_mismatch`** (protocol.md has no separate download-failure code;
+  the host's response is the same: drop the device from the round).
+- **The GPU-vs-M3 check in the end-to-end test is per round:** each round is replayed alone from the run's own weights
+  before it and compared with tolerance 1e-4 (the live-verification measure). Over a whole run the float differences
+  compound (RTX 5080, 5 rounds: 8e-5 to 1.25e-4 across runs, against 1.5e-5 to 3.5e-5 per round); that figure is
+  logged as research data. `python -m host.experiments.replay RUN_DIR` prints both.
+- **Not built yet:** the QR code for the join URL (needs a library) and the dashboard (build step 5); the host
+  terminal prints the URL and one line per round instead.
 - Weights are named as in `state_dict`, stored as float32.
 - The host serves chunks by sampling the dataset without replacement; an epoch ends when every sample has been served.
   Samples from a dropped device's chunk go back in the pool.

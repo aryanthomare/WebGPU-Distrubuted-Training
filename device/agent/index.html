@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Training device</title>
+<link rel="icon" href="data:,">
+
+<style>
+  :root { --fg: #1b1b1b; --muted: #6b6b6b; --bg: #ffffff; --line: #d9d9d9; --bad: #b3261e; --good: #1f7a3a; }
+  @media (prefers-color-scheme: dark) {
+    :root { --fg: #e8e8e8; --muted: #9a9a9a; --bg: #161616; --line: #3a3a3a; --bad: #ff8a80; --good: #7bd88f; }
+  }
+  body { font: 15px/1.45 system-ui, sans-serif; color: var(--fg); background: var(--bg); margin: 0; padding: 16px; }
+  main { max-width: 40rem; margin: 0 auto; }
+  h1 { font-size: 1.3rem; margin: 0 0 12px; }
+  label { display: block; margin-bottom: 12px; color: var(--muted); }
+  input { font: inherit; color: var(--fg); background: transparent; border: 1px solid var(--line); border-radius: 4px;
+    padding: 4px 6px; width: min(22rem, 100%); }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0 0 12px; }
+  dt { color: var(--muted); }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  .bad { color: var(--bad); } .good { color: var(--good); }
+  #log { font: 12px/1.4 ui-monospace, monospace; white-space: pre-wrap; border-top: 1px solid var(--line);
+    padding-top: 8px; max-height: 40vh; overflow: auto; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Training device</h1>
+  <label>Name (used on the next connect) <input id="name" autocomplete="off"></label>
+  <dl>
+    <dt>Connection</dt><dd id="conn">starting…</dd>
+    <dt>Run</dt><dd id="run">–</dd>
+    <dt>Round</dt><dd id="round">–</dd>
+    <dt>Last probe</dt><dd id="probe">–</dd>
+    <dt>Last job</dt><dd id="job">–</dd>
+  </dl>
+  <div id="log" aria-live="polite"></div>
+</main>
+<script type="module" src="/device/agent/page.js"></script>
+</body>
+</html>

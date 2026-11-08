@@ -1,0 +1,159 @@
+"""M7 server (spec/protocol.md): the device page, bulk objects, uploads and one control WebSocket per device,
+all in one aiohttp app. TLS is added by host/serve.py."""
+import asyncio
+import json
+import mimetypes
+import re
+from pathlib import Path
+
+import torch
+from aiohttp import WSMsgType, web
+
+from host.coordinator.netdevice import NetDevice
+from host.coordinator.store import ObjectStore
+from host.encoding import EncodingError, content_id, decode_tensor_set, encode_tensor_set
+
+mimetypes.add_type("text/javascript", ".js")  # Windows can map .js to text/plain; Chrome refuses such module scripts
+
+DEVICE_DIR = Path(__file__).resolve().parents[2] / "device"
+DEVICE_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+REFUSALS = {"no_webgpu", "fallback_adapter"}
+PROTOCOL = 1
+
+
+class Server:
+    def __init__(self, coordinator):
+        self.c = coordinator
+        self.store = ObjectStore()
+        graph = json.dumps(coordinator.ir, sort_keys=True, separators=(",", ":")).encode()
+        self.graph_id = self.store.put(graph)
+        self.by_id: dict[str, NetDevice] = {}
+        self.by_token: dict[str, NetDevice] = {}
+        coordinator.on_state = self._on_state
+        app = web.Application(client_max_size=64 * 2**20)  # the real cap is per upload: weights size + 10%
+        app.router.add_get("/", self._page)
+        app.router.add_get("/obj/{id}", self._obj)
+        app.router.add_post("/upload/{round}", self._upload)
+        app.router.add_get("/ws", self._ws)
+        app.router.add_static("/device/", DEVICE_DIR)
+        self.app = app
+
+    def _event(self, kind: str, **fields) -> None:
+        self.c.log.event(kind, **fields)
+
+    def _on_state(self, state: str, rnd: int) -> None:
+        msg = {"type": "run_state", "state": state, "round": rnd}
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        for dev in list(self.by_id.values()):
+            if dev.connected:
+                loop.create_task(self._send(dev.ws, msg))
+
+    @staticmethod
+    async def _send(ws, msg: dict) -> None:
+        try:
+            await ws.send_json(msg)
+        except (ConnectionError, RuntimeError):
+            pass  # the socket is closing; its handler cleans up
+
+    async def _page(self, request: web.Request) -> web.StreamResponse:
+        return web.FileResponse(DEVICE_DIR / "agent" / "index.html")
+
+    async def _obj(self, request: web.Request) -> web.Response:
+        data = self.store.get(request.match_info["id"])
+        if data is None:
+            raise web.HTTPNotFound()
+        return web.Response(body=data, content_type="application/octet-stream",
+                            headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
+    async def _upload(self, request: web.Request) -> web.Response:
+        dev = self.by_token.get(request.headers.get("X-Session-Token", ""))
+        raw = request.match_info["round"]
+        rnd = int(raw) if raw.isdigit() else None
+
+        def reject(status: int, why: str) -> web.Response:
+            self._event("upload_rejected", device=dev.device_id if dev else None, round=rnd, status=status, reason=why)
+            return web.json_response({"error": why}, status=status)
+
+        if dev is None:
+            return reject(401, "unknown session token")
+        if rnd is None or not dev.expects_upload(rnd):
+            return reject(409, "not the current round, or this device is not in it")
+        body = await request.read()
+        ref = self.c.weights
+        if len(body) > 1.1 * len(encode_tensor_set(ref)):
+            return reject(413, "bigger than the expected weights size + 10%")
+        try:
+            weights = decode_tensor_set(body)
+        except EncodingError as e:
+            return reject(422, f"not a valid tensor set: {e}")
+        if list(weights) != list(ref) or any(weights[k].dtype != ref[k].dtype or weights[k].shape != ref[k].shape
+                                             for k in ref):
+            return reject(422, "tensors do not match the graph's params")
+        if any(w.is_floating_point() and not torch.isfinite(w).all() for w in weights.values()):
+            return reject(422, "weights contain NaN or infinity")
+        wid = content_id(body)
+        dev.accept_upload(rnd, weights, wid)
+        return web.json_response({"id": wid})
+
+    async def _hello(self, ws: web.WebSocketResponse, msg: dict) -> NetDevice | None:
+        did = msg.get("device_id")
+        reason = None
+        if msg.get("role") != "device" or not isinstance(did, str) or not DEVICE_ID.match(did):
+            reason = "bad_hello"
+        elif msg.get("protocol") != PROTOCOL:
+            reason = "protocol_version"
+        elif msg.get("refusal") is not None:
+            reason = msg["refusal"] if msg["refusal"] in REFUSALS else "bad_hello"
+        if reason:
+            self._event("refused", device=did[:64] if isinstance(did, str) else None, reason=reason)
+            await ws.send_json({"type": "welcome", "protocol": PROTOCOL, "accepted": False, "reason": reason})
+            await ws.close()
+            return None
+        name = str(msg.get("name") or did)[:100]
+        dev = NetDevice(did, name, msg, ws, self.store, self.graph_id, self.c.log)
+        await ws.send_json({"type": "welcome", "protocol": PROTOCOL, "accepted": True, "session_token": dev.token,
+                            "run": {"name": self.c.cfg.name, "state": self.c.state or "waiting"}})
+        await ws.send_json({"type": "run_state", "state": self.c.state or "waiting", "round": self.c.round})
+        old = self.by_id.get(did)
+        self.by_id[did], self.by_token[dev.token] = dev, dev
+        self.c.join(dev)  # after welcome, so the token arrives before any probe
+        if old is not None:  # same device reconnected: the old connection's pending phase fails
+            self.by_token.pop(old.token, None)
+            old.close()
+            await old.ws.close(code=4001, message=b"replaced")  # 4001 tells a browser tab not to reconnect
+        return dev
+
+    async def _ws(self, request: web.Request) -> web.WebSocketResponse:
+        ws = web.WebSocketResponse(heartbeat=5.0)
+        await ws.prepare(request)
+        dev = None
+        try:
+            async for m in ws:
+                if m.type != WSMsgType.TEXT:
+                    continue
+                try:
+                    msg = json.loads(m.data)
+                    if not isinstance(msg, dict):
+                        raise ValueError("not an object")
+                except ValueError:
+                    self._event("bad_message", device=dev.device_id if dev else None, type=None)
+                    continue
+                if dev is not None:
+                    dev.on_message(msg)
+                elif msg.get("type") == "hello":
+                    dev = await self._hello(ws, msg)
+                    if dev is None:
+                        break
+                else:
+                    self._event("bad_message", device=None, type=str(msg.get("type"))[:64])
+        finally:
+            if dev is not None:
+                dev.close()
+                self.c.leave(dev)
+                if self.by_id.get(dev.device_id) is dev:
+                    del self.by_id[dev.device_id]
+                    self.by_token.pop(dev.token, None)
+        return ws

@@ -34,10 +34,16 @@ class RunLog:
             (run_dir / "config.json").write_text(json.dumps(meta, indent=1) + "\n", encoding="utf-8")
         self.dir = Path(run_dir)
         self._events = open(self.dir / "events.jsonl", "a", encoding="utf-8")
+        self.listeners: list = []  # called with each event dict after it is written (terminal now, dashboard later)
 
     def event(self, kind: str, **fields) -> None:
-        self._events.write(json.dumps({"event": kind, **fields}, allow_nan=False) + "\n")
+        if self._events.closed:  # the run has ended; devices disconnecting afterwards aren't part of it
+            return
+        e = {"event": kind, **fields}
+        self._events.write(json.dumps(e, allow_nan=False) + "\n")
         self._events.flush()
+        for listener in self.listeners:
+            listener(e)
 
     def checkpoint(self, rnd: int, weights: dict[str, torch.Tensor], state: dict) -> None:
         stem = self.dir / "checkpoints" / f"round-{rnd:05d}"

@@ -1,0 +1,254 @@
+"""Protocol failure paths (spec/protocol.md "Tests"): refusal, disconnect, reconnect, bad uploads, error codes, garbage."""
+import asyncio
+import math
+from dataclasses import replace
+
+import aiohttp
+import torch
+
+from host.coordinator.engine import Coordinator
+from host.encoding import encode_tensor_set
+from netclient import NetClient
+from test_engine import _round_of, events
+from test_net import NET, start
+
+CFG = replace(NET, min_devices=1)
+
+
+async def until(cond, timeout=5.0):
+    for _ in range(int(timeout / 0.01)):
+        if cond():
+            return
+        await asyncio.sleep(0.01)
+    raise TimeoutError("condition not reached")
+
+
+async def run_with(cfg, tmp_path, clients, extra=None):
+    """Connect every client, wait until all joined, then run; extra(c, base) runs alongside."""
+    c, server, base = await start(cfg, tmp_path)
+    for cl in clients:
+        cl.base = base.rstrip("/")
+    tasks = [asyncio.create_task(cl.run()) for cl in clients]
+    await until(lambda: len(c.active) == len(clients))
+    side = asyncio.create_task(extra(c, base)) if extra else None
+    s = await c.run_async()
+    if side:
+        await asyncio.wait_for(side, 10)
+    await asyncio.wait_for(asyncio.gather(*tasks), 10)
+    await server.close()
+    return c, s
+
+
+def by_round(ev, kind, r):
+    return [e for i, e in enumerate(ev) if e["event"] == kind and _round_of(ev, i) == r]
+
+
+def round_devices(ev, r):
+    return next(e["devices"] for e in ev if e["event"] == "round_start" and e["round"] == r)
+
+
+def test_refusals(tmp_path):
+    async def main():
+        c, server, base = await start(CFG, tmp_path)
+        replies = []
+        async with aiohttp.ClientSession() as http:
+            for change in ({"refusal": "fallback_adapter"}, {"protocol": 2}):
+                async with http.ws_connect(base + "ws") as ws:
+                    await ws.send_json(NetClient(base, "dev-x").hello() | change)
+                    replies.append(await ws.receive_json())
+                    replies.append((await ws.receive()).type)
+        c.stop()
+        s = await c.run_async()
+        await server.close()
+        return replies, s
+
+    replies, s = asyncio.run(main())
+    assert (replies[0]["accepted"], replies[0]["reason"]) == (False, "fallback_adapter")
+    assert (replies[2]["accepted"], replies[2]["reason"]) == (False, "protocol_version")
+    assert replies[1] == replies[3] == aiohttp.WSMsgType.CLOSE
+    assert [e["reason"] for e in events(s) if e["event"] == "refused"] == ["fallback_adapter", "protocol_version"]
+
+
+class CloseOnJob(NetClient):
+    async def on_job(self, msg):
+        if msg["round"] == 2:
+            await self.ws.close()
+            return
+        await super().on_job(msg)
+
+
+def test_disconnect_mid_job(tmp_path):
+    c, s = asyncio.run(run_with(CFG, tmp_path, [NetClient("", "dev-a"), CloseOnJob("", "dev-b")]))
+    ev = events(s)
+    assert [(e["device"], e["phase"]) for e in by_round(ev, "dropped", 2)] == [("dev-b", "train")]
+    returned = next(e for e in by_round(ev, "probe", 2) if e["device"] == "dev-b")["samples"] + \
+        next(e for e in by_round(ev, "job", 2) if e["device"] == "dev-b")["samples"]
+    served = by_round(ev, "probe", 3)[0]["samples"] + by_round(ev, "job", 3)[0]["samples"]
+    assert served[:len(returned)] == returned
+    assert s.rounds == 3 and round_devices(ev, 3) == ["dev-a"]
+
+
+class StallOnProbe(NetClient):
+    stalled = None
+
+    async def on_probe(self, msg):
+        if msg["round"] == 2:
+            self.stalled.set()          # never replies; the same device reconnects meanwhile
+            return
+        await super().on_probe(msg)
+
+
+def test_reconnect_same_id(tmp_path):                     # Review Focus 1
+    old = StallOnProbe("", "dev-b")
+    old.stalled = asyncio.Event()
+    fresh = []
+
+    async def reconnect(c, base):
+        await old.stalled.wait()
+        fresh.append(NetClient(base, "dev-b"))
+        await fresh[0].run()
+
+    c, s = asyncio.run(run_with(replace(CFG, max_rounds=4), tmp_path, [NetClient("", "dev-a"), old], reconnect))
+    ev = events(s)
+    assert [(e["device"], e["reason"]) for e in by_round(ev, "dropped", 2)] == [("dev-b", "dropped")]
+    assert round_devices(ev, 3) == round_devices(ev, 4) == ["dev-a", "dev-b"]
+    assert sum(e["event"] == "result" and e["device"] == "dev-b" for e in ev) == 3   # rounds 1, 3, 4
+    assert old.close_code == 4001                         # "replaced": tells a browser tab not to reconnect
+
+
+class BadUploader(NetClient):
+    statuses = []
+
+    async def on_job(self, msg):
+        if msg["round"] == 1:
+            r = msg["round"]
+            self.statuses.append((await self.post_upload(r, b"x", token="bogus"))[0])
+            self.statuses.append((await self.post_upload(r + 1, b"x"))[0])
+            self.statuses.append((await self.post_upload(r, b"\0" * 100_000))[0])
+            self.statuses.append((await self.post_upload(r, b"not a tensor set"))[0])
+        await super().on_job(msg)
+
+
+def test_bad_uploads(tmp_path):
+    BadUploader.statuses = []
+    c, s = asyncio.run(run_with(CFG, tmp_path, [NetClient("", "dev-a"), BadUploader("", "dev-b")]))
+    assert BadUploader.statuses == [401, 409, 413, 422]
+    ev = events(s)
+    assert [e["status"] for e in ev if e["event"] == "upload_rejected"] == [401, 409, 413, 422]
+    assert s.rounds == 3 and sum(e["event"] == "result" for e in ev) == 6
+
+
+class ErrorOnProbe(NetClient):
+    code, in_round = None, None
+
+    async def on_probe(self, msg):
+        if msg["round"] == self.in_round:
+            await self.ws.send_json({"type": "error", "code": self.code, "round": msg["round"], "message": "test",
+                                     "detail": {"ops": ["aten.foo.default"]}})
+            return
+        await super().on_probe(msg)
+
+
+def test_error_codes(tmp_path):
+    b = ErrorOnProbe("", "dev-b")
+    b.code, b.in_round = "hash_mismatch", 2
+    cdev = ErrorOnProbe("", "dev-c")
+    cdev.code, cdev.in_round = "unsupported_ops", 1
+    c, s = asyncio.run(run_with(CFG, tmp_path, [NetClient("", "dev-a"), b, cdev]))
+    ev = events(s)
+    assert [e["device"] for e in by_round(ev, "dropped", 1)] == ["dev-c"]
+    assert [e["device"] for e in by_round(ev, "dropped", 2)] == ["dev-b"]
+    assert round_devices(ev, 2) == ["dev-a", "dev-b"]
+    assert round_devices(ev, 3) == ["dev-a", "dev-b"]
+    assert {e["code"] for e in ev if e["event"] == "device_error"} == {"hash_mismatch", "unsupported_ops"}
+
+
+class Garbage(NetClient):
+    async def on_probe(self, msg):
+        if msg["round"] == 1:
+            await self.ws.send_str("not json")
+            await self.ws.send_json({"type": "nope"})
+            await self.ws.send_json({"type": "result", "round": 0, "weights_id": "x", "losses": []})
+        await super().on_probe(msg)
+
+    async def on_job(self, msg):
+        if msg["round"] == 1:          # a result naming a weights ID it never uploaded
+            await self.ws.send_json({"type": "result", "round": 1, "weights_id": "0" * 64, "samples": 1,
+                                     "losses": [0.0] * msg["steps"], "gpu_ms": 0})
+            return
+        await super().on_job(msg)
+
+
+def test_garbage_messages(tmp_path):                      # Review Focus 4
+    c, s = asyncio.run(run_with(CFG, tmp_path, [NetClient("", "dev-a"), Garbage("", "dev-b")]))
+    ev = events(s)
+    assert sum(e["event"] == "bad_message" for e in ev) == 2
+    assert [(e["type"], e["round"]) for e in ev if e["event"] == "late_message"] == [("result", 0)]
+    assert [(e["device"], e["phase"]) for e in by_round(ev, "dropped", 1)] == [("dev-b", "train")]
+    assert s.rounds == 3 and round_devices(ev, 2) == ["dev-a", "dev-b"]
+
+
+# final-review fixes
+class UnhashableWeightsId(NetClient):
+    async def on_job(self, msg):
+        if msg["round"] != 1:
+            return await super().on_job(msg)
+        self.weights = None
+        await self.post_upload(1, encode_tensor_set(self._fresh()))   # a valid upload first
+        await self.ws.send_json({"type": "result", "round": 1, "weights_id": ["x"], "samples": 1,
+                                 "losses": [0.0] * msg["steps"], "gpu_ms": 0})
+
+    def _fresh(self):
+        from host.interp import run_chunk  # noqa: F401  (weights shape only matters)
+        return {k: torch.zeros_like(v) for k, v in self.last_weights.items()}
+
+    async def on_probe(self, msg):
+        await super().on_probe(msg)
+        self.last_weights = self.weights
+
+
+def test_unhashable_weights_id_does_not_crash(tmp_path):     # review Critical 1
+    c, s = asyncio.run(run_with(CFG, tmp_path, [NetClient("", "dev-a"), UnhashableWeightsId("", "dev-b")]))
+    ev = events(s)
+    assert [(e["device"], e["phase"]) for e in by_round(ev, "dropped", 1)] == [("dev-b", "train")]
+    assert s.rounds == 3 and s.stopped_by == "max_rounds"
+
+
+class NanUploader(NetClient):
+    status = None
+
+    async def on_probe(self, msg):
+        await super().on_probe(msg)
+        self.last_weights = self.weights
+
+    async def on_job(self, msg):
+        if msg["round"] != 2:
+            return await super().on_job(msg)
+        bad = {k: torch.full_like(v, math.nan) for k, v in self.last_weights.items()}
+        NanUploader.status, body = await self.post_upload(2, encode_tensor_set(bad))
+        await self.ws.send_json({"type": "result", "round": 2, "weights_id": body.get("id", "none"), "samples": 1,
+                                 "losses": [0.0] * msg["steps"], "gpu_ms": 0})
+
+
+def test_non_finite_upload_rejected(tmp_path):              # review Critical 2
+    NanUploader.status = None
+    c, s = asyncio.run(run_with(CFG, tmp_path, [NetClient("", "dev-a"), NanUploader("", "dev-b")]))
+    ev = events(s)
+    assert NanUploader.status == 422
+    assert [e["status"] for e in ev if e["event"] == "upload_rejected"] == [422]
+    assert s.rounds == 3 and all(math.isfinite(e["loss"]) for e in ev if e["event"] == "eval")
+
+
+class OddHello(NetClient):
+    def hello(self):
+        h = super().hello()
+        h["gpu"] = {"vendor": ["not", "a", "string"], "description": math.nan, "extra": {"deep": 1}}
+        return h
+
+
+def test_odd_hello_fields_join_normally(tmp_path):          # review Important 3
+    c, s = asyncio.run(run_with(replace(CFG, min_devices=2), tmp_path, [NetClient("", "dev-a"), OddHello("", "dev-b")]))
+    ev = events(s)
+    assert {e["device"] for e in ev if e["event"] == "result"} == {"dev-a", "dev-b"}
+    joined = next(e for e in ev if e["event"] == "joined" and e["device"] == "dev-b")
+    assert all(isinstance(v, str) for v in joined["gpu"].values())

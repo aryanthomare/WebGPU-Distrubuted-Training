@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 
-import { decodeTensorSet } from '../encoding.js';
+import { contentId, decodeTensorSet, encodeTensorSet } from '../encoding.js';
 import { requireRealAdapter } from '../gpu.js';
 import { closeBrowser, evaluate } from './browser.js';
 import { fixture, loadEnv } from './helpers.js';
@@ -77,4 +77,16 @@ test('runNode reports a missing kernel', async () => {
     try { await runNode(await getDevice(), node, new Map(), () => undefined); return 'no error'; } catch (e) { return e.message; }
   });
   assert.match(message, /no kernel/);
+});
+
+test('re-encodes Python-written tensor sets byte for byte', () => {
+  for (const f of ['weights.wgts', 'probe.wgts', 'chunk.wgts', 'epoch.wgts']) {
+    const bytes = new Uint8Array(fixture(`fixtures/ir/spiral_mlp/${f}`));
+    assert.deepEqual(encodeTensorSet(decodeTensorSet(bytes)), bytes, f);
+  }
+});
+
+test('contentId is the sha256 hex of the bytes', async () => {
+  assert.equal(await contentId(new TextEncoder().encode('abc')),
+    'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
 });

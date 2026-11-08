@@ -135,3 +135,7 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
 - [x] M4: kernels for all 21 spiral ops, verified on GPU (headless Chrome) against M3 for all 62 nodes, on an NVIDIA RTX 5080 (Windows) and an Apple M4 (Mac).
 - [x] Build step 2 (rest): M5 Runtime + device half of M10. Full-epoch GPU training matches M3; loss halves over 10 epochs on the GPU.
 - [x] Build step 3a: in-process round engine (M7 core, M10 host half, M11) with simulated devices; replay and resume reproduce runs exactly.
+- [x] Build step 3b: HTTPS/WebSocket server (protocol.md) and a thin M8 device agent. LAN test (PC hosts, RTX 5080 tab +
+  Apple M4 Mac as clients): 98.9% accuracy in 3 rounds; a client dropped mid-run → round finished without it, run
+  paused, resumed on rejoin; every round within 3.4e-5 of M3 (per-round replay). PoC criteria 1, 2, 4, 5 met;
+  criterion 3 (sizing within 20% from round 2) met from round 4 (see issues.md, M7).

@@ -1,3 +1,4 @@
+import asyncio
 import json
 from pathlib import Path
 
@@ -19,8 +20,8 @@ def load(name):
 
 def test_probe_then_train_matches_m3():
     dev = SimDevice("a", 0.05, 1e-3)
-    p = dev.probe(1, IR, load("weights.wgts"), load("probe.wgts"), HYPER)
-    t = dev.train(1, load("chunk.wgts"), HYPER)
+    p = asyncio.run(dev.probe(1, IR, load("weights.wgts"), load("probe.wgts"), HYPER))
+    t = asyncio.run(dev.train(1, load("chunk.wgts"), HYPER))
     w1, l1 = run_chunk(IR, load("weights.wgts"), load("probe.wgts"), HYPER)
     w2, l2 = run_chunk(IR, w1, load("chunk.wgts"), HYPER)
     assert p.loss == l1[0] and t.losses == l2 and t.samples == 48
@@ -29,16 +30,16 @@ def test_probe_then_train_matches_m3():
 
 def test_simulated_seconds():
     dev = SimDevice("a", 0.05, 1e-3)
-    assert dev.probe(1, IR, load("weights.wgts"), load("probe.wgts"), HYPER).seconds == pytest.approx(0.058)
-    assert dev.train(1, load("chunk.wgts"), HYPER).seconds == pytest.approx(0.09)
+    assert asyncio.run(dev.probe(1, IR, load("weights.wgts"), load("probe.wgts"), HYPER)).seconds == pytest.approx(0.058)
+    assert asyncio.run(dev.train(1, load("chunk.wgts"), HYPER)).seconds == pytest.approx(0.09)
 
 
 def test_drops_on_configured_round():
     dev = SimDevice("a", 0.05, 1e-3, drop_rounds={2})
-    dev.probe(1, IR, load("weights.wgts"), load("probe.wgts"), HYPER)
+    asyncio.run(dev.probe(1, IR, load("weights.wgts"), load("probe.wgts"), HYPER))
     with pytest.raises(DeviceDropped):
-        dev.probe(2, IR, load("weights.wgts"), load("probe.wgts"), HYPER)
+        asyncio.run(dev.probe(2, IR, load("weights.wgts"), load("probe.wgts"), HYPER))
     late = SimDevice("b", 0.05, 1e-3, drop_rounds={2}, drop_phase="train")
-    late.probe(2, IR, load("weights.wgts"), load("probe.wgts"), HYPER)
+    asyncio.run(late.probe(2, IR, load("weights.wgts"), load("probe.wgts"), HYPER))
     with pytest.raises(DeviceDropped):
-        late.train(2, load("chunk.wgts"), HYPER)
+        asyncio.run(late.train(2, load("chunk.wgts"), HYPER))
