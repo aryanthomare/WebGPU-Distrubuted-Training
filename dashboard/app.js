@@ -7,6 +7,7 @@ const RECONNECT_MS = 2000;
 const $ = (sel) => document.querySelector(sel);
 let state = null, ws = null, connected = false, frame = 0;
 let lastT = null, lastArrival = 0; // host clock of the latest event, and when it arrived here (clocks may differ)
+let roundsTyped = false; // the user edited the Continue box: keep their value until the next run's snapshot
 
 function schedule() {
   if (!frame) frame = requestAnimationFrame(() => { frame = 0; render(); });
@@ -17,8 +18,9 @@ function connect() {
   ws.onopen = () => ws.send(JSON.stringify({ type: 'hello', role: 'dashboard', protocol: 1 }));
   ws.onmessage = (m) => {
     const msg = JSON.parse(m.data);
-    if (msg.type === 'snapshot') {
+    if (msg.type === 'snapshot') { // also sent when a new run starts: the page rebuilds from it
       state = initialState(msg);
+      roundsTyped = false;
       connected = true;
       const last = msg.history.at(-1);
       if (last) { lastT = last.t; lastArrival = Date.now(); }
@@ -123,6 +125,9 @@ function renderHeader() {
   stop.textContent = stopping ? 'Force stop' : 'Stop after this round';
   stop.dataset.force = String(stopping);
   stop.disabled = r.state === 'done' || !connected;
+  $('#new-run').disabled = !connected;
+  $('#continue-group').hidden = !(r.state === 'done' && r.checkpoint != null);
+  if (!roundsTyped) $('#more-rounds').value = String(r.config_max_rounds ?? r.max_rounds);
 }
 
 function renderDevices() {
@@ -223,6 +228,23 @@ $('#stop').addEventListener('click', () => {
   if (force && !confirm('Force stop now? The current round is abandoned and no final checkpoint is written.')) return;
   ws.send(JSON.stringify({ type: 'stop', force }));
 });
+const send = (msg) => { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg)); };
+$('#new-run').addEventListener('click', () => {
+  if (state?.run.state !== 'done' && !confirm('Stop this run after the current round and start a new one?')) return;
+  send({ type: 'new_run' });
+});
+$('#continue').addEventListener('click', () => {
+  const box = $('#more-rounds');
+  const rounds = Number(box.value);
+  if (!Number.isInteger(rounds) || rounds < 1 || rounds > 100000) {
+    box.setCustomValidity('Enter a whole number of rounds from 1 to 100000.');
+    box.reportValidity();
+    return;
+  }
+  box.setCustomValidity('');
+  send({ type: 'continue', rounds });
+});
+$('#more-rounds').addEventListener('input', () => { roundsTyped = true; $('#more-rounds').setCustomValidity(''); });
 $('#join-qr').addEventListener('error', () => { $('#join-qr').hidden = true; });
 setInterval(() => { if (state && state.run.endedT == null) $('#run-elapsed').textContent = elapsed(); }, 1000);
 connect();

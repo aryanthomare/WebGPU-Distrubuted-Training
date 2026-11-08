@@ -146,3 +146,10 @@ test('feed shows full checks and failures, not passing quick checks', () => {
   assert.match(s.feed[0].text, /failed/);
   assert.match(s.feed[0].text, /not a number/);
 });
+
+test('checkpoint events update run.checkpoint', () => {
+  const s = initialState({ run: { ...RUN, checkpoint: null }, devices: [], history: [] });
+  assert.equal(s.run.checkpoint, null);
+  applyEvent(s, ev('checkpoint', { round: 2 }));
+  assert.equal(s.run.checkpoint, 2);
+});

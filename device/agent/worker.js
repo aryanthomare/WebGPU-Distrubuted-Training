@@ -59,7 +59,8 @@ async function connect() {
       token = msg.session_token ?? null;
       if (!msg.accepted) stopped = true;
     }
-    if (msg.type === 'run_state' && msg.state === 'done') stopped = true;
+    // after 'done' the host may start another run on this connection; if it closes it instead, it has quit
+    if (msg.type === 'run_state') stopped = msg.state === 'done';
     chain = chain.then(() => agent.handle(msg));
   };
   ws.onclose = (e) => {

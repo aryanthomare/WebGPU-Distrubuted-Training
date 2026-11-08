@@ -60,7 +60,16 @@
   #stop { font: 600 14px var(--display); letter-spacing: .03em; padding: 10px 16px; border-radius: 6px; cursor: pointer;
     border: 1px solid var(--danger); color: var(--danger); background: transparent; }
   #stop[data-force="true"] { background: var(--danger); color: var(--panel); }
-  #stop:disabled { opacity: .45; cursor: default; }
+  #stop:disabled, #new-run:disabled { opacity: .45; cursor: default; }
+  .controls { display: grid; gap: 8px; justify-items: stretch; }
+  #new-run, #continue { font: 600 14px var(--display); letter-spacing: .03em; padding: 10px 16px; border-radius: 6px;
+    cursor: pointer; border: 1px solid var(--accent); color: var(--accent); background: transparent; }
+  #continue { background: var(--accent); color: var(--panel); }
+  .continue { display: grid; gap: 6px; }
+  .continue[hidden] { display: none; }
+  .continue label { font-size: 12px; color: var(--muted); }
+  #more-rounds { width: 9ch; font: 13px var(--mono); padding: 3px 6px; border: 1px solid var(--rule); border-radius: 4px;
+    background: var(--panel); color: var(--ink); }
 
   /* columns */
   .cols { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 16px; align-items: start; }
@@ -135,7 +144,14 @@
       <small>Join from Chrome on each device</small>
       <a id="join-url" href="#">–</a>
     </div>
-    <button id="stop" type="button" disabled>Stop after this round</button>
+    <div class="controls">
+      <button id="stop" type="button" disabled>Stop after this round</button>
+      <button id="new-run" type="button" disabled>New run</button>
+      <div id="continue-group" class="continue" hidden>
+        <button id="continue" type="button">Continue</button>
+        <label>for <input id="more-rounds" type="number" min="1" max="100000" step="1" inputmode="numeric"> more rounds</label>
+      </div>
+    </div>
   </header>
 
   <div class="cols">

@@ -1,5 +1,6 @@
 // node device/join.js <url>: join a LAN host as a headless Chrome GPU client, with nobody at the keyboard
-// (e.g. the Mac during a LAN test). Prints the device page's status whenever it changes; exits when the run is done.
+// (e.g. the Mac during a LAN test). Prints the device page's status whenever it changes; exits when the host closes
+// the connection (it quit). Between runs it stays connected, so it takes part in the next run.
 import { chromium } from 'playwright-core';
 
 const url = process.argv[2];
@@ -18,7 +19,7 @@ let last = '';
 for (;;) {
   const s = await page.evaluate((ids) => ids.map((id) => `${id}: ${document.getElementById(id)?.textContent}`).join(' | '), FIELDS);
   if (s !== last) console.log(`${new Date().toLocaleTimeString()}  ${(last = s)}`);
-  if (/run: done|conn: closed|refused/.test(s)) break;
+  if (/conn: closed|refused/.test(s)) break;
   await page.waitForTimeout(1000);
 }
 await browser.close();
