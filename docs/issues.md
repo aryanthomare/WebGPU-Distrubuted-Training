@@ -20,13 +20,17 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   with torch-generated expected outputs. (First 21 ops: see spike results in assumptions.md.)
 - Measure later: at what model size does a laptop or phone run out of GPU memory?
 - Check once running: how much does Chrome slow a worker's WebGPU work when its tab is hidden? (Sizing absorbs it either way.)
-- Mac dev setup needs Node 20+ (brew node@20 is keg-only: add its bin to PATH), Google Chrome, and a `.venv` with torch 2.13.0 + numpy + pytest (Homebrew Python refuses system pip installs, PEP 668).
+- Mac dev setup needs Node 20+ (brew node@20 is keg-only: add its bin to PATH), Google Chrome, and a `.venv` with torch 2.13.0 + numpy + aiohttp + cryptography + pytest (Homebrew Python refuses system pip installs, PEP 668).
 
-**M7 Coordinator (input for the 3b plan)**
-- The 3a engine calls devices one at a time and checks the deadline only after a call returns. Real devices need
-  probes sent to all at once, a host-side timeout per phase, and chunk samples taken in device-ID order (at round
-  start in deterministic mode; after each probe otherwise, with replay recording the samples).
-- A single deadline miss removes a device until it rejoins; 3b's reconnect path must bring it back.
+**M7 Coordinator**
+- Evaluation, averaging and checkpoints run on the server's event loop. Fine for the spiral MLP; for bigger models
+  move them off the loop, or the 5 s heartbeat could miss while the host is busy.
+- Measure on real hardware: how much do fast devices idle waiting for the slowest probe each round?
+- **Sizing takes ~3 rounds to settle, not 1** (PoC criterion 3 says "from round 2"). LAN test 2026-11-08: round times
+  within 20% of each other from round 4 (then 1.01-1.09×), and 3 rounds after a device rejoins. Cause: a device's first
+  probe includes downloading and compiling the graph (~0.2-0.4 s against ~5 ms later), so the first fit overestimates
+  the per-sample cost and rounds 2-3 get chunks that are too small. Options: leave the first probe out of the timing
+  fit (size round 2 from a fixed small chunk), or warm the graph up before the first probe. Needs a decision.
 
 **M10 Data pipeline**
 - MNIST encoding: send images as uint8 and convert to float on the GPU, or as float32? The 60k training images

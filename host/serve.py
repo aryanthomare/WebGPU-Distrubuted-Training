@@ -87,6 +87,13 @@ async def _main(cfg: RunConfig, args) -> None:
         port = url.rsplit(":", 1)[1].rstrip("/")
         print(f"join:  https://{lan_ip()}:{port}/\nlocal: {url}", flush=True)
 
+    def quiet_resets(lp, context):
+        # asyncio's Windows transport logs a traceback when a browser resets its connection; the server already
+        # handles the disconnect, so this is noise
+        if not isinstance(context.get("exception"), ConnectionResetError):
+            lp.default_exception_handler(context)
+
+    loop.set_exception_handler(quiet_resets)
     signal.signal(signal.SIGINT, on_sigint)
     try:
         s = await serve(cfg, Path(args.runs), port=cfg.port, cert_dir=Path(args.cert_dir),

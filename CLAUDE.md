@@ -3,11 +3,16 @@
 Federated training of PyTorch models on browser GPUs (WebGPU) over the local network.
 A Python host exports a training step as a graph plus weights, devices run N steps on their GPU, then send weights back for averaging.
 
-## Current phase: building (build steps 1–2 done, step 3 next)
+## Current phase: building (build steps 1–3 done)
 Done: M2 Exporter + M3 Reference interpreter (Python), M4 Kernels + M5 Runtime (`device/`, verified on an RTX 5080
-and an Apple M4). Next: build step 3 (M7 Coordinator + M10 host half + M11), planned as 3a (in-process round engine)
-then 3b (networking). Each step is planned in `docs/superpowers/plans/`, built test-first, reviewed, then tested on the Mac.
-Tests: `python -m pytest -q -p no:logging` at the root; `npm test` in `device/` (headless Chrome).
+and an Apple M4), build step 3: M7 Coordinator (round engine + HTTPS/WebSocket server), M10 host half, M11 run logs,
+and a thin M8 device agent (`device/agent/`). The PC hosts and the Mac trains as a client over the LAN.
+Next: M9 dashboard and live verification (build step 5), then the MNIST CNN.
+Each step is planned in `docs/superpowers/plans/`, built test-first, reviewed, then tested on the Mac.
+Run: `python -m host.serve configs/spiral-lan.toml`, then open the printed join URL in Chrome on each device
+(or `node device/join.js <url>` for a headless client). Compare a run with M3: `python -m host.experiments.replay <run dir>`.
+Tests: `python -m pytest -q -p no:logging` at the root; `npm test` in `device/` (headless Chrome; includes an
+end-to-end run that needs the host's Python environment).
 
 ## Specs (the contracts modules implement)
 - `spec/encoding.md`: tensor sets as bytes (dtypes, layout, deterministic encoding).
