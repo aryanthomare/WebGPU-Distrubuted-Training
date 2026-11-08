@@ -33,3 +33,202 @@ def test_cancelled_run_reports_done(tmp_path):
 
     asyncio.run(main())
     assert states[-1] == "done"
+
+
+# ---- Task 2: the server switches runs; new_run / continue; the run loop ----
+import json
+
+from aiohttp import WSMsgType
+from aiohttp.test_utils import TestServer
+
+from host.coordinator.runs import run_until_quit
+from host.coordinator.server import Server
+from netclient import NetClient
+from test_dashboard import Dash
+from test_engine import events
+from test_net import NET
+from test_server import until
+
+
+class Host:
+    """Server + run loop on a plain-HTTP TestServer, with clients that stay connected across runs."""
+
+    async def start(self, tmp_path, cfg=NET, ids=("dev-a", "dev-b"), **loop_options):
+        self.root = tmp_path / "runs"
+        self.ends = []
+        self.server = Server(Coordinator(cfg, [], self.root, wait_for_devices=True))
+        self.ts = TestServer(self.server.app)
+        await self.ts.start_server()
+        self.base = str(self.ts.make_url("/"))
+        self.loop = asyncio.create_task(run_until_quit(self.server, cfg, self.root, on_run_end=self.ends.append,
+                                                       **loop_options))
+        self.clients = [NetClient(self.base, d, stay=True) for d in ids]
+        self.tasks = [asyncio.create_task(c.run()) for c in self.clients]
+        self.dash = await Dash(self.base).open()
+        self.msgs = []
+        self._reader = asyncio.create_task(self._read())
+        return self
+
+    async def _read(self):
+        async for m in self.dash.ws:
+            if m.type != WSMsgType.TEXT:
+                break
+            self.msgs.append(json.loads(m.data))
+
+    async def send(self, msg):
+        await self.dash.ws.send_json(msg)
+
+    def folders(self):
+        return sorted(p for p in self.root.iterdir() if p.is_dir())
+
+    async def close(self):
+        await self.server.shutdown()
+        await asyncio.wait_for(asyncio.gather(*self.tasks, return_exceptions=True), 10)
+        await self.dash.close()
+        await self.ts.close()
+
+    async def quit(self):
+        self.server.quit()
+        summary = await asyncio.wait_for(self.loop, 30)
+        await self.close()
+        return summary
+
+
+def _events_in(run_dir):
+    return [json.loads(line) for line in (run_dir / "events.jsonl").read_text().splitlines()]
+
+
+def test_new_run_after_done_uses_the_same_devices(tmp_path):
+    async def main():
+        h = await Host().start(tmp_path)
+        await until(lambda: len(h.ends) == 1, 30)
+        await h.send({"type": "new_run"})
+        await until(lambda: len(h.ends) == 2, 30)
+        return h, await h.quit()
+
+    h, last = asyncio.run(main())
+    assert last is h.ends[1] and h.ends[0].run_dir != h.ends[1].run_dir
+    assert {e["device"] for e in events(h.ends[1]) if e["event"] == "result"} == {"dev-a", "dev-b"}
+    snap = next(m for m in h.msgs if m["type"] == "snapshot")       # the second run's snapshot
+    assert not [e for e in snap["history"] if e["event"] == "eval"]
+    assert snap["run"]["checkpoint"] is None and snap["run"]["config_max_rounds"] == 3
+
+
+def test_continue_runs_n_more_rounds_in_the_same_folder(tmp_path):
+    cfg = replace(NET, target_accuracy=0.5, checkpoint_every=1, max_rounds=10)   # reached in round 1
+
+    async def main():
+        h = await Host().start(tmp_path, cfg)
+        await until(lambda: len(h.ends) == 1, 30)
+        await h.send({"type": "continue", "rounds": 2})
+        await until(lambda: len(h.ends) == 2, 30)
+        return h, await h.quit()
+
+    h, last = asyncio.run(main())
+    first, cont = h.ends
+    assert first.stopped_by == "target_accuracy" and first.rounds == 1
+    assert cont.run_dir == first.run_dir and cont.rounds == 3 and cont.stopped_by == "max_rounds"
+    ev = events(cont)
+    assert [e["round"] for e in ev if e["event"] == "run_resumed"] == [1]
+    assert ev[-1]["event"] == "run_end" and ev[-1]["round"] == 3
+
+
+def test_new_run_mid_run_stops_then_starts_once(tmp_path):
+    async def main():
+        h = await Host().start(tmp_path, replace(NET, max_rounds=50))
+        await until(lambda: h.server.c.round >= 2, 30)
+        for _ in range(3):
+            await h.send({"type": "new_run"})
+        await until(lambda: len(h.ends) == 1, 30)
+        await until(lambda: len(h.folders()) == 2 and h.server.c.round >= 1, 30)
+        await asyncio.sleep(0.3)
+        return h, await h.quit()
+
+    h, _ = asyncio.run(main())
+    assert h.ends[0].stopped_by == "stop"
+    assert [e.get("then") for e in events(h.ends[0]) if e["event"] == "stop_requested"] == ["new_run"]
+    assert len(h.folders()) == 2 and len(h.ends) == 2
+
+
+def test_continue_refused_mid_run_and_without_checkpoint(tmp_path):
+    async def main():
+        h = await Host().start(tmp_path, replace(NET, max_rounds=50, checkpoint_every=1000))
+        await until(lambda: h.server.c.round >= 1, 30)
+        await h.send({"type": "continue", "rounds": 2})
+        await until(lambda: any(e["event"] == "bad_message" for e in _events_in(h.folders()[0])), 10)
+        await h.send({"type": "stop", "force": True})            # abandoned within a round: no checkpoint yet
+        await until(lambda: len(h.ends) == 1, 30)
+        for rounds in (2, True, 0, 100001):
+            await h.send({"type": "continue", "rounds": rounds})
+        await asyncio.sleep(0.5)
+        started = len(h.folders())
+        return h, started, await h.quit()
+
+    h, started, _ = asyncio.run(main())
+    bad = [e for e in _events_in(h.folders()[0]) if e["event"] == "bad_message"]
+    assert bad and bad[0]["type"] == "continue"
+    assert h.ends == [None] and started == 1
+
+
+def test_force_stop_keeps_host_up(tmp_path):
+    async def main():
+        h = await Host().start(tmp_path, replace(NET, max_rounds=50))
+        await until(lambda: h.server.c.round >= 1, 30)
+        await h.send({"type": "stop", "force": True})
+        await until(lambda: len(h.ends) == 1, 30)
+        await until(lambda: all(any(m.get("type") == "run_state" and m.get("state") == "done" for m in c.received)
+                                for c in h.clients), 10)
+        connected = not any(t.done() for t in h.tasks)
+        await h.send({"type": "new_run"})
+        await until(lambda: len(h.ends) == 2, 60)
+        return h, connected, await h.quit()
+
+    h, connected, last = asyncio.run(main())
+    assert connected and h.ends[0] is None
+    assert last.stopped_by == "max_rounds" and last.rounds == 50
+    assert {e["device"] for e in events(last) if e["event"] == "result"} == {"dev-a", "dev-b"}
+
+
+def test_device_joining_between_runs_takes_part(tmp_path):
+    async def main():
+        h = await Host().start(tmp_path)
+        await until(lambda: len(h.ends) == 1, 30)
+        late = NetClient(h.base, "dev-c", stay=True)
+        h.clients.append(late)
+        h.tasks.append(asyncio.create_task(late.run()))
+        await until(lambda: late.welcome is not None, 10)
+        await h.send({"type": "new_run"})
+        await until(lambda: len(h.ends) == 2, 30)
+        return h, await h.quit()
+
+    h, last = asyncio.run(main())
+    assert {e["device"] for e in events(last) if e["event"] == "result"} == {"dev-a", "dev-b", "dev-c"}
+
+
+def test_attach_resets_object_store(tmp_path):
+    async def main():
+        h = await Host().start(tmp_path)
+        await until(lambda: len(h.ends) == 1, 30)
+        graph_id, old = h.server.graph_id, h.server.store
+        h.server.attach(Coordinator(NET, [], h.root, wait_for_devices=True))
+        sizes = (len(old._data), len(h.server.store._data))
+        same = h.server.graph_id == graph_id and h.server.store.get(graph_id) is not None
+        h.server.c.log.close()
+        h.loop.cancel()
+        await asyncio.gather(h.loop, return_exceptions=True)
+        await h.close()
+        return sizes, same
+
+    (old_n, new_n), same = asyncio.run(main())
+    assert old_n > 1 and new_n == 1 and same
+
+
+def test_once_returns_after_first_run(tmp_path):
+    async def main():
+        h = await Host().start(tmp_path, once=True)
+        s = await asyncio.wait_for(h.loop, 30)
+        await h.close()
+        return s
+
+    s = asyncio.run(main())
+    assert s.rounds == 3 and s.stopped_by == "max_rounds"
