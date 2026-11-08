@@ -110,7 +110,8 @@ When an assumption gets confirmed or overturned, move or edit it here.
   - **Stopping is graceful:** the current round finishes, then a final checkpoint is saved.
   - **Stop command sources:** Ctrl+C in the host terminal (a second Ctrl+C forces it) and a Stop button on the
     dashboard (M9). Both go through one stop path in M7.
-  - **Pause** if every device leaves; resume when M devices are back.
+  - **Pause** whenever fewer than M devices are active, so every round has at least M; resume when M are back.
+    (Clarified 2026-11-08: with M = 2 and two laptops, one dropping pauses the run.)
   - **Checkpoints** every K rounds (default 10) and at stop: global weights, round number, sample-pool state,
     in the run's folder. The host can resume a run from its last checkpoint.
 - **Probe every round** (no skipping rounds).
@@ -180,6 +181,8 @@ When an assumption gets confirmed or overturned, move or edit it here.
   the self-signed certificate is generated with the `cryptography` package (same on Windows and the Mac).
 
 ## Assumed
+- **Smallest chunk is two batches** (not one), so a chunk is never the probe's size and the probe + previous-chunk
+  fit always has two distinct sizes; with a one-batch floor a slow device stays stuck at the floor. (Found in build step 3a.)
 - Weights are named as in `state_dict`, stored as float32.
 - The host serves chunks by sampling the dataset without replacement; an epoch ends when every sample has been served.
   Samples from a dropped device's chunk go back in the pool.
