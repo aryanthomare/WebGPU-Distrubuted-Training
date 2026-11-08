@@ -1,6 +1,7 @@
 """M7 core: the round loop (probe -> size -> train -> average) and the run lifecycle, in one process.
 Devices are anything with probe()/train() raising DeviceDropped (SimDevice now, network devices in 3b)."""
-from dataclasses import dataclass
+import json
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import torch
@@ -27,6 +28,16 @@ class RunSummary:
 
 class _MissedDeadline(Exception):
     pass
+
+
+STOP_FIELDS = {"max_rounds", "target_accuracy"}  # may change on resume (e.g. to extend a run); nothing else may
+
+
+def _check_resume_config(cfg: RunConfig, run_dir: Path) -> None:
+    saved = json.loads((run_dir / "config.json").read_text(encoding="utf-8"))
+    changed = [k for k, v in asdict(cfg).items() if k not in STOP_FIELDS and k in saved and saved[k] != v]
+    if changed:
+        raise ValueError(f"{run_dir}: resume config differs from the run's config.json in {', '.join(changed)}")
 
 
 @dataclass
@@ -69,9 +80,14 @@ class Coordinator:
         self._stop = False
         self.log = RunLog(runs_root, cfg, run_dir=resume_from)
         if resume_from is not None:
-            found = self.log.latest_checkpoint()
-            if found is None:
-                raise ValueError(f"{resume_from}: no checkpoint to resume from")
+            try:
+                _check_resume_config(cfg, Path(resume_from))
+                found = self.log.latest_checkpoint()
+                if found is None:
+                    raise ValueError(f"{resume_from}: no checkpoint to resume from")
+            except Exception:
+                self.log.close()
+                raise
             self.round, self.weights, state = found
             self.pool = SamplePool.from_state(setup.train_idx, cfg.seed, state["pool"])
             self.last_chunk = {d: tuple(v) for d, v in state["last_chunk"].items()}
@@ -112,7 +128,9 @@ class Coordinator:
                     raise _MissedDeadline()
                 fixed, per = ((cfg.fixed_s, cfg.per_sample_s) if cfg.timing_override
                               else fit_timing((b, p.seconds), self.last_chunk.get(did)))
-                rows = chunk_rows(fixed, per, cfg.target_seconds - p.seconds, b)  # the chunk fills the time left
+                # the chunk fills the time left after the probe; deterministic mode uses the predicted probe time
+                probe_s = fixed + per * b if cfg.timing_override else p.seconds
+                rows = chunk_rows(fixed, per, cfg.target_seconds - probe_s, b)
                 chunk_idx = self.pool.take(rows)
                 self.log.event("job", device=did, samples=chunk_idx.tolist(), steps=rows // b)
                 t = dev.train(r, self._batch(chunk_idx), hyper)
@@ -135,6 +153,12 @@ class Coordinator:
         return metrics
 
     def run(self) -> RunSummary:
+        try:
+            return self._run()
+        finally:
+            self.log.close()  # also on a crash, so the run folder isn't left locked (Windows)
+
+    def _run(self) -> RunSummary:
         cfg = self.cfg
         metrics = evaluate(self.model, self.loss_fn, self.weights, self.test_x, self.test_y)
         self.log.event("run_start", round=self.round, devices=sorted(self.active))
@@ -157,5 +181,4 @@ class Coordinator:
         if self.round % cfg.checkpoint_every != 0:  # the final checkpoint is always written
             self._checkpoint()
         self.log.event("run_end", round=self.round, stopped_by=stopped_by, **metrics)
-        self.log.close()
         return RunSummary(self.round, metrics["accuracy"], metrics["loss"], stopped_by, self.log.dir)

@@ -22,7 +22,9 @@ def replay(run_dir: Path) -> dict[str, torch.Tensor]:
     rounds: list[dict] = []  # per round: device -> {"probe": idx, "job": idx, "done": bool}
     for line in (Path(run_dir) / "events.jsonl").read_text(encoding="utf-8").splitlines():
         e = json.loads(line)
-        if e["event"] == "round_start":
+        if e["event"] == "run_resumed":
+            del rounds[e["round"]:]  # rounds after the resumed checkpoint were redone; drop the crashed attempt
+        elif e["event"] == "round_start":
             rounds.append({})
         elif e["event"] in ("probe", "job"):
             rounds[-1].setdefault(e["device"], {})[e["event"]] = e["samples"]

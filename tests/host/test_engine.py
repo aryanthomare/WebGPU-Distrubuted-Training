@@ -148,3 +148,44 @@ def test_resume_equals_uninterrupted(tmp_path):            # Review Focus 5
     assert second.rounds == 4 and second.run_dir == first.run_dir
     assert all(torch.equal(b2.weights[k], a.weights[k]) for k in a.weights)
     assert any(e["event"] == "run_resumed" for e in events(second))
+
+
+# review fixes
+class CrashingDevice(SimDevice):
+    def train(self, rnd, chunk, hyper):
+        if rnd == 3:
+            raise RuntimeError("host crash simulated in round 3")
+        return super().train(rnd, chunk, hyper)
+
+
+def test_crash_resume_replay(tmp_path):                  # Critical 1 + Important 4
+    import os
+    from host.experiments.replay import replay
+    cfg = replace(BASE, max_rounds=4, checkpoint_every=2)
+    c1 = Coordinator(cfg, [CrashingDevice("a", 0.05, 1e-3), SimDevice("b", 0.05, 1e-3)], tmp_path)
+    with pytest.raises(RuntimeError):
+        c1.run()
+    log = c1.log.dir / "events.jsonl"
+    os.replace(log, log.with_suffix(".moved"))           # fails on Windows if the handle leaked
+    os.replace(log.with_suffix(".moved"), log)
+    c2 = Coordinator(cfg, devices(), tmp_path, resume_from=c1.log.dir)
+    c2.run()
+    replayed = replay(c1.log.dir)
+    assert all(torch.equal(replayed[k], c2.weights[k]) for k in c2.weights)
+
+
+def test_override_ignores_measured_probe(tmp_path):       # Important 2
+    devs = [SimDevice("fast", 0.02, 5e-4), SimDevice("slow", 0.1, 2e-3)]
+    s = Coordinator(replace(BASE, timing_override=True, deadline_factor=100), devs, tmp_path).run()
+    steps = {}
+    for e in events(s):
+        if e["event"] == "job":
+            steps.setdefault(e["device"], []).append(e["steps"])
+    assert steps["fast"] == steps["slow"]
+
+
+def test_resume_refuses_changed_config(tmp_path):         # Important 5
+    s = Coordinator(replace(BASE, max_rounds=2), devices(), tmp_path).run()
+    with pytest.raises(ValueError, match="lr"):
+        Coordinator(replace(BASE, max_rounds=4, lr=0.2), devices(), tmp_path, resume_from=s.run_dir)
+    Coordinator(replace(BASE, max_rounds=4), devices(), tmp_path, resume_from=s.run_dir).run()  # stop fields may change
