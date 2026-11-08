@@ -1,0 +1,96 @@
+// M8 device agent, protocol logic (spec/protocol.md). Network and GPU are injected, so Node tests can drive it;
+// worker.js wires it to a real WebSocket, fetch and the M5 runtime.
+import { contentId, decodeTensorSet, encodeTensorSet } from '../encoding.js';
+
+function codeFor(message) {
+  if (message.startsWith('unsupported ops')) return 'unsupported_ops';
+  if (/too many steps|maxBufferSize/.test(message)) return 'limit_exceeded';
+  return 'gpu_error';
+}
+
+export class Agent {
+  /**
+   * @param send (msg) => void                          JSON message to the host
+   * @param getObject (id) => Promise<Uint8Array>       raw GET /obj/<id>
+   * @param upload (round, bytes) => Promise<string>    POST /upload/<round>, returns the weights ID
+   * @param loadRuntime (ir) => Promise<Runtime>        M5 runtime: setWeights, runChunk, readWeights, destroy
+   * @param status (obj) => void                        progress for the page
+   */
+  constructor({ send, getObject, upload, loadRuntime, status = () => {} }) {
+    Object.assign(this, { send, getObject, upload, loadRuntime, status });
+    this.graphId = null;
+    this.ir = null;
+    this.runtime = null;
+    this.probedRound = null; // the round whose probe succeeded; only its job is run
+  }
+
+  /** Download an object and check its SHA-256; a failed download or hash check is retried once. */
+  async fetchVerified(id) {
+    let why;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const bytes = await this.getObject(id);
+        if (await contentId(bytes) === id) return bytes;
+        why = 'hash mismatch';
+      } catch (e) {
+        why = e.message;
+      }
+    }
+    throw Object.assign(new Error(`object ${id} failed twice (${why})`), { code: 'hash_mismatch' });
+  }
+
+  /** Handle one host message. The caller handles messages one at a time, in order. */
+  async handle(msg) {
+    try {
+      if (msg.type === 'probe') await this.#probe(msg);
+      else if (msg.type === 'job') await this.#job(msg);
+      else if (msg.type === 'welcome' || msg.type === 'run_state') this.status(msg);
+    } catch (e) {
+      this.#report(msg.round, e);
+    }
+  }
+
+  async #probe(msg) {
+    this.probedRound = null;
+    if (msg.graph_id !== this.graphId || !this.runtime) {
+      this.#dropRuntime();
+      this.ir = JSON.parse(new TextDecoder().decode(await this.fetchVerified(msg.graph_id)));
+      this.runtime = await this.loadRuntime(this.ir);
+      this.graphId = msg.graph_id;
+    }
+    const weights = decodeTensorSet(await this.fetchVerified(msg.weights_id));
+    const batch = decodeTensorSet(await this.fetchVerified(msg.batch_id));
+    this.runtime.setWeights(weights);
+    const { losses, gpuMs } = await this.runtime.runChunk(batch, msg.hyper);
+    this.probedRound = msg.round;
+    this.send({ type: 'probe_result', round: msg.round, gpu_ms: gpuMs, loss: losses[0] });
+    this.status({ type: 'probe', round: msg.round, loss: losses[0], gpu_ms: gpuMs });
+  }
+
+  async #job(msg) {
+    if (msg.round !== this.probedRound) return; // stale, or its probe failed: the host has dropped us this round
+    const chunk = decodeTensorSet(await this.fetchVerified(msg.chunk_id));
+    const { losses, steps, gpuMs } = await this.runtime.runChunk(chunk, msg.hyper);
+    const weightsId = await this.upload(msg.round, encodeTensorSet(await this.runtime.readWeights()));
+    const b = this.ir.batch_size;
+    this.send({ type: 'result', round: msg.round, weights_id: weightsId, samples: b + steps * b, losses, gpu_ms: gpuMs });
+    this.status({ type: 'job', round: msg.round, steps, gpu_ms: gpuMs, loss: losses.at(-1) });
+  }
+
+  #dropRuntime() {
+    this.runtime?.destroy();
+    this.runtime = null;
+    this.graphId = null;
+  }
+
+  #report(round, e) {
+    const message = String(e?.message ?? e);
+    const code = e?.code ?? codeFor(message);
+    const err = { type: 'error', code, round: round ?? null, message };
+    if (code === 'unsupported_ops') err.detail = { ops: message.replace(/^unsupported ops:\s*/, '').split(/,\s*/) };
+    if (code === 'gpu_error') this.#dropRuntime(); // next probe starts from a fresh GPU device and runtime
+    this.probedRound = null;
+    this.send(err);
+    this.status(err);
+  }
+}
