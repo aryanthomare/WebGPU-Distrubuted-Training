@@ -172,7 +172,8 @@ class Coordinator:
             if isinstance(p, str):
                 self._drop(did, devs[did], p, "probe", probe_idx[did])
                 continue
-            self.log.event("probe", device=did, samples=probe_idx[did].tolist(), loss=p.loss, seconds=p.seconds)
+            self.log.event("probe", device=did, samples=probe_idx[did].tolist(), loss=p.loss, seconds=p.seconds,
+                           gpu_ms=p.gpu_ms)
             if p.seconds > deadline:
                 self._drop(did, devs[did], "deadline", "probe", probe_idx[did])
                 continue
@@ -202,7 +203,8 @@ class Coordinator:
             if probes[did].seconds + t.seconds > deadline:
                 self._drop(did, devs[did], "deadline", "train", served)
                 continue
-            self.log.event("result", device=did, samples_trained=t.samples, losses=t.losses, seconds=t.seconds)
+            self.log.event("result", device=did, samples_trained=t.samples, losses=t.losses, seconds=t.seconds,
+                           gpu_ms=t.gpu_ms)
             self.last_chunk[did] = (len(chunk_idx[did]), t.seconds)
             results.append(Result(did, t.weights, t.samples, t.losses))
 

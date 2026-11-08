@@ -96,6 +96,7 @@ class Server:
             return reject(422, "weights contain NaN or infinity")
         wid = content_id(body)
         dev.accept_upload(rnd, weights, wid)
+        self._event("uploaded", device=dev.device_id, round=rnd, bytes=len(body))
         return web.json_response({"id": wid})
 
     async def _hello(self, ws: web.WebSocketResponse, msg: dict) -> NetDevice | None:

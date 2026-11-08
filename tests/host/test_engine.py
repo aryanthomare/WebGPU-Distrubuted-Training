@@ -290,3 +290,10 @@ def test_join_and_leave_after_run_end_are_ignored(tmp_path):  # devices disconne
     c.join(late)
     c.leave(late)
     assert not any(e["device"] == "late" for e in events(s) if "device" in e)
+
+
+def test_sim_events_carry_gpu_ms(tmp_path):              # build step 5a
+    s = Coordinator(replace(BASE, max_rounds=1), devices(), tmp_path).run()
+    for e in events(s):
+        if e["event"] in ("probe", "result"):
+            assert abs(e["gpu_ms"] - e["seconds"] * 1000) < 1e-6
