@@ -33,7 +33,7 @@ def test_runs_rounds_and_logs(tmp_path):
     assert s.rounds == 3 and s.stopped_by == "max_rounds"
     kinds = Counter(e["event"] for e in events(s))
     assert kinds == {"run_start": 1, "round_start": 3, "eval": 3, "probe": 6, "job": 6, "result": 6,
-                     "checkpoint": 2, "run_end": 1}
+                     "checkpoint": 2, "verify": 8, "run_end": 1}  # verify: 6 quick + 2 join
     assert (s.run_dir / "checkpoints" / "round-00002.wgts").exists()
     assert (s.run_dir / "checkpoints" / "round-00003.wgts").exists()
 
