@@ -22,6 +22,7 @@ def test_chunk_rows_hits_target():
 
 
 def test_chunk_rows_clamps():                           # Review Focus 4
-    assert chunk_rows(3.0, 1e-3, 2.0, 8) == 8
+    # the floor is two batches, so a chunk never matches the probe's size and the fit always has two sizes
+    assert chunk_rows(3.0, 1e-3, 2.0, 8) == 16
     assert chunk_rows(0, 1e-12, 2.0, 8) == MAX_STEPS * 8 == 65536 * 8
-    assert chunk_rows(0, 0.0, 2.0, 8) == 8
+    assert chunk_rows(0, 0.0, 2.0, 8) == 16

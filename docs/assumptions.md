@@ -180,6 +180,8 @@ When an assumption gets confirmed or overturned, move or edit it here.
   the self-signed certificate is generated with the `cryptography` package (same on Windows and the Mac).
 
 ## Assumed
+- **Smallest chunk is two batches** (not one), so a chunk is never the probe's size and the probe + previous-chunk
+  fit always has two distinct sizes; with a one-batch floor a slow device stays stuck at the floor. (Found in build step 3a.)
 - Weights are named as in `state_dict`, stored as float32.
 - The host serves chunks by sampling the dataset without replacement; an epoch ends when every sample has been served.
   Samples from a dropped device's chunk go back in the pool.

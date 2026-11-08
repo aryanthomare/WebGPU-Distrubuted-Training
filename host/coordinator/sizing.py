@@ -19,8 +19,11 @@ def fit_timing(probe: tuple[int, float], chunk: tuple[int, float] | None) -> tup
 
 
 def chunk_rows(fixed_s: float, per_sample_s: float, target_s: float, batch: int) -> int:
-    """Rows that fit in target_s, as whole batches, at least one batch and at most MAX_STEPS batches."""
+    """Rows that fit in target_s, as whole batches, at least two batches and at most MAX_STEPS batches.
+    The two-batch floor keeps every chunk a different size from the one-batch probe, so the next round's fit
+    can always separate fixed cost from per-sample cost (otherwise a slow device gets stuck at the floor)."""
+    floor = 2 * batch
     rows = (target_s - fixed_s) / per_sample_s if per_sample_s > 0 else math.nan
-    if not math.isfinite(rows) or rows < batch:
-        return batch
+    if not math.isfinite(rows) or rows < floor:
+        return floor
     return min(int(rows) // batch * batch, MAX_STEPS * batch)
