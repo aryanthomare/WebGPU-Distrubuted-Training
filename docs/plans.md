@@ -141,3 +141,5 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   criterion 3 (sizing within 20% from round 2) met from round 4 (see issues.md, M7).
 - [x] Build step 5a: live dashboard (M9) at `/dashboard`: devices with round time split GPU/network against the target,
   accuracy/loss/round-time/chunk charts, event feed, spiral decision boundary, QR join code, Stop button.
+- [x] Build step 5b: live verification against M3 (quick check every device every round, full replay of each device's
+  first round and of one device every 10 rounds); `verify` events, the dashboard's Verification column and feed.

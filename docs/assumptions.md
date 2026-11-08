@@ -203,6 +203,17 @@ When an assumption gets confirmed or overturned, move or edit it here.
   logged as research data. `python -m host.experiments.replay RUN_DIR` prints both.
 - **Dashboards also get per-step `losses` summarized** (`n_losses`, `last_loss`), by the same reasoning as the
   sample lists: 26k numbers per device per round on the LAN. `events.jsonl` keeps them.
+- **Live verification, build choices (5b):**
+  - Event: `verify` `{round, device, level: quick|join|periodic, steps, error, ok}`. `round` is the round whose work
+    was checked (a full check can finish during a later round). `error` is `null` when not finite, and then `ok` is false.
+  - Config: `verify_every` (K, default 10, 0 = off) and `verify_tolerance` (1e-4) in `[rounds]`; levels 1 and 2 are always on.
+  - "First joins" = the first round a device ID trains in this run. A resumed run checks every device again.
+  - Level 3 picks `sorted(devices with a result)[(round // K) % n]` in rounds divisible by K; a device that already
+    gets a join check that round isn't checked twice.
+  - Quick checks run inline (2 M3 steps). Full checks run on one worker thread off the event loop, one at a time.
+    A normal stop waits for queued checks before `run_end`; a force stop drops them.
+  - The dashboard shows the latest check and a count of failed ones per device. Its feed shows full checks and failed
+    quick checks (a passing quick check for every device every round would drown it).
 - **`python -m host.serve --max-rounds N`** overrides the config's `max_rounds` (tests use it).
 - Weights are named as in `state_dict`, stored as float32.
 - The host serves chunks by sampling the dataset without replacement; an epoch ends when every sample has been served.
