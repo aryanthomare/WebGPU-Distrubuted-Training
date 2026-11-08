@@ -6,6 +6,7 @@ import mimetypes
 import re
 from pathlib import Path
 
+import torch
 from aiohttp import WSMsgType, web
 
 from host.coordinator.netdevice import NetDevice
@@ -91,6 +92,8 @@ class Server:
         if list(weights) != list(ref) or any(weights[k].dtype != ref[k].dtype or weights[k].shape != ref[k].shape
                                              for k in ref):
             return reject(422, "tensors do not match the graph's params")
+        if any(w.is_floating_point() and not torch.isfinite(w).all() for w in weights.values()):
+            return reject(422, "weights contain NaN or infinity")
         wid = content_id(body)
         dev.accept_upload(rnd, weights, wid)
         return web.json_response({"id": wid})
@@ -105,7 +108,7 @@ class Server:
         elif msg.get("refusal") is not None:
             reason = msg["refusal"] if msg["refusal"] in REFUSALS else "bad_hello"
         if reason:
-            self._event("refused", device=did if isinstance(did, str) else None, reason=reason)
+            self._event("refused", device=did[:64] if isinstance(did, str) else None, reason=reason)
             await ws.send_json({"type": "welcome", "protocol": PROTOCOL, "accepted": False, "reason": reason})
             await ws.close()
             return None
@@ -120,7 +123,7 @@ class Server:
         if old is not None:  # same device reconnected: the old connection's pending phase fails
             self.by_token.pop(old.token, None)
             old.close()
-            await old.ws.close()
+            await old.ws.close(code=4001, message=b"replaced")  # 4001 tells a browser tab not to reconnect
         return dev
 
     async def _ws(self, request: web.Request) -> web.WebSocketResponse:

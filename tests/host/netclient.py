@@ -17,6 +17,7 @@ class NetClient:
         self.graph_id = self.ir = self.weights = None
         self.probe_rows = 0
         self.received: list[dict] = []
+        self.close_code = None
 
     def hello(self) -> dict:
         return {"type": "hello", "role": "device", "protocol": 1, "device_id": self.device_id, "name": self.name,
@@ -46,6 +47,7 @@ class NetClient:
                         await self.on_job(msg)
                     elif kind == "run_state" and msg.get("state") == "done":
                         break
+            self.close_code = self.ws.close_code
 
     async def get(self, oid: str) -> bytes:
         async with self.http.get(f"{self.base}/obj/{oid}", ssl=self.ssl) as r:

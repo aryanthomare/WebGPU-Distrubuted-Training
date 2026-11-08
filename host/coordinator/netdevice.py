@@ -20,7 +20,8 @@ def _rows(tensors: dict) -> int:
 class NetDevice:
     def __init__(self, device_id: str, name: str, hello: dict, ws, store, graph_id: str, log):
         self.device_id, self.name, self.hello = device_id, name, hello
-        self.gpu = hello.get("gpu")
+        gpu = hello.get("gpu")  # device-supplied: kept as short strings so logging it can never fail
+        self.gpu = {str(k)[:32]: str(v)[:200] for k, v in list(gpu.items())[:8]} if isinstance(gpu, dict) else None
         self.ws, self.store, self.graph_id, self.log = ws, store, graph_id, log
         self.token = secrets.token_hex(16)
         self.connected = True
@@ -68,7 +69,8 @@ class NetDevice:
         steps = rows // self._probe_rows
         reply, seconds = await self._exchange("result", rnd, {
             "type": "job", "round": rnd, "chunk_id": cid, "steps": steps, "hyper": hyper})
-        weights = self._uploads.pop(reply.get("weights_id"), None)
+        wid = reply.get("weights_id")
+        weights = self._uploads.pop(wid, None) if isinstance(wid, str) else None
         if weights is None:
             raise DeviceDropped(f"{self.device_id}: result names no upload of this device in round {rnd}")
         losses = reply.get("losses")

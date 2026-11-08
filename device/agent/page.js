@@ -36,6 +36,7 @@ worker.onmessage = ({ data: s }) => {
   else if (s.type === 'probe') { show('round', String(s.round)); show('probe', `loss ${s.loss.toFixed(4)} · ${s.gpu_ms.toFixed(1)} ms`); }
   else if (s.type === 'job') show('job', `${s.steps} steps · ${s.gpu_ms.toFixed(1)} ms · loss ${s.loss?.toFixed(4)}`);
   else if (s.type === 'error') log(`error (${s.code}): ${s.message}`);
+  else if (s.type === 'upload_failed') log(`round ${s.round}: result not accepted (${s.message})`);
 };
 worker.postMessage({ type: 'start', deviceId, name: nameInput.value });
 

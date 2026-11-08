@@ -62,7 +62,12 @@ async function connect() {
     if (msg.type === 'run_state' && msg.state === 'done') stopped = true;
     chain = chain.then(() => agent.handle(msg));
   };
-  ws.onclose = () => {
+  ws.onclose = (e) => {
+    if (e.code === 4001) { // the host replaced this connection: the same device ID connected from another tab
+      stopped = true;
+      post({ type: 'conn', text: 'closed: this device is connected from another tab' });
+      return;
+    }
     if (stopped) {
       post({ type: 'conn', text: 'closed' });
       return;

@@ -71,7 +71,14 @@ export class Agent {
     if (msg.round !== this.probedRound) return; // stale, or its probe failed: the host has dropped us this round
     const chunk = decodeTensorSet(await this.fetchVerified(msg.chunk_id));
     const { losses, steps, gpuMs } = await this.runtime.runChunk(chunk, msg.hyper);
-    const weightsId = await this.upload(msg.round, encodeTensorSet(await this.runtime.readWeights()));
+    let weightsId;
+    try {
+      weightsId = await this.upload(msg.round, encodeTensorSet(await this.runtime.readWeights()));
+    } catch (e) {
+      // the host refused it (e.g. we missed the deadline): it no longer wants this result; not a GPU fault
+      this.status({ type: 'upload_failed', round: msg.round, message: e.message });
+      return;
+    }
     const b = this.ir.batch_size;
     this.send({ type: 'result', round: msg.round, weights_id: weightsId, samples: b + steps * b, losses, gpu_ms: gpuMs });
     this.status({ type: 'job', round: msg.round, steps, gpu_ms: gpuMs, loss: losses.at(-1) });
