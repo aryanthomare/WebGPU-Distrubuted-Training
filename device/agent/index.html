@@ -21,6 +21,8 @@
   dt { color: var(--muted); }
   dd { margin: 0; overflow-wrap: anywhere; }
   .bad { color: var(--bad); } .good { color: var(--good); }
+  #keep-awake { font: inherit; padding: 4px 10px; margin-left: 6px; border-radius: 4px; border: 1px solid var(--line);
+    background: transparent; color: var(--fg); cursor: pointer; }
   #log { font: 12px/1.4 ui-monospace, monospace; white-space: pre-wrap; border-top: 1px solid var(--line);
     padding-top: 8px; max-height: 40vh; overflow: auto; color: var(--muted); }
 </style>
@@ -35,6 +37,7 @@
     <dt>Round</dt><dd id="round">–</dd>
     <dt>Last probe</dt><dd id="probe">–</dd>
     <dt>Last job</dt><dd id="job">–</dd>
+    <dt>Screen</dt><dd><span id="screen">starting…</span> <button id="keep-awake" type="button" hidden>Keep screen on</button></dd>
   </dl>
   <div id="log" aria-live="polite"></div>
 </main>

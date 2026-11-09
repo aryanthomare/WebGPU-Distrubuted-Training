@@ -78,9 +78,12 @@ const roundShown = (page) => page.evaluate(() => Number(document.querySelector('
 
 test('two Chrome clients train with the real host while the dashboard watches', { timeout: 240_000 }, async () => {
   const h = await startHost(['--once']);
-  await openPage(h, '', 'device 0');
+  const device0 = await openPage(h, '', 'device 0');
   await openPage(h, '', 'device 1');
   await waitFor(() => (h.out.match(/^joined: /mg) ?? []).length >= 2 || h.exitCode !== null, 30_000, () => `two joins:\n${h.out}`);
+  // keeping the screen on: headless Chrome may refuse the wake lock, so any real state will do
+  const screen = await device0.evaluate(() => document.querySelector('#screen')?.dataset.state ?? null);
+  assert.ok(['on', 'needs-tap', 'unsupported', 'released'].includes(screen), `screen state: ${screen}`);
   const dash = await openPage(h, 'dashboard', 'dashboard'); // opened mid-run: rebuilt from the snapshot's history
 
   let shown = 0; // round 3 has started, so rounds 1 and 2 are evaluated (two points per chart)

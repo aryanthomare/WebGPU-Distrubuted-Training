@@ -1,4 +1,6 @@
 // Device page: identity (kept in localStorage) and a status view. The agent and the GPU runtime run in worker.js.
+import { keepAwake } from './awake.js';
+
 const ID_KEY = 'wgdt-device-id';
 const NAME_KEY = 'wgdt-device-name';
 const store = {
@@ -39,6 +41,23 @@ worker.onmessage = ({ data: s }) => {
   else if (s.type === 'upload_failed') log(`round ${s.round}: result not accepted (${s.message})`);
 };
 worker.postMessage({ type: 'start', deviceId, name: nameInput.value });
+
+// keep the screen on so a phone's auto-lock doesn't drop it mid-round
+const SCREEN_TEXT = {
+  on: ['kept on. Keep this page open: training pauses if you leave it', 'good'],
+  released: ['page hidden: training pauses until you come back', ''],
+  'needs-tap': ['tap the button to keep the screen on', ''],
+  unsupported: ["can't keep the screen on in this browser: turn off Auto-Lock yourself", 'bad'],
+};
+const awake = keepAwake({ onChange: (state) => {
+  const [text, cls] = SCREEN_TEXT[state];
+  show('screen', text, cls);
+  $('screen').dataset.state = state;
+  $('keep-awake').hidden = state !== 'needs-tap';
+} });
+$('keep-awake').addEventListener('click', () => awake.tap());
+document.addEventListener('visibilitychange', () => log(document.visibilityState === 'visible'
+  ? 'page visible again' : 'page hidden: this round may be dropped'));
 
 nameInput.addEventListener('change', () => {
   const name = nameInput.value.trim();
