@@ -30,3 +30,14 @@ def test_store_content_ids_and_retention():
     s.put(b"w3", rnd=3)
     assert s.get(a) is None and s.get(b) == b"w2" and s.get(g) == b"graph"
     assert s.get("0" * 64) is None
+
+
+def test_store_put_cost_does_not_grow_with_what_it_holds():   # scaling simulation 2026-11-08: pruned on every put, O(N^2)
+    import time
+    s = ObjectStore()
+    old = [s.put(i.to_bytes(4, "little") + b"a", rnd=1) for i in range(6000)]
+    start = time.perf_counter()
+    new = [s.put(i.to_bytes(4, "little") + b"b", rnd=2) for i in range(6000)]
+    assert time.perf_counter() - start < 0.25           # scanning 6000+ entries on each put took about 1 s
+    s.put(b"next", rnd=3)
+    assert all(s.get(c) is None for c in old) and all(s.get(c) is not None for c in new)   # same retention as before
