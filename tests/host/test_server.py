@@ -8,6 +8,7 @@ import torch
 
 from host.coordinator.engine import Coordinator
 from host.encoding import encode_tensor_set
+from host.experiments.runlog import load_samples
 from netclient import NetClient
 from test_engine import _round_of, events
 from test_net import NET, start
@@ -81,9 +82,10 @@ def test_disconnect_mid_job(tmp_path):
     c, s = asyncio.run(run_with(CFG, tmp_path, [NetClient("", "dev-a"), CloseOnJob("", "dev-b")]))
     ev = events(s)
     assert [(e["device"], e["phase"]) for e in by_round(ev, "dropped", 2)] == [("dev-b", "train")]
-    returned = next(e for e in by_round(ev, "probe", 2) if e["device"] == "dev-b")["samples"] + \
-        next(e for e in by_round(ev, "job", 2) if e["device"] == "dev-b")["samples"]
-    served = by_round(ev, "probe", 3)[0]["samples"] + by_round(ev, "job", 3)[0]["samples"]
+    smp = lambda e: load_samples(s.run_dir, e)
+    returned = smp(next(e for e in by_round(ev, "probe", 2) if e["device"] == "dev-b")) + \
+        smp(next(e for e in by_round(ev, "job", 2) if e["device"] == "dev-b"))
+    served = smp(by_round(ev, "probe", 3)[0]) + smp(by_round(ev, "job", 3)[0])
     assert served[:len(returned)] == returned
     assert s.rounds == 3 and round_devices(ev, 3) == ["dev-a"]
 

@@ -68,8 +68,9 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
     - MNIST samples are 65–260× bigger than spiral's, so a few devices could saturate the link. Options to weigh before
       MNIST: u8 pixels, or caching the dataset on devices (changes the decided "host holds the full dataset").
 - Host work per device is serial and grows with N (same simulation).
-  - About 15 ms per device per round, mostly writing each job's sample list and each result's losses to
-    `events.jsonl` (about 15 MB per round at 64 devices). This delays the last job and the end of the round.
+  - Fixed by build step 5e: about 15 ms per device per round went to writing each job's sample list and each result's
+    losses into `events.jsonl` as JSON. They now go to binary files from a background thread: about 0.4 ms per device
+    on the event loop, and about 0.8 MB per device per round on disk instead of 1.3 MB.
   - Fixed (2026-11-08): the object store pruned by scanning every entry on each `put`, a cost growing with N²
     (0.26 s per round at 1024 devices). It now prunes once per round.
   - Fixing both keeps rounds near 2.5 s up to 512 devices and gives about 39× the 2-device throughput on gigabit

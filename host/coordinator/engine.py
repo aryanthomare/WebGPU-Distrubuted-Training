@@ -207,7 +207,7 @@ class Coordinator:
             p = await self._phase(lambda d=devs[did], i=probe_idx[did]: d.probe(r, self.ir, self.weights,
                                                                               self._batch(i), hyper), deadline)
             if not isinstance(p, str):
-                self.log.event("probe", device=did, samples=probe_idx[did].tolist(), loss=p.loss, seconds=p.seconds,
+                self.log.event("probe", device=did, samples=probe_idx[did], loss=p.loss, seconds=p.seconds,
                                gpu_ms=p.gpu_ms)
             return p
 
@@ -231,7 +231,7 @@ class Coordinator:
             probe_s = fixed + per * b if cfg.timing_override else p.seconds
             rows = chunk_rows(fixed, per, cfg.target_seconds - probe_s, b)
             chunk_idx[did] = self.pool.take(rows)
-            self.log.event("job", device=did, samples=chunk_idx[did].tolist(), steps=rows // b)
+            self.log.event("job", device=did, samples=chunk_idx[did], steps=rows // b)
 
         # train every surviving device at once
         tids = list(probes)

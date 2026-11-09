@@ -10,6 +10,7 @@ from host.coordinator.engine import build_run
 from host.coordinator.strategy import STRATEGIES, Result
 from host.coordinator.verify import rel_err
 from host.experiments.config import RunConfig
+from host.experiments.runlog import load_samples
 from host.interp import run_chunk
 
 
@@ -30,7 +31,7 @@ def replay(run_dir: Path, upto: int | None = None, start_round: int = 0,
         elif e["event"] == "round_start":
             rounds.append({})
         elif e["event"] in ("probe", "job"):
-            rounds[-1].setdefault(e["device"], {})[e["event"]] = e["samples"]
+            rounds[-1].setdefault(e["device"], {})[e["event"]] = load_samples(run_dir, e)
         elif e["event"] == "result":
             rounds[-1][e["device"]]["done"] = True
 

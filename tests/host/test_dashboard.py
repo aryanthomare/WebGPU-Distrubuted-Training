@@ -119,7 +119,7 @@ def test_snapshot_stays_small(tmp_path):                         # Review Focus 
         await asyncio.gather(*clients)
         dash = await Dash(base).open()
         size = len(json.dumps(dash.snapshot))
-        logged = len((c.log.dir / "events.jsonl").read_bytes())
+        logged = sum((c.log.dir / f).stat().st_size for f in ("events.jsonl", "samples.bin", "losses.bin"))  # 5e
         await dash.close()
         await server.close()
         return size, logged

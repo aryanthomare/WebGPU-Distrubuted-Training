@@ -110,3 +110,57 @@ def test_events_after_close_are_ignored(tmp_path):
     log.close()
     log.event("left", device="a")                         # a device disconnecting after the run
     assert lines(log) == []
+
+
+# ---- Task 2: the engine logs compact events; replay and the dashboard history read them ----
+from host.coordinator.engine import Coordinator
+from host.experiments.replay import replay
+from test_engine import BASE, devices
+
+
+def test_engine_log_is_compact_and_replays(tmp_path):
+    c = Coordinator(BASE, devices(), tmp_path)
+    s = c.run()
+    ev = [json.loads(line) for line in (s.run_dir / "events.jsonl").read_text().splitlines()]
+    assert not any("samples" in e or "losses" in e for e in ev)
+    assert all("samples_at" in e for e in ev if e["event"] in ("probe", "job"))
+    assert all("losses_at" in e for e in ev if e["event"] == "result")
+    replayed = replay(s.run_dir)
+    assert all(torch.equal(replayed[k], c.weights[k]) for k in c.weights)
+
+
+def test_replay_reads_an_old_style_log(tmp_path):
+    c = Coordinator(BASE, devices(), tmp_path)
+    s = c.run()
+    path = s.run_dir / "events.jsonl"
+    old = []
+    for e in (json.loads(line) for line in path.read_text().splitlines()):
+        if "samples_at" in e:
+            e["samples"] = load_samples(s.run_dir, e)
+            del e["samples_at"], e["n_samples"]
+        if "losses_at" in e:
+            e["losses"] = load_losses(s.run_dir, e)
+            del e["losses_at"], e["n_losses"], e["first_loss"], e["last_loss"]
+        old.append(json.dumps(e))
+    path.write_text("\n".join(old) + "\n")
+    (s.run_dir / "samples.bin").unlink()
+    (s.run_dir / "losses.bin").unlink()
+    replayed = replay(s.run_dir)
+    assert all(torch.equal(replayed[k], c.weights[k]) for k in c.weights)
+
+
+def test_attach_history_includes_queued_events(tmp_path, monkeypatch):
+    from host.coordinator.server import Server
+    from test_net import NET
+    real = RunLog._write
+
+    def slow(self, f, data):
+        time.sleep(0.2)
+        real(self, f, data)
+
+    monkeypatch.setattr(RunLog, "_write", slow)
+    c = Coordinator(NET, [], tmp_path, wait_for_devices=True)
+    c.log.event("stop_requested", source="test", force=False)
+    server = Server(c)
+    assert any(e["event"] == "stop_requested" for e in server.history)
+    c.log.close()
