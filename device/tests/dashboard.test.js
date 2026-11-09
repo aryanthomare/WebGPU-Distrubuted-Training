@@ -234,3 +234,14 @@ test('an upload counts as back from training (results arrive as one burst after 
   for (const d of ['a', 'b']) applyEvent(s, ev('result', { device: d, samples_trained: 88, n_losses: 10, last_loss: 0.5, seconds: 1.9, gpu_ms: 1500 }));
   assert.deepEqual([s.host.phase, s.host.of, back(s)], ['averaging', 2, 2]);
 });
+
+test('training counts every device whose probe came back from the first job on (Mac LAN test)', () => {
+  const s = fresh();
+  applyEvent(s, ev('round_start', { round: 1, epoch: 0, devices: ['a', 'b', 'c'] }));
+  for (const d of ['a', 'b', 'c']) applyEvent(s, ev('probe', { device: d, n_samples: 8, loss: 1, seconds: 0.1, gpu_ms: 50 }));
+  applyEvent(s, ev('dropped', { device: 'c', reason: 'deadline', phase: 'probe' }));
+  applyEvent(s, ev('job', { device: 'a', n_samples: 80, steps: 10 }));
+  assert.deepEqual([s.host.phase, s.host.of, back(s)], ['training', 2, 0]); // not "0 of 1" between the job messages
+  applyEvent(s, ev('job', { device: 'b', n_samples: 80, steps: 10 }));
+  assert.deepEqual([s.host.of, back(s)], [2, 0]);
+});

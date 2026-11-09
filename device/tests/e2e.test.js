@@ -102,6 +102,8 @@ test('two Chrome clients train with the real host while the dashboard watches', 
 
   assert.equal(await hostExit(h, 180_000), 0, h.out);
   assert.equal(await dash.evaluate(() => document.querySelector('#run-state')?.textContent), 'done');
+  await new Promise((r) => setTimeout(r, 1500)); // every packet is over 0.8 s after it starts (Mac LAN test: dots stuck at done)
+  assert.equal(await dash.locator('#live circle.packet, #live .packet-label').count(), 0, 'packets cleared after the run');
   assert.equal(await dash.evaluate(() => document.querySelector('#stop')?.disabled), true);
 
   const [runDir, ev] = runEvents(h);

@@ -42,7 +42,7 @@ export function initialState(snapshot) {
   const state = { run: { ...snapshot.run, epoch: null, startedT: null, endedT: null, accuracy: null, loss: null },
     devices: new Map(), rounds: [], feed: [], probes: {},
     // live map: the host's phase and the devices it still waits for in it; bytes down (host -> devices) and up
-    host: { phase: 'idle', of: 0, waiting: new Set() },
+    host: { phase: 'idle', of: 0, waiting: new Set(), probed: new Set() },
     bytes: { roundDown: 0, roundUp: 0, runDown: 0, runUp: 0 } };
   for (const e of snapshot.history ?? []) applyEvent(state, e);
   if (Array.isArray(snapshot.devices)) { // the snapshot knows who is connected now (an earlier session's devices aren't)
@@ -75,13 +75,13 @@ export function applyEvent(state, e) {
       Object.assign(state.run, { round: e.round, epoch: e.epoch });
       for (const id of e.devices) Object.assign(device(state, id), { status: 'probing', phaseT: e.t });
       state.probes = {};
-      state.host = { phase: 'probing', of: e.devices.length, waiting: new Set(e.devices) };
+      state.host = { phase: 'probing', of: e.devices.length, waiting: new Set(e.devices), probed: new Set() };
       Object.assign(state.bytes, { roundDown: 0, roundUp: 0 });
       state.rounds.push({ round: e.round, accuracy: null, loss: null, perDevice: {} });
       break;
     case 'probe':
       state.probes[e.device] = { seconds: e.seconds, gpu_ms: e.gpu_ms ?? null };
-      if (state.host.phase === 'probing') settle(state, e.device);
+      if (state.host.phase === 'probing') { settle(state, e.device); state.host.probed.add(e.device); }
       break;
     case 'sent':
       state.bytes.roundDown += e.bytes;
@@ -90,9 +90,11 @@ export function applyEvent(state, e) {
     case 'job': {
       const d = device(state, e.device);
       Object.assign(d, { status: 'training', steps: e.steps, rows: e.steps * state.run.batch_size, phaseT: e.t });
-      if (state.host.phase !== 'training') state.host = { phase: 'training', of: 0, waiting: new Set() };
-      state.host.waiting.add(e.device);
-      state.host.of += 1;
+      // every device whose probe came back gets a job, logged together: count them all from the first one on
+      if (state.host.phase !== 'training') {
+        const sent = new Set([...(state.host.probed ?? []), e.device]);
+        state.host = { phase: 'training', of: sent.size, waiting: sent, probed: new Set(sent) };
+      }
       if (round) round.perDevice[e.device] = { steps: e.steps, seconds: null };
       break;
     }
@@ -116,6 +118,7 @@ export function applyEvent(state, e) {
     }
     case 'dropped':
       Object.assign(device(state, e.device), { status: 'dropped', phaseT: e.t });
+      state.host.probed?.delete(e.device);
       settle(state, e.device);
       break;
     case 'joined':

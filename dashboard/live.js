@@ -77,7 +77,7 @@ export function summary(state) {
 // ---- the view ----
 const NS = 'http://www.w3.org/2000/svg';
 const W = 900, H = 380, CX = W / 2, CY = H / 2, R = 34, CIRC = 2 * Math.PI * R;
-const PACKET_MS = 800, FLASH_MS = 1200, TICK_MS = 250;
+const PACKET_MS = 800, FLASH_MS = 1200, TICK_MS = 250, DOT_SHIFT = 4, LABEL_SHIFT = 12;
 
 function el(tag, attrs, parent) {
   const e = document.createElementNS(NS, tag);
@@ -131,7 +131,9 @@ export function createLiveView(svg, { now = () => null, reducedMotion = false } 
       const dx = pos.x - CX, dy = pos.y - CY, len = Math.hypot(dx, dy);
       const tHost = Math.min(dx ? 80 / Math.abs(dx) : Infinity, dy ? 32 / Math.abs(dy) : Infinity);
       const at = (f) => ({ x: CX + dx * f, y: CY + dy * f });
-      nodes.set(id, { pos, spoke, g, ringEl, inner, sub, dot, lines, hostEdge: at(tHost), nodeEdge: at(1 - R / len), at });
+      const normal = { x: -dy / len, y: dx / len }; // down traffic on one side of the spoke, up on the other
+      nodes.set(id, { pos, spoke, g, ringEl, inner, sub, dot, lines, hostEdge: at(tHost), nodeEdge: at(1 - R / len), at,
+        normal });
     });
   }
 
@@ -178,8 +180,9 @@ export function createLiveView(svg, { now = () => null, reducedMotion = false } 
       }
       if (p.dot) {
         const a = p.dir === 'down' ? p.node.hostEdge : p.node.nodeEdge, z = p.dir === 'down' ? p.node.nodeEdge : p.node.hostEdge;
-        p.dot.setAttribute('cx', (a.x + (z.x - a.x) * f).toFixed(1));
-        p.dot.setAttribute('cy', (a.y + (z.y - a.y) * f).toFixed(1));
+        const side = p.dir === 'down' ? DOT_SHIFT : -DOT_SHIFT;
+        p.dot.setAttribute('cx', (a.x + (z.x - a.x) * f + p.node.normal.x * side).toFixed(1));
+        p.dot.setAttribute('cy', (a.y + (z.y - a.y) * f + p.node.normal.y * side).toFixed(1));
       }
     }
     svg.setAttribute('aria-label', summary(state));
@@ -223,14 +226,20 @@ export function createLiveView(svg, { now = () => null, reducedMotion = false } 
       for (const q of packets) { // one label per spoke and direction: the newest packet's (a round start sends several)
         if (q.node === node && q.dir === p.dir && q.text) { q.text.remove(); q.text = null; }
       }
-      const m = node.at(p.dir === 'down' ? 0.4 : 0.62); // down labels nearer the host, up nearer the device: no overlap
-      const text = el('text', { x: m.x, y: m.y - 8, class: `packet-label ${p.dir}` }, labelLayer);
+      // the label sits beside the spoke's middle: down labels on one side, up labels on the other
+      const side = p.dir === 'down' ? 1 : -1, n = node.normal, m = node.at(0.5);
+      const nx = n.x * side, ny = n.y * side;
+      const anchor = Math.abs(nx) < 0.3 ? 'middle' : nx > 0 ? 'start' : 'end';
+      const text = el('text', { x: m.x + nx * LABEL_SHIFT, y: m.y + ny * LABEL_SHIFT + (ny > 0.3 ? 8 : ny < -0.3 ? 0 : 4),
+        class: `packet-label ${p.dir}`, 'text-anchor': anchor }, labelLayer);
       text.textContent = p.label;
       const dot = reducedMotion ? null : el('circle', { r: p.small ? 3.5 : 6, class: `packet ${p.dir}`,
         cx: (p.dir === 'down' ? node.hostEdge : node.nodeEdge).x, cy: (p.dir === 'down' ? node.hostEdge : node.nodeEdge).y }, packetLayer);
       if (reducedMotion) node.spoke.classList.add('active');
       packets.push({ ...p, node, dot, text, start: performance.now() });
       schedule(true);
+      // animation frames stop in background tabs (and some headless pages): this timer still clears the packet
+      setTimeout(() => { if (state) { draw(); next(); } }, PACKET_MS + 50);
     },
   };
 }
