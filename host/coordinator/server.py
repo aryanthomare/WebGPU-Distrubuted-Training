@@ -40,6 +40,15 @@ def strip(event: dict) -> dict:
     return e
 
 
+@web.middleware
+async def _no_stale_pages(request: web.Request, handler):
+    """Pages and modules change between versions: browsers must check for a newer one (a quick 304 when unchanged).
+    Responses that set their own caching (content-addressed /obj downloads) keep it."""
+    response = await handler(request)
+    response.headers.setdefault("Cache-Control", "no-cache")
+    return response
+
+
 class Server:
     def __init__(self, coordinator, on_force_stop=None):
         """on_force_stop(): what a dashboard's stop(force=true) does; by default it cancels the current run's task
@@ -58,7 +67,7 @@ class Server:
         self._wake = asyncio.Event()  # set by new_run / continue / quit
         self.c = None
         self.attach(coordinator)
-        app = web.Application(client_max_size=64 * 2**20)  # the real cap is per upload: weights size + 10%
+        app = web.Application(client_max_size=64 * 2**20, middlewares=[_no_stale_pages])  # cap: per upload
         app.router.add_get("/", self._page)
         app.router.add_get("/obj/{id}", self._obj)
         app.router.add_post("/upload/{round}", self._upload)

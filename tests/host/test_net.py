@@ -61,3 +61,23 @@ def test_serves_page_modules_and_objects(tmp_path):
     assert page == (200, "text/html")
     assert js == (200, "text/javascript")
     assert missing == 404
+
+
+def test_pages_and_modules_are_never_served_stale(tmp_path):   # an iPhone kept running a cached device page
+    async def main():
+        c, server, base = await start(NET, tmp_path)
+        got = {}
+        async with aiohttp.ClientSession() as http:
+            for path in ("", "device/agent/page.js", "device/agent/awake.js", "dashboard", "dashboard/app.js"):
+                async with http.get(base + path) as r:
+                    got[path] = (r.status, r.headers.get("Cache-Control"))
+            async with http.get(base + "obj/" + server.wgdt.graph_id) as r:
+                got["obj"] = (r.status, r.headers.get("Cache-Control"))
+        c.stop()
+        await c.run_async()
+        await server.close()
+        return got
+
+    got = asyncio.run(main())
+    assert {k: v for k, v in got.items() if k != "obj"} == {k: (200, "no-cache") for k in got if k != "obj"}
+    assert got["obj"] == (200, "public, max-age=31536000, immutable")   # content-addressed: cached for good
