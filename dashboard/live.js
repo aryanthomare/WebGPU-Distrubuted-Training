@@ -115,7 +115,7 @@ export function createLiveView(svg, { now = () => null, reducedMotion = false } 
     const ids = [...state.devices.keys()];
     layout(ids.length, W, H).forEach((pos, i) => {
       const id = ids[i];
-      const spoke = el('line', { x1: CX, y1: CY, x2: pos.x, y2: pos.y, class: 'spoke', 'data-device': id }, spokes);
+      const spoke = el('line', { class: 'spoke', 'data-device': id }, spokes);
       const g = el('g', { class: 'node', 'data-device': id }, nodeLayer);
       el('circle', { cx: pos.x, cy: pos.y, r: R, class: 'base' }, g);
       const ringEl = el('circle', { cx: pos.x, cy: pos.y, r: R, class: 'ring', transform: `rotate(-90 ${pos.x} ${pos.y})` }, g);
@@ -131,6 +131,8 @@ export function createLiveView(svg, { now = () => null, reducedMotion = false } 
       const dx = pos.x - CX, dy = pos.y - CY, len = Math.hypot(dx, dy);
       const tHost = Math.min(dx ? 80 / Math.abs(dx) : Infinity, dy ? 32 / Math.abs(dy) : Infinity);
       const at = (f) => ({ x: CX + dx * f, y: CY + dy * f });
+      const ends = [at(tHost), at(1 - R / len)]; // the spoke stops at the host box and the circle (Mac LAN test)
+      Object.entries({ x1: ends[0].x, y1: ends[0].y, x2: ends[1].x, y2: ends[1].y }).forEach(([k, v]) => spoke.setAttribute(k, v));
       const normal = { x: -dy / len, y: dx / len }; // down traffic on one side of the spoke, up on the other
       nodes.set(id, { pos, spoke, g, ringEl, inner, sub, dot, lines, hostEdge: at(tHost), nodeEdge: at(1 - R / len), at,
         normal });
