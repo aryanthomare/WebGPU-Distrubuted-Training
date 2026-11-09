@@ -221,3 +221,16 @@ test('device phase timing', () => {
   applyEvent(s, ev('result', { device: 'a', samples_trained: 88, n_losses: 10, last_loss: 0.5, seconds: 2, gpu_ms: 1500 }));
   assert.equal(d.secPerStep, 0.2);
 });
+
+test('an upload counts as back from training (results arrive as one burst after everyone is done)', () => {
+  const s = fresh();
+  applyEvent(s, ev('round_start', { round: 1, epoch: 0, devices: ['a', 'b'] }));
+  for (const d of ['a', 'b']) applyEvent(s, ev('probe', { device: d, n_samples: 8, loss: 1, seconds: 0.1, gpu_ms: 50 }));
+  for (const d of ['a', 'b']) applyEvent(s, ev('job', { device: d, n_samples: 80, steps: 10 }));
+  applyEvent(s, ev('uploaded', { device: 'a', round: 1, bytes: 30 }));
+  assert.deepEqual([s.host.phase, back(s)], ['training', 1]);
+  applyEvent(s, ev('uploaded', { device: 'b', round: 1, bytes: 30 }));
+  assert.equal(s.host.phase, 'averaging');
+  for (const d of ['a', 'b']) applyEvent(s, ev('result', { device: d, samples_trained: 88, n_losses: 10, last_loss: 0.5, seconds: 1.9, gpu_ms: 1500 }));
+  assert.deepEqual([s.host.phase, s.host.of, back(s)], ['averaging', 2, 2]);
+});

@@ -126,6 +126,9 @@ When an assumption gets confirmed or overturned, move or edit it here.
     with the byte size of the objects the message points to (spec/protocol.md, Dashboard). The packet animates when
     the message is sent, not when the download ends: devices fetch at once, so it is close (real download logging
     was considered and not chosen: it needs a protocol change on `GET /obj`).
+  - **Real time (build choice, 5d review):** each `probe` event is logged as its device answers (so `events.jsonl`
+    lists a round's probes in arrival order, not device-ID order); in training a device counts as back on its
+    `uploaded` event, since results are logged together once every device is done.
   - **Reload / opening mid-run:** the map is rebuilt from the history (phases, totals); only live events animate.
   - **Reduced motion:** no moving dots; the spoke highlights briefly and the label still shows. The devices table
     stays the text equivalent; the map has an `aria-label` summary.

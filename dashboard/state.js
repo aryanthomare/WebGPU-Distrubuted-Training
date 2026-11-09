@@ -100,6 +100,8 @@ export function applyEvent(state, e) {
       Object.assign(device(state, e.device), { status: 'uploading', phaseT: e.t, uploadedRound: e.round });
       state.bytes.roundUp += e.bytes;
       state.bytes.runUp += e.bytes;
+      // the upload is logged as it arrives; results come as one burst once every device is done
+      if (state.host.phase === 'training') settle(state, e.device);
       break;
     case 'result': {
       const d = device(state, e.device);
