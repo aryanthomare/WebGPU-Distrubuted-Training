@@ -329,3 +329,30 @@ def test_resume_refuses_changed_server_optimizer(tmp_path):
 def test_fedavg_writes_no_optimizer_file(tmp_path):
     s = Coordinator(BASE, devices(), tmp_path).run()
     assert not list((s.run_dir / "checkpoints").glob("opt-round-*"))
+
+
+def test_fedopt_replay_reproduces_run(tmp_path):
+    from host.experiments.replay import replay
+    devs = [SimDevice("a", 0.05, 1e-3), SimDevice("b", 0.05, 1e-3, drop_rounds={2}, drop_phase="train")]
+    c = Coordinator(replace(BASE, min_devices=1, strategy="fedopt", server_optimizer="yogi"), devs, tmp_path)
+    s = c.run()
+    replayed = replay(s.run_dir)
+    assert all(torch.equal(replayed[k], c.weights[k]) for k in c.weights)
+
+
+def test_fedopt_crash_resume_replay(tmp_path):
+    from host.experiments.replay import replay
+    cfg = replace(BASE, max_rounds=4, checkpoint_every=2, strategy="fedopt", server_optimizer="momentum")
+    c1 = Coordinator(cfg, [CrashingDevice("a", 0.05, 1e-3), SimDevice("b", 0.05, 1e-3)], tmp_path)
+    with pytest.raises(RuntimeError):
+        c1.run()
+    c2 = Coordinator(cfg, devices(), tmp_path, resume_from=c1.log.dir)
+    c2.run()
+    replayed = replay(c1.log.dir)
+    assert all(torch.equal(replayed[k], c2.weights[k]) for k in c2.weights)
+
+
+def test_fedopt_compare_per_round_is_exact(tmp_path):
+    from host.experiments.replay import compare
+    s = Coordinator(replace(ADAM, checkpoint_every=1, max_rounds=3), devices(), tmp_path).run()
+    assert compare(s.run_dir)["per_round"] == {"1": 0.0, "2": 0.0, "3": 0.0}

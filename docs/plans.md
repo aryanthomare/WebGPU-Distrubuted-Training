@@ -149,3 +149,5 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   health dots, bytes moved; new `sent` event).
 - [x] Build step 5e: compact run log (sample indices and losses in binary files, written by a background thread);
   the object store prunes once per round.
+- [x] Server-side optimizers (`strategy = "fedopt"`: sgd, momentum, adam, yogi); state saved in checkpoints,
+  restored on resume and replay.

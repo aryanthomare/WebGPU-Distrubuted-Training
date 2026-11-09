@@ -68,6 +68,8 @@ When an assumption gets confirmed or overturned, move or edit it here.
   - Built now, proven later: the MNIST CNN benchmark compares `fedavg`, `momentum`, `adam` and `yogi` (time to
     target accuracy, final accuracy, several device counts and seeds). On spiral FedAvg already reaches about 98–99%
     in 3 rounds with IID chunks, so no gain is expected there.
+  - Built 2026-11-08. Config refuses `fedopt` without `server_optimizer`, any `server_*` key the chosen optimizer
+    doesn't use, and `server_*` keys under `fedavg` (a typo can't silently do nothing).
 - **Reproducibility = record and replay.** Every run logs exactly what happened: which samples went to which
   device each round, chunk sizes, dropoffs, plus seed, torch version and device info. A replay mode re-runs
   that schedule in Python with M3 (no browsers) and should reach the same final weights within GPU rounding.
