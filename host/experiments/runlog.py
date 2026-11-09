@@ -1,10 +1,16 @@
-"""M11 run log: runs/<time>-<name>/ with config.json, events.jsonl (flushed per event) and checkpoints/."""
+"""M11 run log: runs/<time>-<name>/ with config.json, events.jsonl, checkpoints/, and the per-sample and per-step
+lists in samples.bin (int32) and losses.bin (float32), little-endian, appended in order. Events point into them with
+samples_at / losses_at = [offset, count] in elements. One background thread writes everything in order, so logging
+never waits for the disk; flush() and close() wait for it (docs/assumptions.md, "Compact run log")."""
 import json
+import queue
 import subprocess
+import threading
 import time
 from dataclasses import asdict
 from pathlib import Path
 
+import numpy as np
 import torch
 
 from host.encoding import decode_tensor_set, encode_tensor_set
@@ -33,17 +39,69 @@ class RunLog:
             meta = asdict(cfg) | {"torch_version": torch.__version__.split("+")[0], "git_commit": _git_commit()}
             (run_dir / "config.json").write_text(json.dumps(meta, indent=1) + "\n", encoding="utf-8")
         self.dir = Path(run_dir)
-        self._events = open(self.dir / "events.jsonl", "a", encoding="utf-8")
-        self.listeners: list = []  # called with each event dict after it is written (terminal now, dashboard later)
+        self._events = open(self.dir / "events.jsonl", "ab")
+        self._samples = open(self.dir / "samples.bin", "ab")
+        self._losses = open(self.dir / "losses.bin", "ab")
+        # offsets in elements, counted here (the caller's thread); a reopened run continues after what is there
+        self._n_samples = self._samples.tell() // 4
+        self._n_losses = self._losses.tell() // 4
+        self._closed = False
+        self._error: BaseException | None = None
+        self._queue: queue.Queue = queue.Queue()
+        self._writer = threading.Thread(target=self._drain, name="runlog-writer", daemon=True)
+        self._writer.start()
+        self.listeners: list = []  # called with each event dict as it is logged (terminal, dashboards)
 
-    def event(self, kind: str, **fields) -> None:
-        if self._events.closed:  # the run has ended; devices disconnecting afterwards aren't part of it
+    def event(self, kind: str, *, samples=None, losses=None, **fields) -> None:
+        """Log one event. samples (indices) and losses (per step) go to the binary files; the event points at them."""
+        if self._closed:  # the run has ended; devices disconnecting afterwards aren't part of it
             return
+        self._raise_error()
         e = {"event": kind, "t": round(time.time(), 3), **fields}
-        self._events.write(json.dumps(e, allow_nan=False) + "\n")
-        self._events.flush()
+        items = []
+        if samples is not None:
+            data = torch.as_tensor(samples).numpy().astype("<i4").tobytes()
+            e |= {"n_samples": len(data) // 4, "samples_at": [self._n_samples, len(data) // 4]}
+            self._n_samples += len(data) // 4
+            items.append((self._samples, data))
+        if losses is not None:
+            data = np.asarray(losses, dtype="<f4").tobytes()
+            e |= {"n_losses": len(losses), "first_loss": losses[0] if losses else None,
+                  "last_loss": losses[-1] if losses else None, "losses_at": [self._n_losses, len(losses)]}
+            self._n_losses += len(losses)
+            items.append((self._losses, data))
+        line = (json.dumps(e, allow_nan=False) + "\n").encode()  # here, so a NaN raises where it is logged
+        for item in [*items, (self._events, line)]:  # a list's bytes before the event that points at them
+            self._queue.put(item)
         for listener in self.listeners:
             listener(e)
+
+    def _write(self, f, data: bytes) -> None:
+        f.write(data)
+        f.flush()
+
+    def _drain(self) -> None:
+        while True:
+            item = self._queue.get()
+            try:
+                if item is None:
+                    return
+                if self._error is None:  # after a failure nothing more is written; the error is raised to the caller
+                    self._write(*item)
+            except BaseException as err:  # noqa: BLE001 - handed to the caller's thread
+                self._error = err
+            finally:
+                self._queue.task_done()
+
+    def _raise_error(self) -> None:
+        if self._error is not None:
+            raise self._error
+
+    def flush(self) -> None:
+        """Return once everything logged so far is on disk (raises a write error from the background thread)."""
+        if not self._closed:
+            self._queue.join()
+        self._raise_error()
 
     def checkpoint(self, rnd: int, weights: dict[str, torch.Tensor], state: dict) -> None:
         stem = self.dir / "checkpoints" / f"round-{rnd:05d}"
@@ -59,4 +117,31 @@ class RunLog:
                 json.loads(found[-1].read_text(encoding="utf-8")))
 
     def close(self) -> None:
-        self._events.close()
+        """Wait for everything queued, stop the writer and close the files; raises a write error if there was one."""
+        if self._closed:
+            return
+        self._closed = True
+        self._queue.put(None)
+        self._writer.join()
+        for f in (self._events, self._samples, self._losses):
+            f.close()
+        self._raise_error()
+
+
+def _load(run_dir: Path, event: dict, name: str, file: str, dtype: str) -> list:
+    if name in event:  # a log from before build step 5e
+        return list(event[name])
+    offset, count = event[f"{name}_at"]
+    with open(Path(run_dir) / file, "rb") as f:
+        f.seek(offset * 4)
+        return np.frombuffer(f.read(count * 4), dtype=dtype).tolist()
+
+
+def load_samples(run_dir: Path, event: dict) -> list[int]:
+    """A probe or job event's sample indices (from samples.bin, or the event itself in an older log)."""
+    return _load(run_dir, event, "samples", "samples.bin", "<i4")
+
+
+def load_losses(run_dir: Path, event: dict) -> list[float]:
+    """A result event's per-step losses (from losses.bin, or the event itself in an older log)."""
+    return _load(run_dir, event, "losses", "losses.bin", "<f4")

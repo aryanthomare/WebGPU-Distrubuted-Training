@@ -29,6 +29,7 @@ def test_runlog_writes_folder_events_and_checkpoints(tmp_path):
     assert conf["name"] == "spiral-sim" and "torch_version" in conf
     log.event("round_start", round=1)
     log.event("eval", round=1, accuracy=0.5)
+    log.flush()  # written by a background thread (build step 5e)
     lines = [json.loads(line) for line in (log.dir / "events.jsonl").read_text().splitlines()]
     assert [e["event"] for e in lines] == ["round_start", "eval"] and lines[1]["accuracy"] == 0.5
     weights = {"w": torch.arange(3, dtype=torch.float32)}
