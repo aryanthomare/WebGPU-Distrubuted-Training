@@ -42,7 +42,10 @@ class RunLog:
         self._events = open(self.dir / "events.jsonl", "ab")
         self._samples = open(self.dir / "samples.bin", "ab")
         self._losses = open(self.dir / "losses.bin", "ab")
-        # offsets in elements, counted here (the caller's thread); a reopened run continues after what is there
+        # offsets in elements, counted here (the caller's thread); a reopened run continues after what is there.
+        # A crash or a full disk can leave part of an element at the end: pad it out so offsets stay aligned.
+        for f in (self._samples, self._losses):
+            f.write(bytes(1) * (-f.tell() % 4))
         self._n_samples = self._samples.tell() // 4
         self._n_losses = self._losses.tell() // 4
         self._closed = False
@@ -104,6 +107,7 @@ class RunLog:
         self._raise_error()
 
     def checkpoint(self, rnd: int, weights: dict[str, torch.Tensor], state: dict) -> None:
+        self.flush()  # a checkpoint on disk means every event before it is too (resume and replay rely on it)
         stem = self.dir / "checkpoints" / f"round-{rnd:05d}"
         stem.with_suffix(".wgts").write_bytes(encode_tensor_set(weights))
         stem.with_suffix(".json").write_text(json.dumps(state) + "\n", encoding="utf-8")

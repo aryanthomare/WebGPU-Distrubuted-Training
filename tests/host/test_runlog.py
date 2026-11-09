@@ -100,6 +100,7 @@ def test_write_error_is_raised(tmp_path, monkeypatch):
     log.event("eval", round=1)
     with pytest.raises(OSError, match="disk full"):
         log.flush()
+    with pytest.raises(OSError, match="disk full"):   # final review: event() itself raises it too
         log.event("eval", round=2)
     with pytest.raises(OSError, match="disk full"):
         log.close()
@@ -164,3 +165,32 @@ def test_attach_history_includes_queued_events(tmp_path, monkeypatch):
     server = Server(c)
     assert any(e["event"] == "stop_requested" for e in server.history)
     c.log.close()
+
+
+# ---- final review fixes ----
+def test_checkpoint_is_written_after_the_events_before_it(tmp_path, monkeypatch):   # Important 1
+    real = RunLog._write
+
+    def slow(self, f, data):
+        time.sleep(0.1)
+        real(self, f, data)
+
+    monkeypatch.setattr(RunLog, "_write", slow)
+    log = RunLog(tmp_path, CFG)
+    for r in range(3):
+        log.event("round_start", round=r)
+    log.checkpoint(2, {"w": torch.zeros(1)}, {"round": 2})
+    assert [e["round"] for e in lines(log)] == [0, 1, 2]   # on disk before the checkpoint that covers them
+    log.close()
+
+
+def test_reopen_after_a_torn_write_keeps_pointers_right(tmp_path):                   # Important 2
+    log = RunLog(tmp_path, CFG)
+    log.event("job", device="a", samples=torch.tensor([1, 2]), steps=1)
+    log.close()
+    with open(log.dir / "samples.bin", "ab") as f:
+        f.write(bytes([7, 0]))                                # half an int32 left by a crash or a full disk
+    again = RunLog(tmp_path, CFG, run_dir=log.dir)
+    again.event("job", device="a", samples=torch.tensor([3, 4, 5]), steps=1)
+    again.close()
+    assert [load_samples(log.dir, e) for e in lines(again)] == [[1, 2], [3, 4, 5]]
