@@ -90,6 +90,10 @@ test('two Chrome clients train with the real host while the dashboard watches', 
   }
   assert.ok(shown >= 3,`dashboard round ${shown}:\n${h.out}`);
   assert.equal(await dash.locator('tr[data-device]').count(), 2);
+  assert.equal(await dash.locator('#live g.node').count(), 2); // the live map: one node per device
+  const totals = await dash.evaluate(() => ({ ...document.querySelector('#live-totals')?.dataset }));
+  assert.ok(Number(totals.runDown) > 0 && Number(totals.runUp) > 0, `live totals: ${JSON.stringify(totals)}`);
+  assert.match(await dash.evaluate(() => document.querySelector('#live svg')?.getAttribute('aria-label') ?? ''), /^Host /);
   const points = await dash.evaluate(() => document.querySelector('#chart-accuracy polyline')?.getAttribute('points')?.trim().split(/\s+/).length ?? 0);
   assert.ok(points >= 2, `accuracy chart has ${points} points`);
   assert.equal(await dash.locator('#view canvas').count(), 1);
@@ -173,6 +177,7 @@ test('New run from the dashboard restarts with the same Chrome clients', { timeo
   }
   const points = await dash.evaluate(() => document.querySelector('#chart-accuracy polyline')?.getAttribute('points')?.trim().split(/\s+/).length ?? 0);
   assert.equal(points, 2, 'the dashboard shows only run 2');
+  assert.equal(await dash.locator('#live g.node').count(), 2, 'the live map rebuilt for run 2');
   h.proc.kill();
   assert.notEqual(await hostExit(h, 10_000), 'timeout');
 });

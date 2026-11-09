@@ -1,6 +1,7 @@
 // Dashboard wiring: one WebSocket to the host (spec/protocol.md, "Dashboard"), state from dashboard/state.js,
 // rendering at most once per animation frame.
 import { lineChart } from './charts.js';
+import { createLiveView } from './live.js';
 import { applyEvent, applyRunState, initialState } from './state.js';
 
 const RECONNECT_MS = 2000;
@@ -9,6 +10,11 @@ let state = null, ws = null, connected = false, frame = 0;
 let lastT = null, lastArrival = 0; // host clock of the latest event, and when it arrived here (clocks may differ)
 let roundsTyped = false; // the user edited the Continue box: keep their value until the next run's snapshot
 let restartSent = false; // New run / Continue was sent: both stay disabled until the next run's snapshot
+
+// host clock of now: the latest event's time plus how long ago it arrived here (null before any event)
+const hostNow = () => (lastT == null ? null : lastT + (Date.now() - lastArrival) / 1000);
+const live = createLiveView($('#live svg'), { now: hostNow,
+  reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches });
 
 function schedule() {
   if (!frame) frame = requestAnimationFrame(() => { frame = 0; render(); });
@@ -33,6 +39,7 @@ function connect() {
       applyEvent(state, msg.event);
       lastT = msg.event.t;
       lastArrival = Date.now();
+      live.pulse(msg.event); // live events only: the snapshot's history never animates
       if (msg.event.event === 'eval') fetchView();
     } else if (msg.type === 'run_state') {
       applyRunState(state, msg);
@@ -96,7 +103,7 @@ const fmtS = (s) => (s == null ? '–' : `${s.toFixed(2)} s`);
 function elapsed() {
   const r = state.run;
   if (r.startedT == null) return '–';
-  const now = r.endedT ?? (lastT == null ? r.startedT : lastT + (Date.now() - lastArrival) / 1000);
+  const now = r.endedT ?? hostNow() ?? r.startedT;
   const s = Math.max(0, Math.round(now - r.startedT));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
@@ -223,6 +230,7 @@ function render() {
   renderDevices();
   renderFeed();
   renderCharts();
+  live.render(state);
 }
 
 $('#stop').addEventListener('click', () => {

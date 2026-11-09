@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { fmtBytes, health, hostLabel, layout, packetFor, ring, summary } from '../../dashboard/live.js';
+import { fmtBytes, gpuShort, health, hostLabel, layout, packetFor, ring, summary } from '../../dashboard/live.js';
 
 const near = (a, b) => Math.abs(a - b) < 1e-9;
 const dev = (fields = {}) => ({ id: 'a', name: 'Mac', status: 'idle', connected: true, steps: null, roundS: null,
@@ -73,4 +73,12 @@ test('summary names the host phase and every device', () => {
   const s = st({}, { phase: 'probing', of: 2, waiting: new Set(['b']) },
     [dev({ id: 'a', name: 'Mac', status: 'training' }), dev({ id: 'b', name: 'PC', status: 'probing' })]);
   assert.equal(summary(s), 'Host probing · 1 of 2 back. 2 devices: Mac training, PC probing.');
+});
+
+test('gpuShort: the GPU without its vendor prefix, for inside the circle', () => {
+  assert.equal(gpuShort({ name: 'PC', gpu: { vendor: 'nvidia', description: 'NVIDIA GeForce RTX 5080' } }), 'RTX 5080');
+  assert.equal(gpuShort({ name: 'Mac', gpu: { vendor: 'apple', description: 'Apple M4' } }), 'M4');
+  assert.equal(gpuShort({ name: 'PC', gpu: { vendor: 'nvidia', description: '' } }), 'nvidia');
+  assert.equal(gpuShort({ name: 'headless', gpu: null }), 'headless');
+  assert.equal(gpuShort({ name: 'x', gpu: { vendor: 'amd', description: 'AMD Radeon RX 7900 XTX Extreme' } }), 'RX 7900 X…');
 });

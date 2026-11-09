@@ -31,6 +31,13 @@ export function ring(d, round, now) {
   return { kind: 'none', progress: null };
 }
 
+/** A short label for inside a device's circle: its GPU without the vendor prefix, else the vendor, else its name. */
+export function gpuShort(d) {
+  const desc = (d.gpu?.description ?? '').replace(/^(NVIDIA|AMD|Intel(\(R\))?|Apple)\s+(GeForce\s+|Radeon\s+)?/i, '');
+  const s = desc || d.gpu?.vendor || d.name;
+  return s.length > 10 ? `${s.slice(0, 9)}…` : s;
+}
+
 export function fmtBytes(n) {
   if (n < 1000) return `${n} B`;
   if (n < 1e6) return `${(n / 1000).toFixed(1)} KB`;
@@ -65,4 +72,165 @@ export function summary(state) {
   const ds = [...state.devices.values()];
   const list = ds.map((d) => `${d.name} ${d.connected === false ? 'disconnected' : d.status}`).join(', ');
   return `Host ${hostLabel(state)}. ${ds.length} device${ds.length === 1 ? '' : 's'}${ds.length ? `: ${list}` : ''}.`;
+}
+
+// ---- the view ----
+const NS = 'http://www.w3.org/2000/svg';
+const W = 900, H = 380, CX = W / 2, CY = H / 2, R = 34, CIRC = 2 * Math.PI * R;
+const PACKET_MS = 800, FLASH_MS = 1200, TICK_MS = 250;
+
+function el(tag, attrs, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs ?? {})) e.setAttribute(k, v);
+  parent?.append(e);
+  return e;
+}
+
+const s1 = (v) => (v == null ? '–' : v.toFixed(1));
+
+/**
+ * Draw the live map into `svg`. now() is the host-clock estimate in seconds (or null); render(state) redraws from the
+ * dashboard state; pulse(event) animates a live event (never call it for the snapshot's history).
+ */
+export function createLiveView(svg, { now = () => null, reducedMotion = false } = {}) {
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.replaceChildren();
+  const spokes = el('g', {}, svg);
+  const host = el('g', { id: 'live-host' }, svg);
+  el('rect', { x: CX - 80, y: CY - 32, width: 160, height: 64, rx: 10, class: 'host-box' }, host);
+  el('text', { x: CX, y: CY - 8, class: 'host-title' }, host).textContent = 'HOST';
+  const hostText = el('text', { x: CX, y: CY + 12, class: 'host-label' }, host);
+  const nodeLayer = el('g', {}, svg), packetLayer = el('g', {}, svg), labelLayer = el('g', {}, svg);
+  const totals = el('text', { id: 'live-totals', x: W - 12, y: 20 }, svg);
+
+  let state = null, key = null, timer = 0, timerIsFrame = false;
+  const nodes = new Map(); // device id -> its elements and position
+  const packets = [];
+
+  function build() {
+    spokes.replaceChildren();
+    nodeLayer.replaceChildren();
+    for (const p of packets.splice(0)) { p.dot?.remove(); p.text?.remove(); }
+    nodes.clear();
+    const ids = [...state.devices.keys()];
+    layout(ids.length, W, H).forEach((pos, i) => {
+      const id = ids[i];
+      const spoke = el('line', { x1: CX, y1: CY, x2: pos.x, y2: pos.y, class: 'spoke', 'data-device': id }, spokes);
+      const g = el('g', { class: 'node', 'data-device': id }, nodeLayer);
+      el('circle', { cx: pos.x, cy: pos.y, r: R, class: 'base' }, g);
+      const ringEl = el('circle', { cx: pos.x, cy: pos.y, r: R, class: 'ring', transform: `rotate(-90 ${pos.x} ${pos.y})` }, g);
+      const inner = el('text', { x: pos.x, y: pos.y - 2, class: 'inner' }, g);
+      const sub = el('text', { x: pos.x, y: pos.y + 11, class: 'inner-sub' }, g);
+      const dot = el('circle', { cx: pos.x + R * 0.72, cy: pos.y - R * 0.72, r: 6, class: 'health' }, g);
+      // text on the side facing the host, so it stays inside the panel
+      const left = pos.x > CX + 1;
+      const tx = left ? pos.x - R - 10 : pos.x + R + 10;
+      const lines = [-10, 4, 18].map((dy, k) => el('text', { x: tx, y: pos.y + dy, class: k ? 'line sub' : 'line',
+        'text-anchor': left ? 'end' : 'start' }, g));
+      // packets run from the host box's edge to the circle's edge
+      const dx = pos.x - CX, dy = pos.y - CY, len = Math.hypot(dx, dy);
+      const tHost = Math.min(dx ? 80 / Math.abs(dx) : Infinity, dy ? 32 / Math.abs(dy) : Infinity);
+      const at = (f) => ({ x: CX + dx * f, y: CY + dy * f });
+      nodes.set(id, { pos, spoke, g, ringEl, inner, sub, dot, lines, hostEdge: at(tHost), nodeEdge: at(1 - R / len), at });
+    });
+  }
+
+  function anyTraining() {
+    for (const d of state.devices.values()) if (d.status === 'training') return true;
+    return false;
+  }
+
+  function draw() {
+    const t = now(), r = state.run, b = state.bytes;
+    hostText.textContent = hostLabel(state);
+    totals.textContent = `round ${r.round}  ↓ ${fmtBytes(b.roundDown)}  ↑ ${fmtBytes(b.roundUp)}     run  ↓ ${fmtBytes(b.runDown)}  ↑ ${fmtBytes(b.runUp)}`;
+    totals.dataset.runDown = String(b.runDown);
+    totals.dataset.runUp = String(b.runUp);
+    for (const [id, n] of nodes) {
+      const d = state.devices.get(id);
+      const rg = ring(d, r.round, t);
+      n.ringEl.dataset.kind = rg.kind;
+      n.ringEl.classList.toggle('spin', rg.kind === 'training' && rg.progress == null);
+      n.ringEl.setAttribute('stroke-dasharray', rg.kind === 'training'
+        ? `${(CIRC * (rg.progress ?? 0.25)).toFixed(1)} ${CIRC.toFixed(1)}` : rg.kind === 'probing' ? '6 5' : 'none');
+      n.dot.dataset.health = health(d, r.target_seconds);
+      n.g.classList.toggle('gone', !d.connected);
+      n.spoke.dataset.dropped = String(d.status === 'dropped');
+      n.inner.textContent = gpuShort(d);
+      n.sub.textContent = d.status === 'training' && d.steps ? `${d.steps.toLocaleString()} steps` : '';
+      const phase = !d.connected ? 'disconnected' : rg.kind === 'uploaded' ? 'done this round' : d.status;
+      n.lines[0].textContent = `${d.name} · ${phase}`;
+      n.lines[1].textContent = d.roundS == null ? 'no round yet'
+        : `last round ${s1(d.roundS)} s: GPU ${s1(d.gpuS)} · other ${s1(d.netS)}`;
+      const v = d.verify;
+      n.lines[2].textContent = v ? `${v.ok ? '✓' : '✗'} checked ${v.error == null ? 'NaN' : v.error.toExponential(1)}` : '';
+      n.lines[2].classList.toggle('fail', v?.ok === false);
+    }
+    const ms = performance.now();
+    for (let i = packets.length - 1; i >= 0; i--) {
+      const p = packets[i], f = (ms - p.start) / PACKET_MS;
+      if (f >= 1) {
+        p.dot?.remove();
+        p.text?.remove();
+        p.node.spoke.classList.remove('active');
+        packets.splice(i, 1);
+        continue;
+      }
+      if (p.dot) {
+        const a = p.dir === 'down' ? p.node.hostEdge : p.node.nodeEdge, z = p.dir === 'down' ? p.node.nodeEdge : p.node.hostEdge;
+        p.dot.setAttribute('cx', (a.x + (z.x - a.x) * f).toFixed(1));
+        p.dot.setAttribute('cy', (a.y + (z.y - a.y) * f).toFixed(1));
+      }
+    }
+    svg.setAttribute('aria-label', summary(state));
+  }
+
+  function schedule(frame) { // frames while packets fly; a slower tick while only a training ring moves
+    if (timer && (timerIsFrame || !frame)) return;
+    if (timer) clearTimeout(timer);
+    timerIsFrame = frame;
+    timer = frame ? requestAnimationFrame(tick) : setTimeout(tick, TICK_MS);
+  }
+
+  function next() {
+    if (packets.length) schedule(true);
+    else if (anyTraining()) schedule(false);
+  }
+
+  function tick() {
+    timer = 0;
+    draw();
+    next();
+  }
+
+  return {
+    render(s) {
+      state = s;
+      const k = [...s.devices.keys()].join('\n');
+      if (k !== key) { key = k; build(); }
+      draw();
+      next();
+    },
+    pulse(e) {
+      if (!state) return;
+      if (e.event === 'verify' && e.ok === false) {
+        const n = nodes.get(e.device);
+        if (n) { n.g.classList.add('flash'); setTimeout(() => n.g.classList.remove('flash'), FLASH_MS); }
+      }
+      const p = packetFor(e);
+      const node = p && nodes.get(p.device);
+      if (!node) return; // not on the map (yet): nothing to animate
+      for (const q of packets) { // one label per spoke and direction: the newest packet's (a round start sends several)
+        if (q.node === node && q.dir === p.dir && q.text) { q.text.remove(); q.text = null; }
+      }
+      const m = node.at(p.dir === 'down' ? 0.4 : 0.62); // down labels nearer the host, up nearer the device: no overlap
+      const text = el('text', { x: m.x, y: m.y - 8, class: `packet-label ${p.dir}` }, labelLayer);
+      text.textContent = p.label;
+      const dot = reducedMotion ? null : el('circle', { r: p.small ? 3.5 : 6, class: `packet ${p.dir}`,
+        cx: (p.dir === 'down' ? node.hostEdge : node.nodeEdge).x, cy: (p.dir === 'down' ? node.hostEdge : node.nodeEdge).y }, packetLayer);
+      if (reducedMotion) node.spoke.classList.add('active');
+      packets.push({ ...p, node, dot, text, start: performance.now() });
+      schedule(true);
+    },
+  };
 }
