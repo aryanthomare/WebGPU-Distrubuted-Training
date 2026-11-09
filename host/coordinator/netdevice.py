@@ -36,6 +36,7 @@ class NetDevice:
         self._fut: asyncio.Future | None = None
         self._uploads: dict[str, dict] = {}  # weights_id -> weights uploaded this round
         self._probe_rows = 0
+        self._graph_sent = False  # the device keeps its compiled graph across runs: its size counts once per connection
 
     @property
     def alive(self) -> bool:
@@ -58,9 +59,14 @@ class NetDevice:
 
     async def probe(self, rnd: int, ir: dict, weights: dict, batch: dict, hyper: dict) -> ProbeResult:
         self._uploads.clear()
-        wid = self.store.put(encode_tensor_set(weights), rnd)
-        bid = self.store.put(encode_tensor_set(batch), rnd)
+        w, b = encode_tensor_set(weights), encode_tensor_set(batch)
+        wid, bid = self.store.put(w, rnd), self.store.put(b, rnd)
         self._probe_rows = _rows(batch)
+        parts = {"weights": len(w), "batch": len(b)}
+        if not self._graph_sent:
+            parts["graph"] = len(self.store.get(self.graph_id))
+            self._graph_sent = True
+        self._sent(rnd, "probe", parts)
         reply, seconds = await self._exchange("probe_result", rnd, {
             "type": "probe", "round": rnd, "graph_id": self.graph_id, "weights_id": wid, "batch_id": bid,
             "hyper": hyper})
@@ -69,8 +75,10 @@ class NetDevice:
         return ProbeResult(loss=float(reply["loss"]), seconds=seconds, gpu_ms=_gpu_ms(reply))
 
     async def train(self, rnd: int, chunk: dict, hyper: dict) -> TrainResult:
-        cid = self.store.put(encode_tensor_set(chunk), rnd)
+        c = encode_tensor_set(chunk)
+        cid = self.store.put(c, rnd)
         rows = _rows(chunk)
+        self._sent(rnd, "job", {"chunk": len(c)})
         steps = rows // self._probe_rows
         reply, seconds = await self._exchange("result", rnd, {
             "type": "job", "round": rnd, "chunk_id": cid, "steps": steps, "hyper": hyper})
@@ -84,6 +92,10 @@ class NetDevice:
         # samples counted by the host, not taken from the device's report
         return TrainResult(weights=weights, losses=[float(v) for v in losses], samples=self._probe_rows + rows,
                            seconds=seconds, gpu_ms=_gpu_ms(reply))
+
+    def _sent(self, rnd: int, what: str, parts: dict) -> None:
+        """What the device is about to download, logged as the message goes out (for the dashboard's live map)."""
+        self.log.event("sent", round=rnd, device=self.device_id, what=what, bytes=sum(parts.values()), parts=parts)
 
     def expects_upload(self, rnd: int) -> bool:
         return self.alive and self._expect == "result" and self._round == rnd
