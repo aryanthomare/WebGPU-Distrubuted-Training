@@ -60,13 +60,14 @@ class NetDevice:
     async def probe(self, rnd: int, ir: dict, weights: dict, batch: dict, hyper: dict) -> ProbeResult:
         self._uploads.clear()
         w, b = encode_tensor_set(weights), encode_tensor_set(batch)
-        wid, bid = self.store.put(w, rnd), self.store.put(b, rnd)
+        wid, bid = await self.store.put_async(w, rnd), await self.store.put_async(b, rnd)
         self._probe_rows = _rows(batch)
-        parts = {"weights": len(w), "batch": len(b)}
+        parts, ids = {"weights": len(w), "batch": len(b)}, [wid, bid]
         if not self._graph_sent:
             parts["graph"] = len(self.store.get(self.graph_id))
+            ids.append(self.graph_id)
             self._graph_sent = True
-        self._sent(rnd, "probe", parts)
+        self._sent(rnd, "probe", parts, ids)
         reply, seconds = await self._exchange("probe_result", rnd, {
             "type": "probe", "round": rnd, "graph_id": self.graph_id, "weights_id": wid, "batch_id": bid,
             "hyper": hyper})
@@ -76,9 +77,9 @@ class NetDevice:
 
     async def train(self, rnd: int, chunk: dict, hyper: dict) -> TrainResult:
         c = encode_tensor_set(chunk)
-        cid = self.store.put(c, rnd)
+        cid = await self.store.put_async(c, rnd)
         rows = _rows(chunk)
-        self._sent(rnd, "job", {"chunk": len(c)})
+        self._sent(rnd, "job", {"chunk": len(c)}, [cid])
         steps = rows // self._probe_rows
         reply, seconds = await self._exchange("result", rnd, {
             "type": "job", "round": rnd, "chunk_id": cid, "steps": steps, "hyper": hyper})
@@ -93,9 +94,11 @@ class NetDevice:
         return TrainResult(weights=weights, losses=[float(v) for v in losses], samples=self._probe_rows + rows,
                            seconds=seconds, gpu_ms=_gpu_ms(reply))
 
-    def _sent(self, rnd: int, what: str, parts: dict) -> None:
-        """What the device is about to download, logged as the message goes out (for the dashboard's live map)."""
-        self.log.event("sent", round=rnd, device=self.device_id, what=what, bytes=sum(parts.values()), parts=parts)
+    def _sent(self, rnd: int, what: str, parts: dict, ids: list[str], **extra) -> None:
+        """What the device is about to download, logged as the message goes out (for the dashboard's live map).
+        bytes: uncompressed; wire_bytes: over the network (gzip copies where kept)."""
+        self.log.event("sent", round=rnd, device=self.device_id, what=what, bytes=sum(parts.values()),
+                       wire_bytes=sum(self.store.wire_size(i) for i in ids), parts=parts, **extra)
 
     def expects_upload(self, rnd: int) -> bool:
         return self.alive and self._expect == "result" and self._round == rnd

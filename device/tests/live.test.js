@@ -47,6 +47,7 @@ test('fmtBytes', () => {
 });
 
 test('packetFor', () => {
+  assert.equal(packetFor({ event: 'sent', device: 'a', what: 'job', bytes: 61000, wire_bytes: 9620 }).label, '↓ chunk · 9.6 KB');
   assert.deepEqual(packetFor({ event: 'sent', device: 'a', what: 'job', bytes: 61000 }),
     { device: 'a', dir: 'down', label: '↓ chunk · 61.0 KB', small: false });
   assert.deepEqual(packetFor({ event: 'sent', device: 'a', what: 'probe', bytes: 9620 }),

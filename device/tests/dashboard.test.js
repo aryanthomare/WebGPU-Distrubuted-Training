@@ -208,6 +208,15 @@ test('bytes totals', () => {
   assert.equal(s.feed.length, 0); // sent is not a feed line
 });
 
+test('bytes totals count what went over the network (wire_bytes) when the host logs it', () => {
+  const s = fresh();
+  applyEvent(s, ev('round_start', { round: 1, epoch: 0, devices: ['a'] }));
+  applyEvent(s, ev('sent', { round: 1, device: 'a', what: 'job', bytes: 1000, wire_bytes: 100, parts: { chunk: 1000 } }));
+  applyEvent(s, ev('sent', { round: 1, device: 'a', what: 'probe', bytes: 40, parts: { weights: 40 } })); // older log
+  assert.equal(s.bytes.roundDown, 140);
+  assert.equal(s.bytes.runDown, 140);
+});
+
 test('device phase timing', () => {
   const s = fresh();
   applyEvent(s, ev('round_start', { round: 1, epoch: 0, devices: ['a'] }));

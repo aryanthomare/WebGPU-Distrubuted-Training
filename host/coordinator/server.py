@@ -13,7 +13,7 @@ from aiohttp import WSMsgType, web
 
 from host.coordinator.netdevice import NetDevice
 from host.coordinator.runs import NextRun
-from host.coordinator.store import ObjectStore
+from host.coordinator.store import ObjectStore, gzip_if_smaller
 from host.coordinator.views import VIEWS
 from host.encoding import EncodingError, content_id, decode_tensor_set, encode_tensor_set
 
@@ -86,7 +86,8 @@ class Server:
             self.c.log.listeners.remove(self._on_event)
         self.c = coordinator
         self.store = ObjectStore()
-        self.graph_id = self.store.put(json.dumps(coordinator.ir, sort_keys=True, separators=(",", ":")).encode())
+        graph = json.dumps(coordinator.ir, sort_keys=True, separators=(",", ":")).encode()
+        self.graph_id = self.store.put(graph, gz=gzip_if_smaller(graph))
         log_path = coordinator.log.dir / "events.jsonl"  # a resumed run's past events, then the live ones
         coordinator.log.flush()  # events still queued for the writer thread would be in neither the file nor the stream
         self.history: list[dict] = []
@@ -263,11 +264,15 @@ class Server:
         return web.json_response(view(c.model, c.weights, c.test_x, c.test_y))
 
     async def _obj(self, request: web.Request) -> web.Response:
-        data = self.store.get(request.match_info["id"])
+        cid = request.match_info["id"]
+        data = self.store.get(cid)
         if data is None:
             raise web.HTTPNotFound()
-        return web.Response(body=data, content_type="application/octet-stream",
-                            headers={"Cache-Control": "public, max-age=31536000, immutable"})
+        headers = {"Cache-Control": "public, max-age=31536000, immutable"}
+        gz = self.store.get_gzip(cid)
+        if gz is not None and "gzip" in request.headers.get("Accept-Encoding", ""):
+            data, headers["Content-Encoding"] = gz, "gzip"
+        return web.Response(body=data, content_type="application/octet-stream", headers=headers)
 
     async def _upload(self, request: web.Request) -> web.Response:
         dev = self.by_token.get(request.headers.get("X-Session-Token", ""))
