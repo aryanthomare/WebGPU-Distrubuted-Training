@@ -92,6 +92,12 @@ When an assumption gets confirmed or overturned, move or edit it here.
   timings, loss, GPU time; dropoffs; verification error; evaluation accuracy) and `checkpoints/`.
   Everything is always logged. The replay schedule is part of the events, not a separate file.
   Runs are compared with a small script/notebook that loads several run folders and plots them (part of M11).
+- **Keeping phones in (user confirmed 2026-11-08):** the device page asks for a screen wake lock
+  (`device/agent/awake.js`) when it opens and again whenever it becomes visible (the browser drops the lock for a
+  hidden page). A "Screen" row says whether the screen is kept on. If the browser only allows the lock after a tap,
+  a "Keep screen on" button appears; without the API it tells the user to turn off Auto-Lock. The page logs when it is
+  hidden and shown. No host or protocol change. iPhones join as "Chrome on iOS" (WebKit's WebGPU) and train correctly
+  (first LAN run: quick checks about 1e-7, about 134 µs per step against the M4's 70 µs).
 - **Compact run log (user confirmed 2026-11-08, build step 5e):** the per-sample and per-step lists leave the JSON:
   they go to binary files in the run folder, and all log writing moves to a background thread, so logging costs well
   under a millisecond per device on the host's event loop. (The JSON lists cost about 15 ms per device per round and

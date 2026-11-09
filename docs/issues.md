@@ -56,6 +56,9 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 - `make_fx` / core ATen decomposition APIs aren't fully stable, so the graph can change between torch versions.
 - Browser GPU limits (buffer size, workgroup limits) vary by device and may cap model and chunk size.
 - Chrome slowing down background tabs could stall training on a device that isn't in view.
+  - Partly handled (2026-11-08): the device page keeps the screen on with the Screen Wake Lock API, so a phone's
+    auto-lock no longer hides the page. Switching apps or tabs still pauses training (that round is dropped and the
+    device rejoins next round). Seen on an iPhone (Chrome on iOS): one drop in 25 rounds before this change.
 - Data transfer becomes the bottleneck as datasets grow (spiral is tiny, MNIST is ~11 MB).
   - Scaling simulation (2026-11-08): calibrated from the 30-round Mac + PC LAN run (it matches that run within a few
     percent) and host benchmarks, using the real chunk sizing.
