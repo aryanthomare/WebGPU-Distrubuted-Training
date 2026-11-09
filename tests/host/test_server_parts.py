@@ -78,8 +78,9 @@ def test_put_async_compresses_identical_bytes_once(monkeypatch):   # one round's
     async def main():
         await store.put_async(bytes(5000), 1)
         await store.put_async(bytes(5000), 1)
+        await asyncio.gather(*(store.put_async(bytes(7000), 2) for _ in range(8)))   # probes run concurrently
     asyncio.run(main())
-    assert len(calls) == 1
+    assert len(calls) == 2
 
 
 def test_split_chunk_whole_batches_in_order():               # chunks in parts (protocol 2)

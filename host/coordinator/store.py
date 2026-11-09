@@ -17,6 +17,7 @@ class ObjectStore:
     def __init__(self):
         self._data: dict[str, bytes] = {}
         self._gzip: dict[str, bytes] = {}
+        self._compressing: dict[str, asyncio.Future] = {}  # concurrent puts of the same bytes share one gzip
         self._round: dict[str, int | None] = {}  # None = keep for the whole run
         self._pruned_at: int | None = None  # the round the last prune ran for: once per round, not on every put
 
@@ -36,11 +37,15 @@ class ObjectStore:
 
     async def put_async(self, data: bytes, rnd: int | None = None) -> str:
         """put, with the hashing and gzip on a worker thread (25 MB costs ~50 ms); identical bytes are compressed once."""
+        # shortcut: each caller still hashes its own copy (~1 ms per MB); encode shared objects once if that shows up
         cid = await asyncio.to_thread(content_id, data)
         if cid in self._data:
             return self.put(data, rnd, cid=cid)
-        gz = await asyncio.to_thread(gzip_if_smaller, data)
-        return self.put(data, rnd, gz, cid)
+        job = self._compressing.get(cid)
+        if job is None:
+            job = self._compressing[cid] = asyncio.ensure_future(asyncio.to_thread(gzip_if_smaller, data))
+            job.add_done_callback(lambda _: self._compressing.pop(cid, None))
+        return self.put(data, rnd, await job, cid)
 
     def get_gzip(self, cid: str) -> bytes | None:
         return self._gzip.get(cid)
