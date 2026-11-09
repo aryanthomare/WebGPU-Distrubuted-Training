@@ -127,8 +127,9 @@ Rejected uploads are logged as events.
 **`hello`** with `"role": "dashboard"` → `welcome` (no token), then:
 - host → dashboard: one **`snapshot`** (`run`, `devices`, `history` of past events), then an **`event`** for every new
   event: `{"type": "event", "event": { … }}`, where the inner object is an `events.jsonl` line (M11). Since build
-  step 5e those lines are compact (`probe`/`job` carry `segments`, `result` carries `n_losses`, `first_loss`,
-  `last_loss` and `losses_at`), so they are sent as they are. A line that still has the old long lists (`samples`,
+  step 5e those lines are compact (`probe`/`job` carry `n_samples` and `samples_at`, `result` carries `n_losses`,
+  `first_loss`, `last_loss` and `losses_at`; the lists themselves are in the run folder's binary files), so they are
+  sent as they are. A line that still has the old long lists (`samples`,
   `losses`) is summarized: `samples` becomes `n_samples` and `losses` becomes `n_losses` and `last_loss`.
   `history` uses the same form.
   `run` = `{name, state, round, join_url, batch_size, min_devices, max_rounds, target_seconds, view}`;
