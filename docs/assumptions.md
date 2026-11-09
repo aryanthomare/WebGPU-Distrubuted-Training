@@ -122,6 +122,20 @@ When an assumption gets confirmed or overturned, move or edit it here.
   a "Keep screen on" button appears; without the API it tells the user to turn off Auto-Lock. The page logs when it is
   hidden and shown. No host or protocol change. iPhones join as "Chrome on iOS" (WebKit's WebGPU) and train correctly
   (first LAN run: quick checks about 1e-7, about 134 µs per step against the M4's 70 µs).
+- **Moving less data: compression and prefetch (user confirmed 2026-11-09).** General for any model and dataset (no
+  MNIST-specific encodings; devices do not keep copies of the dataset, which would not scale to big datasets on phones).
+  - **Compression:** every bulk object (graph, weights, probe batch, chunk part) is also gzipped (level 1, on a worker
+    thread) when stored; the gzip copy is kept only if it is at least 10% smaller and is served with
+    `Content-Encoding: gzip` to clients that accept it. Content IDs stay the SHA-256 of the uncompressed bytes. Uploads
+    stay uncompressed. Measured on 8,000 MNIST images (25 MB float32): gzip-1 gives 3.2 MB (7.8x) in 23 ms. gzip, not
+    zstd, because every browser accepts it.
+  - **Prefetch within a round:** chunks are split into parts of whole batches, at most 2 MiB uncompressed each; `job`
+    lists them (`chunk_ids`, protocol 2) and the device fetches the next part while training the current one, so a
+    round takes about max(download, compute) instead of the sum. Sample order, sizing, replay, verification and the
+    run log are unchanged. Parts replace the whole-chunk 256 MiB cap (each part fits a GPU buffer); the 65,536-step cap stays.
+  - `sent` events add `wire_bytes` (bytes over the network); the live map shows them.
+  - Proof: rerun `configs/mnist-lan.toml` on the Mac and iPhone against the 2026-11-09 run (about 7-8k images per
+    round, GPUs 8-25% busy).
 - **Compact run log (user confirmed 2026-11-08, build step 5e):** the per-sample and per-step lists leave the JSON:
   they go to binary files in the run folder, and all log writing moves to a background thread, so logging costs well
   under a millisecond per device on the host's event loop. (The JSON lists cost about 15 ms per device per round and
@@ -282,7 +296,7 @@ When an assumption gets confirmed or overturned, move or edit it here.
   normalization. Kernel and runtime fixtures use seeded random images so tests need no download.
 - **Chunk size cap from GPU memory:** a device copies each chunk input into one GPU buffer and requests WebGPU's
   default limits, so the host caps chunk rows at 256 MiB of the largest input (about 10.7k steps for MNIST),
-  besides the 65,536-step cap. Upgrade: request the adapter's larger limits on the device and send them in `hello`.
+  besides the 65,536-step cap. Superseded once chunks come in 2 MiB parts (compression and prefetch, Decided).
 - **Smallest chunk is two batches** (not one), so a chunk is never the probe's size and the probe + previous-chunk
   fit always has two distinct sizes; with a one-batch floor a slow device stays stuck at the floor. (Found in build step 3a.)
 - **Chunks are handed out after every probe is in** (build step 3b): probes go to all devices at once, then chunks are
