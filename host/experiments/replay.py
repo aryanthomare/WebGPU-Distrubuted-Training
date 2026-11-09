@@ -7,7 +7,7 @@ from pathlib import Path
 import torch
 
 from host.coordinator.engine import build_run
-from host.coordinator.strategy import STRATEGIES, Result
+from host.coordinator.strategy import Result, make_strategy
 from host.coordinator.verify import rel_err
 from host.experiments.config import RunConfig
 from host.experiments.runlog import load_samples
@@ -20,7 +20,7 @@ def replay(run_dir: Path, upto: int | None = None, start_round: int = 0,
     meta = json.loads((Path(run_dir) / "config.json").read_text(encoding="utf-8"))
     cfg = RunConfig(**{f.name: meta[f.name] for f in fields(RunConfig) if f.name in meta})  # older runs lack newer fields
     setup = build_run(cfg)
-    strategy, hyper = STRATEGIES[cfg.strategy](), {"lr": cfg.lr}
+    strategy, hyper = make_strategy(cfg), {"lr": cfg.lr}
     batch = lambda idx: {"x": setup.x[torch.tensor(idx)], "y": setup.y[torch.tensor(idx)]}
 
     rounds: list[dict] = []  # per round: device -> {"probe": idx, "job": idx, "done": bool}

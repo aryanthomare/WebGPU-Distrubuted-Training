@@ -13,6 +13,12 @@ class RunConfig:
     batch_size: int = 8
     lr: float = 0.1
     strategy: str = "fedavg"
+    server_optimizer: str = ""  # fedopt only: sgd, momentum, adam, yogi; unset server_* keys take its defaults
+    server_lr: float | None = None
+    server_momentum: float | None = None
+    server_beta1: float | None = None
+    server_beta2: float | None = None
+    server_tau: float | None = None
     target_seconds: float = 2.0
     deadline_factor: float = 3.0
     min_devices: int = 2
@@ -30,7 +36,8 @@ class RunConfig:
 # TOML layout: top-level keys plus these sections, flattened into RunConfig fields
 SECTIONS = {
     "data": {"test_fraction"},
-    "train": {"batch_size", "lr", "strategy"},
+    "train": {"batch_size", "lr", "strategy", "server_optimizer", "server_lr", "server_momentum", "server_beta1",
+              "server_beta2", "server_tau"},
     "rounds": {"target_seconds", "deadline_factor", "min_devices", "max_rounds", "target_accuracy", "checkpoint_every",
                "verify_every", "verify_tolerance"},
     "timing_override": {"enabled", "fixed_s", "per_sample_s"},
@@ -40,7 +47,7 @@ TOP = {"name", "seed", "model"}
 
 
 def load_config(path: Path) -> RunConfig:
-    from host.coordinator.strategy import STRATEGIES
+    from host.coordinator.strategy import make_strategy
     from host.models import MODELS
 
     raw = tomllib.loads(Path(path).read_text(encoding="utf-8"))
@@ -59,6 +66,8 @@ def load_config(path: Path) -> RunConfig:
     cfg = RunConfig(**values)
     if cfg.model not in MODELS:
         raise ValueError(f"{path}: unknown model {cfg.model!r} (known: {', '.join(MODELS)})")
-    if cfg.strategy not in STRATEGIES:
-        raise ValueError(f"{path}: unknown strategy {cfg.strategy!r} (known: {', '.join(STRATEGIES)})")
+    try:
+        make_strategy(cfg)
+    except ValueError as e:
+        raise ValueError(f"{path}: {e}") from e
     return cfg
