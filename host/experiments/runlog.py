@@ -106,10 +106,14 @@ class RunLog:
             self._queue.join()
         self._raise_error()
 
-    def checkpoint(self, rnd: int, weights: dict[str, torch.Tensor], state: dict) -> None:
+    def checkpoint(self, rnd: int, weights: dict[str, torch.Tensor], state: dict,
+                   optimizer: dict[str, torch.Tensor] | None = None) -> None:
+        """optimizer: the server optimizer's state (fedopt), saved as opt-round-NNNNN.wgts when there is any."""
         self.flush()  # a checkpoint on disk means every event before it is too (resume and replay rely on it)
         stem = self.dir / "checkpoints" / f"round-{rnd:05d}"
         stem.with_suffix(".wgts").write_bytes(encode_tensor_set(weights))
+        if optimizer:  # before the .json, which marks the checkpoint complete
+            (self.dir / "checkpoints" / f"opt-round-{rnd:05d}.wgts").write_bytes(encode_tensor_set(optimizer))
         stem.with_suffix(".json").write_text(json.dumps(state) + "\n", encoding="utf-8")
 
     def latest_checkpoint(self) -> tuple[int, dict[str, torch.Tensor], dict] | None:
@@ -139,6 +143,12 @@ def _load(run_dir: Path, event: dict, name: str, file: str, dtype: str) -> list:
     with open(Path(run_dir) / file, "rb") as f:
         f.seek(offset * 4)
         return np.frombuffer(f.read(count * 4), dtype=dtype).tolist()
+
+
+def load_optimizer(run_dir: Path, rnd: int) -> dict[str, torch.Tensor]:
+    """The server optimizer state saved with round rnd's checkpoint; {} if none (FedAvg, earlier runs)."""
+    f = Path(run_dir) / "checkpoints" / f"opt-round-{rnd:05d}.wgts"
+    return decode_tensor_set(f.read_bytes()) if f.exists() else {}
 
 
 def load_samples(run_dir: Path, event: dict) -> list[int]:

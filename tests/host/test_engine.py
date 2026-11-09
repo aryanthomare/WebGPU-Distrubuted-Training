@@ -299,3 +299,33 @@ def test_sim_events_carry_gpu_ms(tmp_path):              # build step 5a
     for e in events(s):
         if e["event"] in ("probe", "result"):
             assert abs(e["gpu_ms"] - e["seconds"] * 1000) < 1e-6
+
+
+# server-side optimizers (fedopt)
+ADAM = replace(BASE, strategy="fedopt", server_optimizer="adam", server_lr=0.05)
+
+
+def test_fedopt_resume_equals_uninterrupted(tmp_path):
+    cfg = replace(ADAM, timing_override=True, max_rounds=4)
+    a = Coordinator(cfg, devices(), tmp_path / "a")
+    a.run()
+    stopper = StoppingDevice("a", 0.05, 1e-3)
+    b1 = Coordinator(cfg, [stopper, SimDevice("b", 0.05, 1e-3)], tmp_path / "b")
+    stopper.coordinator = b1
+    first = b1.run()
+    assert first.rounds == 2 and (first.run_dir / "checkpoints" / "opt-round-00002.wgts").exists()
+    b2 = Coordinator(cfg, devices(), tmp_path / "b", resume_from=first.run_dir)
+    b2.run()
+    assert all(torch.equal(b2.weights[k], a.weights[k]) for k in a.weights)
+    assert b2.strategy.steps == 4
+
+
+def test_resume_refuses_changed_server_optimizer(tmp_path):
+    s = Coordinator(replace(ADAM, max_rounds=2), devices(), tmp_path).run()
+    with pytest.raises(ValueError, match="server_optimizer"):
+        Coordinator(replace(ADAM, max_rounds=4, server_optimizer="yogi"), devices(), tmp_path, resume_from=s.run_dir)
+
+
+def test_fedavg_writes_no_optimizer_file(tmp_path):
+    s = Coordinator(BASE, devices(), tmp_path).run()
+    assert not list((s.run_dir / "checkpoints").glob("opt-round-*"))

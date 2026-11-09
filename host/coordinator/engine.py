@@ -16,7 +16,7 @@ from host.coordinator.strategy import Result, make_strategy
 from host.coordinator.verify import full_check, quick_check, verdict
 from host.data import SamplePool, split_train_test
 from host.experiments.config import RunConfig
-from host.experiments.runlog import RunLog
+from host.experiments.runlog import RunLog, load_optimizer
 from host.exporter import export
 from host.models import MODELS
 
@@ -104,6 +104,7 @@ class Coordinator:
             self.checkpoint_round = self.round
             self.pool = SamplePool.from_state(setup.train_idx, cfg.seed, state["pool"])
             self.last_chunk = {d: tuple(v) for d, v in state["last_chunk"].items()}
+            self.strategy.load_state(load_optimizer(resume_from, self.round), state.get("server_steps", 0))
             self.log.event("run_resumed", round=self.round, devices=sorted(self.active))
 
     def _set_state(self, state: str) -> None:
@@ -138,8 +139,8 @@ class Coordinator:
 
     def _checkpoint(self) -> None:
         state = {"round": self.round, "pool": self.pool.state(), "active": sorted(self.active),
-                 "last_chunk": {d: list(v) for d, v in self.last_chunk.items()}}
-        self.log.checkpoint(self.round, self.weights, state)
+                 "last_chunk": {d: list(v) for d, v in self.last_chunk.items()}, "server_steps": self.strategy.steps}
+        self.log.checkpoint(self.round, self.weights, state, optimizer=self.strategy.state())
         self.checkpoint_round = self.round
         self.log.event("checkpoint", round=self.round)
 

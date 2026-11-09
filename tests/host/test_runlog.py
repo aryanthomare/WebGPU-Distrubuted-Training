@@ -194,3 +194,13 @@ def test_reopen_after_a_torn_write_keeps_pointers_right(tmp_path):              
     again.event("job", device="a", samples=torch.tensor([3, 4, 5]), steps=1)
     again.close()
     assert [load_samples(log.dir, e) for e in lines(again)] == [[1, 2], [3, 4, 5]]
+
+
+def test_load_optimizer_missing_is_empty(tmp_path):                                  # server optimizers
+    from host.experiments.runlog import load_optimizer
+    log = RunLog(tmp_path, CFG)
+    log.checkpoint(2, {"w": torch.zeros(1)}, {"round": 2})
+    log.checkpoint(3, {"w": torch.zeros(1)}, {"round": 3}, optimizer={"m/w": torch.ones(2)})
+    log.close()
+    assert load_optimizer(log.dir, 2) == {}
+    assert torch.equal(load_optimizer(log.dir, 3)["m/w"], torch.ones(2))
