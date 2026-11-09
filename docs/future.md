@@ -103,6 +103,9 @@ detect bad or malicious weight updates (e.g. robust averaging, more verification
 - **Asynchronous updates:** the host applies each device's update as it arrives instead of waiting for a round.
   No waiting on slow devices, but updates can be based on stale weights.
 
+(Server-side optimizers, FedAvgM / FedAdam / FedYogi, were taken out of this list and built: see
+assumptions.md, "Server-side optimizers".)
+
 **Why it's parked:** federated averaging (weighted by samples) comes first; the strategy interface makes
 these drop-in additions later.
 
