@@ -106,6 +106,35 @@ When an assumption gets confirmed or overturned, move or edit it here.
   3. Charts over rounds: global test accuracy and loss; per-device round time; per-device chunk size.
   4. Event feed: joins, dropoffs, verification failures, checkpoints.
   5. Optional model-specific views (spiral: decision boundary over test points). The core stays model-agnostic.
+  6. Live map (build step 5d), see below.
+- **Live map (user confirmed 2026-11-08, build step 5d):** a full-width "Live" panel between the header and the two
+  columns that shows the round as it happens, health at a glance, how much data moves and where time goes.
+  - **Shape:** a network map. The host is a box in the middle; each device is a circle spaced evenly on an ellipse
+    around it, joined to the host by a line ("spoke"). Chosen over swimlanes and over a map with per-device time
+    strips.
+  - **Host box:** its phase (probing n of m back / training n of m back / averaging and evaluating / waiting for
+    devices / stopping / done), plus this round's and the run's bytes down (host to devices) and up (devices to host).
+  - **Device circle:** a ring for its phase (dashed teal probing; purple arc training, progress estimated as steps x
+    last round's seconds per step, spinning when there is no last round; orange once uploaded), a health dot (green:
+    connected and checks pass; amber: slow, its last round took over 1.5x the target seconds; red: dropped this round or a check failed; grey:
+    disconnected), and text: name and phase, last round's time split into GPU vs other, latest check result.
+    Disconnected devices stay on the map, grey, until the next run.
+  - **Packets:** a dot runs along the spoke in about 0.8 s with a short label (what it carries, its size). Down
+    (teal): probe (weights + batch), chunk. Up (orange): uploaded weights; a small dot when a probe result comes back.
+    A drop makes that spoke red and dashed for the rest of the round; a failed check flashes the device red.
+  - **Data:** host-to-device traffic comes from a new `sent` event the host logs when it sends a probe or job message,
+    with the byte size of the objects the message points to (spec/protocol.md, Dashboard). The packet animates when
+    the message is sent, not when the download ends: devices fetch at once, so it is close (real download logging
+    was considered and not chosen: it needs a protocol change on `GET /obj`).
+  - **Real time (build choice, 5d review):** each `probe` event is logged as its device answers (so `events.jsonl`
+    lists a round's probes in arrival order, not device-ID order); in training a device counts as back on its
+    `uploaded` event, since results are logged together once every device is done.
+  - **Reload / opening mid-run:** the map is rebuilt from the history (phases, totals); only live events animate.
+  - **Reduced motion:** no moving dots; the spoke highlights briefly and the label still shows. The devices table
+    stays the text equivalent; the map has an `aria-label` summary.
+  - **Built with** inline SVG and `requestAnimationFrame` (offline, like the charts; layout math testable in Node),
+    not canvas (text and accessibility harder for a handful of devices) or CSS-only animation (hard to trigger per
+    event).
 - **Run lifecycle (M7):**
   - **Start** once at least M devices have joined (run config, default 2). Later joiners take part from the next round.
   - **Stop conditions** are checked after every round, and any one ends the run: a fixed number of rounds/epochs,

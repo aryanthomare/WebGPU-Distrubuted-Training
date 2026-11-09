@@ -202,16 +202,21 @@ class Coordinator:
 
         # probe every device at once; samples are taken in device-ID order so runs are repeatable
         probe_idx = {did: self.pool.take(b) for did in ids}
-        outs = await asyncio.gather(*(self._phase(
-            lambda d=devs[did], i=probe_idx[did]: d.probe(r, self.ir, self.weights, self._batch(i), hyper), deadline)
-            for did in ids))
+
+        async def probe_one(did):  # each probe is logged as its device answers (the dashboard's live map)
+            p = await self._phase(lambda d=devs[did], i=probe_idx[did]: d.probe(r, self.ir, self.weights,
+                                                                              self._batch(i), hyper), deadline)
+            if not isinstance(p, str):
+                self.log.event("probe", device=did, samples=probe_idx[did].tolist(), loss=p.loss, seconds=p.seconds,
+                               gpu_ms=p.gpu_ms)
+            return p
+
+        outs = await asyncio.gather(*(probe_one(did) for did in ids))
         probes = {}
         for did, p in zip(ids, outs):
             if isinstance(p, str):
                 self._drop(did, devs[did], p, "probe", probe_idx[did])
                 continue
-            self.log.event("probe", device=did, samples=probe_idx[did].tolist(), loss=p.loss, seconds=p.seconds,
-                           gpu_ms=p.gpu_ms)
             if p.seconds > deadline:
                 self._drop(did, devs[did], "deadline", "probe", probe_idx[did])
                 continue

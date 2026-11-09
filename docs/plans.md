@@ -145,3 +145,5 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   first round and of one device every 10 rounds); `verify` events, the dashboard's Verification column and feed.
 - [x] Build step 5c: restart from the dashboard. The host stays up between runs; New run (any time) and Continue
   (+ N rounds, target off) with the same connected devices; `--once` for one run; Ctrl+C quits.
+- [x] Build step 5d: live map on the dashboard (host and devices as a network map; packets with sizes, phase rings,
+  health dots, bytes moved; new `sent` event).

@@ -131,6 +131,12 @@ Rejected uploads are logged as events.
   with chunk size (megabytes per round); `events.jsonl` keeps them in full. `history` uses the same form.
   `run` = `{name, state, round, join_url, batch_size, min_devices, max_rounds, target_seconds, view}`;
   `devices` = the connected devices `[{device_id, name, gpu}]`. Dashboards also receive every `run_state`.
+- Among the events, **`sent`** (host-side only; devices never see it) is logged when the host sends a device its
+  `probe` or `job` message: `{"event": "sent", "round": 3, "device": "…", "what": "probe", "bytes": 9620,
+  "parts": {"weights": 3100, "batch": 6520}}`. `what` is `probe` or `job`; `parts` gives the size in bytes of each
+  object the message points to (`probe`: `weights`, `batch`, and `graph` on the first probe sent over a connection;
+  `job`: `chunk`); `bytes` is their sum. It is what the device is about to download, logged when the message goes
+  out (the downloads themselves are not logged).
 - dashboard → host: **`stop`** `{"type": "stop", "force": false}`: stop after the current round (final checkpoint);
   `force: true` abandons the current round. Either way the host stays up for another run.
 - dashboard → host: **`new_run`** `{"type": "new_run"}`: a fresh run with the same config (new weights, new run folder).

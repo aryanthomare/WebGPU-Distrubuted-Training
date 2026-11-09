@@ -153,3 +153,95 @@ test('checkpoint events update run.checkpoint', () => {
   applyEvent(s, ev('checkpoint', { round: 2 }));
   assert.equal(s.run.checkpoint, 2);
 });
+
+// ---- build step 5d: live map state ----
+const fresh = () => initialState({ run: { ...RUN, state: 'running' }, devices: [], history: [] });
+const back = (s) => s.host.of - s.host.waiting.size;
+
+test('host phase follows the round', () => {
+  const s = fresh();
+  applyEvent(s, ev('round_start', { round: 1, epoch: 0, devices: ['a', 'b'] }));
+  assert.deepEqual([s.host.phase, s.host.of, back(s)], ['probing', 2, 0]);
+  applyEvent(s, ev('probe', { device: 'a', n_samples: 8, loss: 1, seconds: 0.1, gpu_ms: 50 }));
+  assert.equal(back(s), 1);
+  applyEvent(s, ev('probe', { device: 'b', n_samples: 8, loss: 1, seconds: 0.1, gpu_ms: 50 }));
+  applyEvent(s, ev('job', { device: 'a', n_samples: 80, steps: 10 }));
+  applyEvent(s, ev('job', { device: 'b', n_samples: 80, steps: 10 }));
+  assert.deepEqual([s.host.phase, s.host.of, back(s)], ['training', 2, 0]);
+  applyEvent(s, ev('result', { device: 'a', samples_trained: 88, n_losses: 10, last_loss: 0.5, seconds: 1.9, gpu_ms: 1500 }));
+  assert.equal(back(s), 1);
+  applyEvent(s, ev('result', { device: 'b', samples_trained: 88, n_losses: 10, last_loss: 0.5, seconds: 1.9, gpu_ms: 1500 }));
+  assert.equal(s.host.phase, 'averaging');
+  applyEvent(s, ev('eval', { round: 1, accuracy: 0.5, loss: 1 }));
+  assert.equal(s.host.phase, 'idle');
+});
+
+test('a drop counts as back and can end the phase', () => {
+  const s = fresh();
+  applyEvent(s, ev('round_start', { round: 1, epoch: 0, devices: ['a', 'b'] }));
+  for (const d of ['a', 'b']) applyEvent(s, ev('probe', { device: d, n_samples: 8, loss: 1, seconds: 0.1, gpu_ms: 50 }));
+  for (const d of ['a', 'b']) applyEvent(s, ev('job', { device: d, n_samples: 80, steps: 10 }));
+  applyEvent(s, ev('result', { device: 'a', samples_trained: 88, n_losses: 10, last_loss: 0.5, seconds: 1.9, gpu_ms: 1500 }));
+  applyEvent(s, ev('dropped', { device: 'b', reason: 'deadline', phase: 'train' }));
+  assert.equal(s.host.phase, 'averaging');
+  assert.equal(s.devices.get('b').status, 'dropped');
+});
+
+test('a device joining mid-round is not counted', () => {
+  const s = fresh();
+  applyEvent(s, ev('round_start', { round: 1, epoch: 0, devices: ['a', 'b'] }));
+  applyEvent(s, ev('joined', { device: 'c', round: 1, name: 'late' }));
+  assert.equal(s.host.of, 2);
+  assert.equal(s.host.waiting.has('c'), false);
+  assert.equal(s.devices.get('c').status, 'idle');
+});
+
+test('bytes totals', () => {
+  const s = fresh();
+  applyEvent(s, ev('round_start', { round: 1, epoch: 0, devices: ['a'] }));
+  applyEvent(s, ev('sent', { round: 1, device: 'a', what: 'probe', bytes: 100, parts: { weights: 40, batch: 60 } }));
+  applyEvent(s, ev('sent', { round: 1, device: 'a', what: 'job', bytes: 50, parts: { chunk: 50 } }));
+  applyEvent(s, ev('uploaded', { device: 'a', round: 1, bytes: 30 }));
+  assert.deepEqual(s.bytes, { roundDown: 150, roundUp: 30, runDown: 150, runUp: 30 });
+  applyEvent(s, ev('round_start', { round: 2, epoch: 0, devices: ['a'] }));
+  assert.deepEqual(s.bytes, { roundDown: 0, roundUp: 0, runDown: 150, runUp: 30 });
+  assert.equal(s.feed.length, 0); // sent is not a feed line
+});
+
+test('device phase timing', () => {
+  const s = fresh();
+  applyEvent(s, ev('round_start', { round: 1, epoch: 0, devices: ['a'] }));
+  const job = ev('job', { device: 'a', n_samples: 80, steps: 10 });
+  applyEvent(s, job);
+  const d = s.devices.get('a');
+  assert.equal(d.phaseT, job.t);
+  assert.equal(d.secPerStep, null);
+  applyEvent(s, ev('uploaded', { device: 'a', round: 1, bytes: 30 }));
+  assert.equal(d.uploadedRound, 1);
+  applyEvent(s, ev('result', { device: 'a', samples_trained: 88, n_losses: 10, last_loss: 0.5, seconds: 2, gpu_ms: 1500 }));
+  assert.equal(d.secPerStep, 0.2);
+});
+
+test('an upload counts as back from training (results arrive as one burst after everyone is done)', () => {
+  const s = fresh();
+  applyEvent(s, ev('round_start', { round: 1, epoch: 0, devices: ['a', 'b'] }));
+  for (const d of ['a', 'b']) applyEvent(s, ev('probe', { device: d, n_samples: 8, loss: 1, seconds: 0.1, gpu_ms: 50 }));
+  for (const d of ['a', 'b']) applyEvent(s, ev('job', { device: d, n_samples: 80, steps: 10 }));
+  applyEvent(s, ev('uploaded', { device: 'a', round: 1, bytes: 30 }));
+  assert.deepEqual([s.host.phase, back(s)], ['training', 1]);
+  applyEvent(s, ev('uploaded', { device: 'b', round: 1, bytes: 30 }));
+  assert.equal(s.host.phase, 'averaging');
+  for (const d of ['a', 'b']) applyEvent(s, ev('result', { device: d, samples_trained: 88, n_losses: 10, last_loss: 0.5, seconds: 1.9, gpu_ms: 1500 }));
+  assert.deepEqual([s.host.phase, s.host.of, back(s)], ['averaging', 2, 2]);
+});
+
+test('training counts every device whose probe came back from the first job on (Mac LAN test)', () => {
+  const s = fresh();
+  applyEvent(s, ev('round_start', { round: 1, epoch: 0, devices: ['a', 'b', 'c'] }));
+  for (const d of ['a', 'b', 'c']) applyEvent(s, ev('probe', { device: d, n_samples: 8, loss: 1, seconds: 0.1, gpu_ms: 50 }));
+  applyEvent(s, ev('dropped', { device: 'c', reason: 'deadline', phase: 'probe' }));
+  applyEvent(s, ev('job', { device: 'a', n_samples: 80, steps: 10 }));
+  assert.deepEqual([s.host.phase, s.host.of, back(s)], ['training', 2, 0]); // not "0 of 1" between the job messages
+  applyEvent(s, ev('job', { device: 'b', n_samples: 80, steps: 10 }));
+  assert.deepEqual([s.host.of, back(s)], [2, 0]);
+});

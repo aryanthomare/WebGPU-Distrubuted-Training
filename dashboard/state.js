@@ -8,7 +8,8 @@ const FEED_KINDS = new Set(['joined', 'left', 'refused', 'dropped', 'paused', 'c
 function device(state, id) {
   if (!state.devices.has(id)) {
     state.devices.set(id, { id, name: id.slice(0, 8), gpu: null, status: 'idle', connected: true,
-      steps: null, rows: null, roundS: null, gpuS: null, netS: null, verify: null, failures: 0 });
+      steps: null, rows: null, roundS: null, gpuS: null, netS: null, verify: null, failures: 0,
+      phaseT: null, secPerStep: null, uploadedRound: null }); // the live map's ring
   }
   return state.devices.get(id);
 }
@@ -39,7 +40,10 @@ function feedText(state, e) {
 /** Build the state from a snapshot ({run, devices, history}); the history is replayed through applyEvent. */
 export function initialState(snapshot) {
   const state = { run: { ...snapshot.run, epoch: null, startedT: null, endedT: null, accuracy: null, loss: null },
-    devices: new Map(), rounds: [], feed: [], probes: {} };
+    devices: new Map(), rounds: [], feed: [], probes: {},
+    // live map: the host's phase and the devices it still waits for in it; bytes down (host -> devices) and up
+    host: { phase: 'idle', of: 0, waiting: new Set(), probed: new Set() },
+    bytes: { roundDown: 0, roundUp: 0, runDown: 0, runUp: 0 } };
   for (const e of snapshot.history ?? []) applyEvent(state, e);
   if (Array.isArray(snapshot.devices)) { // the snapshot knows who is connected now (an earlier session's devices aren't)
     const now = new Set(snapshot.devices.map((d) => d.device_id));
@@ -47,6 +51,12 @@ export function initialState(snapshot) {
     for (const d of snapshot.devices) Object.assign(device(state, d.device_id), { name: d.name, gpu: d.gpu, connected: true });
   }
   return state;
+}
+
+function settle(state, id) { // a device is back (or gone) from the host's current phase
+  const h = state.host;
+  h.waiting.delete(id);
+  if (h.phase === 'training' && h.waiting.size === 0) h.phase = 'averaging';
 }
 
 /** Apply one event (mutates and returns the state). */
@@ -63,33 +73,53 @@ export function applyEvent(state, e) {
       break;
     case 'round_start':
       Object.assign(state.run, { round: e.round, epoch: e.epoch });
-      for (const id of e.devices) device(state, id).status = 'probing';
+      for (const id of e.devices) Object.assign(device(state, id), { status: 'probing', phaseT: e.t });
       state.probes = {};
+      state.host = { phase: 'probing', of: e.devices.length, waiting: new Set(e.devices), probed: new Set() };
+      Object.assign(state.bytes, { roundDown: 0, roundUp: 0 });
       state.rounds.push({ round: e.round, accuracy: null, loss: null, perDevice: {} });
       break;
     case 'probe':
       state.probes[e.device] = { seconds: e.seconds, gpu_ms: e.gpu_ms ?? null };
+      if (state.host.phase === 'probing') { settle(state, e.device); state.host.probed.add(e.device); }
+      break;
+    case 'sent':
+      state.bytes.roundDown += e.bytes;
+      state.bytes.runDown += e.bytes;
       break;
     case 'job': {
       const d = device(state, e.device);
-      Object.assign(d, { status: 'training', steps: e.steps, rows: e.steps * state.run.batch_size });
+      Object.assign(d, { status: 'training', steps: e.steps, rows: e.steps * state.run.batch_size, phaseT: e.t });
+      // every device whose probe came back gets a job, logged together: count them all from the first one on
+      if (state.host.phase !== 'training') {
+        const sent = new Set([...(state.host.probed ?? []), e.device]);
+        state.host = { phase: 'training', of: sent.size, waiting: sent, probed: new Set(sent) };
+      }
       if (round) round.perDevice[e.device] = { steps: e.steps, seconds: null };
       break;
     }
     case 'uploaded':
-      device(state, e.device).status = 'uploading';
+      Object.assign(device(state, e.device), { status: 'uploading', phaseT: e.t, uploadedRound: e.round });
+      state.bytes.roundUp += e.bytes;
+      state.bytes.runUp += e.bytes;
+      // the upload is logged as it arrives; results come as one burst once every device is done
+      if (state.host.phase === 'training') settle(state, e.device);
       break;
     case 'result': {
       const d = device(state, e.device);
       const p = state.probes[e.device] ?? { seconds: 0, gpu_ms: null };
       const roundS = p.seconds + e.seconds;
       const gpuS = p.gpu_ms != null && e.gpu_ms != null ? (p.gpu_ms + e.gpu_ms) / 1000 : null;
-      Object.assign(d, { status: 'idle', roundS, gpuS, netS: gpuS == null ? null : roundS - gpuS });
+      Object.assign(d, { status: 'idle', roundS, gpuS, netS: gpuS == null ? null : roundS - gpuS, phaseT: e.t });
+      if (d.steps) d.secPerStep = e.seconds / d.steps;
+      settle(state, e.device);
       if (round?.perDevice[e.device]) round.perDevice[e.device].seconds = roundS;
       break;
     }
     case 'dropped':
-      device(state, e.device).status = 'dropped';
+      Object.assign(device(state, e.device), { status: 'dropped', phaseT: e.t });
+      state.host.probed?.delete(e.device);
+      settle(state, e.device);
       break;
     case 'joined':
       Object.assign(device(state, e.device), { name: e.name ?? e.device.slice(0, 8), gpu: e.gpu ?? null,
@@ -101,6 +131,7 @@ export function applyEvent(state, e) {
     case 'eval':
       if (round && round.round === e.round) Object.assign(round, { accuracy: e.accuracy, loss: e.loss });
       Object.assign(state.run, { accuracy: e.accuracy, loss: e.loss });
+      state.host.phase = 'idle';
       break;
     case 'run_end':
       state.run.endedT = e.t;

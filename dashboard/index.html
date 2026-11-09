@@ -112,6 +112,44 @@
   #feed li[data-kind="verify"][data-ok="false"] { color: var(--danger); }
   .verify .fail { color: var(--danger); font-weight: 600; }
 
+  /* live map: the host and every device, packets moving along the spokes */
+  :root { --down: var(--series-1); --up: var(--series-2); --gpu: var(--series-3); --warn: #b06d00; }
+  #live { margin-bottom: 16px; }
+  #live svg { width: 100%; height: auto; display: block; }
+  #live text { font: 11px var(--body); fill: var(--ink); paint-order: stroke; stroke: var(--panel); stroke-width: 3px;
+    stroke-linejoin: round; }
+  #live .host-box { fill: var(--panel); stroke: var(--accent); stroke-width: 2; }
+  #live .host-title { font: 600 13px var(--display); letter-spacing: .08em; text-anchor: middle; }
+  #live .host-label { text-anchor: middle; }
+  #live-totals { font: 11px var(--mono) !important; text-anchor: end; fill: var(--muted) !important; white-space: pre; }
+  #live .spoke { stroke: var(--rule); stroke-width: 2; }
+  #live .spoke.active { stroke: var(--accent); stroke-width: 4; }
+  #live .spoke[data-dropped="true"] { stroke: var(--danger); stroke-dasharray: 6 5; }
+  #live .base { fill: var(--panel); stroke: var(--grid); stroke-width: 5; }
+  #live .ring { fill: none; stroke-width: 5; stroke: none; }
+  #live .ring[data-kind="probing"] { stroke: var(--down); stroke-width: 3; }
+  #live .ring[data-kind="training"] { stroke: var(--gpu); }
+  #live .ring[data-kind="uploaded"] { stroke: var(--up); stroke-width: 3; }
+  #live .ring.spin { transform-box: fill-box; transform-origin: center; animation: live-spin 1.2s linear infinite; }
+  @keyframes live-spin { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } }
+  #live .inner { font-weight: 600; font-size: 10.5px; text-anchor: middle; }
+  #live .inner-sub { font-size: 10px; fill: var(--muted); text-anchor: middle; }
+  #live .health { stroke: var(--panel); stroke-width: 2; fill: var(--ok); }
+  #live .health[data-health="amber"] { fill: var(--warn); }
+  #live .health[data-health="red"] { fill: var(--danger); }
+  #live .health[data-health="grey"] { fill: var(--muted); }
+  #live .line { font-weight: 600; }
+  #live .line.sub { font-weight: 400; font-size: 10px; fill: var(--muted); }
+  #live .line.fail { fill: var(--danger); font-weight: 600; }
+  #live .node.gone { opacity: .45; }
+  #live .node.flash .base { stroke: var(--danger); }
+  #live .packet.down { fill: var(--down); }
+  #live .packet.up { fill: var(--up); }
+  #live .packet-label { font: 10px var(--mono); }
+  #live .packet-label.down { fill: var(--down); }
+  #live .packet-label.up { fill: var(--up); }
+  @media (prefers-reduced-motion: reduce) { #live .ring.spin { animation: none; } }
+
   #view canvas { width: 100%; max-width: 288px; aspect-ratio: 1; display: block; border: 1px solid var(--rule); background: var(--panel); }
 
   @media (max-width: 900px) {
@@ -153,6 +191,11 @@
       </div>
     </div>
   </header>
+
+  <section id="live">
+    <h2>Live</h2>
+    <svg viewBox="0 0 900 380" role="img" aria-label="Live map"></svg>
+  </section>
 
   <div class="cols">
     <div class="stack">
