@@ -77,3 +77,9 @@ test('a lost device fails clearly, and getDevice recovers', async () => {
   assert.equal(r.newDevice, true);
   assert.deepEqual(r.afterRecovery.mismatches, []);
 });
+
+test('mnist-mlp: probe then chunk match M3 at full size (784x128 weights, ReLU)', async () => {
+  const r = await inPage('runtimeScenario', 'probe+chunk', 'mnist');
+  assert.deepEqual(r.steps, [1, 5]);
+  assert.deepEqual(r.mismatches, []);
+});

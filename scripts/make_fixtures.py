@@ -1,4 +1,5 @@
-"""Write fixtures/ir/spiral_mlp/: the graph, inputs and M3's expected results that M4/M5 are tested against.
+"""Write fixtures/ir/spiral_mlp/ and fixtures/ir/mnist_mlp/: graphs, inputs and M3's expected results that M4/M5
+are tested against.
 
 Run from the repo root: python -m scripts.make_fixtures
 """
@@ -10,10 +11,12 @@ import torch
 from host.encoding import encode_tensor_set
 from host.exporter import export
 from host.interp import run_chunk
+from host.models.mnist import mnist_mlp
 from host.models.spiral import make_spiral, spiral_loss, spiral_mlp
 
 LR = 0.1
 OUT = Path(__file__).resolve().parents[1] / "fixtures" / "ir" / "spiral_mlp"
+MNIST_OUT = OUT.parent / "mnist_mlp"
 
 
 def make_spiral_fixtures(out_dir: Path) -> None:
@@ -44,6 +47,31 @@ def make_spiral_fixtures(out_dir: Path) -> None:
         (out_dir / name).write_bytes(data)
 
 
+def make_mnist_fixtures(out_dir: Path) -> None:
+    """The mnist-mlp graph at full size (784x128 weights, ReLU) on seeded random images, so no download is needed."""
+    torch.set_num_threads(1)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    g = torch.Generator().manual_seed(0)
+    x, y = torch.rand(48, 784, generator=g), torch.randint(0, 10, (48,), generator=g)
+    res = export(mnist_mlp(seed=0), spiral_loss, x[:8], y[:8])
+    probe, chunk = {"x": x[:8], "y": y[:8]}, {"x": x[8:], "y": y[8:]}
+    after_probe, probe_losses = run_chunk(res.ir, res.weights, probe, {"lr": LR})
+    after_chunk, chunk_losses = run_chunk(res.ir, after_probe, chunk, {"lr": LR})
+    files = {
+        "graph.json": (json.dumps(res.ir, indent=1, allow_nan=False) + "\n").encode(),
+        "weights.wgts": encode_tensor_set(res.weights),
+        "probe.wgts": encode_tensor_set(probe),
+        "chunk.wgts": encode_tensor_set(chunk),
+        "after_probe.wgts": encode_tensor_set(after_probe),
+        "after_chunk.wgts": encode_tensor_set(after_chunk),
+        "expected.json": (json.dumps({"lr": LR, "probe_loss": probe_losses[0], "chunk_losses": chunk_losses},
+                                     indent=1, allow_nan=False) + "\n").encode(),
+    }
+    for name, data in files.items():
+        (out_dir / name).write_bytes(data)
+
+
 if __name__ == "__main__":
     make_spiral_fixtures(OUT)
-    print(f"wrote {OUT}")
+    make_mnist_fixtures(MNIST_OUT)
+    print(f"wrote {OUT} and {MNIST_OUT}")

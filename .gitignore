@@ -5,3 +5,4 @@ runs/
 .superpowers/
 node_modules/
 certs/
+data/

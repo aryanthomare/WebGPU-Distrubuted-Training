@@ -1,0 +1,25 @@
+# Example run: the MNIST ReLU MLP with simulated devices.
+name = "mnist-sim"
+seed = 0
+model = "mnist-mlp"
+
+[data]
+test_fraction = 0.2
+
+[train]
+batch_size = 8
+lr = 0.1
+strategy = "fedavg"
+
+[rounds]
+target_seconds = 2.0
+deadline_factor = 3.0   # deadline = deadline_factor * target_seconds
+min_devices = 2
+max_rounds = 200
+target_accuracy = 0.0   # 0 = off
+checkpoint_every = 10
+
+[timing_override]       # deterministic mode: size chunks from these instead of measured timings
+enabled = false
+fixed_s = 0.05
+per_sample_s = 0.001

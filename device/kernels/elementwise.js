@@ -19,6 +19,12 @@ const SPECS = {
     },
   },
   'aten.div.Tensor': { expr: ([a, b]) => `(${a}) / (${b})` },
+  // select, not max(): max(NaN, 0) may give 0 in WGSL, while torch's relu keeps NaN
+  'aten.relu.default': { expr: ([a], node) => `select(${a}, ${literal(0, outType(node))}, (${a}) < ${literal(0, outType(node))})` },
+  'aten.le.Scalar': {
+    castTo: (node, metaOf) => firstRefType(node, metaOf), // compare in the tensor operand's own type
+    expr: ([a, b]) => `select(0u, 1u, (${a}) <= (${b}))`,
+  },
   'aten.ne.Scalar': {
     castTo: (node, metaOf) => firstRefType(node, metaOf), // compare in the tensor operand's own type
     expr: ([a, b]) => `select(0u, 1u, (${a}) != (${b}))`,

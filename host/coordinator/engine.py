@@ -11,6 +11,7 @@ import torch
 
 from host.coordinator.evaluate import evaluate
 from host.coordinator.sim import DeviceDropped
+from host.coordinator import sizing
 from host.coordinator.sizing import chunk_rows, fit_timing
 from host.coordinator.strategy import Result, make_strategy
 from host.coordinator.verify import full_check, quick_check, verdict
@@ -225,12 +226,14 @@ class Coordinator:
 
         # size and take chunks in device-ID order, once every probe is in
         chunk_idx = {}
+        row_bytes = max(t[0].numel() * t.element_size() for t in (self.x, self.y))
+        max_rows = sizing.rows_that_fit(row_bytes, b)  # a device holds each chunk input in one GPU buffer
         for did, p in probes.items():
             fixed, per = ((cfg.fixed_s, cfg.per_sample_s) if cfg.timing_override
                           else fit_timing((b, p.seconds), self.last_chunk.get(did)))
             # the chunk fills the time left after the probe; deterministic mode uses the predicted probe time
             probe_s = fixed + per * b if cfg.timing_override else p.seconds
-            rows = chunk_rows(fixed, per, cfg.target_seconds - probe_s, b)
+            rows = chunk_rows(fixed, per, cfg.target_seconds - probe_s, b, max_rows)
             chunk_idx[did] = self.pool.take(rows)
             self.log.event("job", device=did, samples=chunk_idx[did], steps=rows // b)
 
