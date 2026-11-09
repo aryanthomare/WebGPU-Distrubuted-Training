@@ -8,8 +8,8 @@ import { compareTensors } from './compare.js';
 after(closeBrowser);
 
 /** Run every real graph node whose op is in `ops` on the GPU (in Chrome) and compare with M3's recorded output. */
-async function testOps(ops) {
-  const { count, failures } = await inPage('runRealNodes', ops);
+async function testOps(ops, fixture = 'spiral') {
+  const { count, failures } = await inPage('runRealNodes', ops, fixture);
   assert.ok(count > 0, `no graph nodes for ${ops}`);
   assert.deepEqual(failures, []);
   return count;
@@ -125,4 +125,20 @@ test('empty output does not dispatch', async () => {
     { x: t('float32', [0, 3], []) });
   assert.deepEqual(got.shape, [0, 3]);
   assert.equal(got.data.length, 0);
+});
+
+// mnist-mlp (784 -> 128 -> ReLU -> 10): the full-size graph, with relu and its backward mask
+test('mnist graph: every op has a kernel and all nodes match M3', async () => {
+  const ops = await inPage('graphOps', 'mnist');
+  assert.deepEqual(ops.filter((op) => !(op in KERNELS)), []);
+  assert.ok(await testOps(['aten.relu.default', 'aten.le.Scalar'], 'mnist') >= 2);
+  assert.ok(await testOps(ops, 'mnist') > 60);
+});
+
+test('relu and le at zero, negatives and extremes', async () => {
+  const x = { x: t('float32', [5], [-3, -1e-30, 0, 2.5, 1e30]) };
+  const r = await inPage('runSynthetic', 'aten.relu.default', [ref('x')], { dtype: 'float32', shape: [5] }, x);
+  assert.deepEqual(r.data, [0, 0, 0, 2.5, 1e30].map(Math.fround));
+  const le = await inPage('runSynthetic', 'aten.le.Scalar', [ref('x'), 0], { dtype: 'bool', shape: [5] }, x);
+  assert.deepEqual(le.data, [1, 1, 1, 0, 0]);
 });

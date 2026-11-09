@@ -151,3 +151,5 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   the object store prunes once per round.
 - [x] Server-side optimizers (`strategy = "fedopt"`: sgd, momentum, adam, yogi); state saved in checkpoints,
   restored on resume and replay.
+- [x] MNIST MLP (`model = "mnist-mlp"`: 784 → 128 → ReLU → 10): MNIST loader, `relu` and `le` kernels, full-size
+  GPU-vs-M3 fixture, chunks capped to one GPU buffer (256 MiB). Data still float32 (about 25 KB per step).

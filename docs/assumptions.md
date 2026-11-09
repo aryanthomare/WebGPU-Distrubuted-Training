@@ -276,6 +276,13 @@ When an assumption gets confirmed or overturned, move or edit it here.
   the self-signed certificate is generated with the `cryptography` package (same on Windows and the Mac).
 
 ## Assumed
+- **MNIST data (MNIST MLP step):** the four standard files from PyTorch's mirror (ossci-datasets.s3.amazonaws.com),
+  checked by MD5, cached in `data/mnist/` (git-ignored). All 70k images form one dataset and the run's seeded
+  `test_fraction` split picks the test part (not the official 60k/10k split). Pixels are float32 in [0, 1], no
+  normalization. Kernel and runtime fixtures use seeded random images so tests need no download.
+- **Chunk size cap from GPU memory:** a device copies each chunk input into one GPU buffer and requests WebGPU's
+  default limits, so the host caps chunk rows at 256 MiB of the largest input (about 10.7k steps for MNIST),
+  besides the 65,536-step cap. Upgrade: request the adapter's larger limits on the device and send them in `hello`.
 - **Smallest chunk is two batches** (not one), so a chunk is never the probe's size and the probe + previous-chunk
   fit always has two distinct sizes; with a one-batch floor a slow device stays stuck at the floor. (Found in build step 3a.)
 - **Chunks are handed out after every probe is in** (build step 3b): probes go to all devices at once, then chunks are

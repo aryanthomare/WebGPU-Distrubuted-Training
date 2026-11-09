@@ -7,7 +7,7 @@ from host.encoding import decode_tensor_set
 from host.exporter import export
 from host.interp import run_chunk
 from host.models.spiral import make_spiral, spiral_loss, spiral_mlp
-from scripts.make_fixtures import make_spiral_fixtures
+from scripts.make_fixtures import make_mnist_fixtures, make_spiral_fixtures
 
 FIX = Path(__file__).resolve().parents[2] / "fixtures" / "ir" / "spiral_mlp"
 # The committed fixtures are the reference. Only the traced graph is byte-identical on every machine: seeded data
@@ -69,3 +69,15 @@ def test_training_reduces_loss():
         w, losses = run_chunk(res.ir, w, {"x": x, "y": y}, {"lr": 0.5})
         epoch_means.append(sum(losses) / len(losses))
     assert epoch_means[-1] < 0.5 * epoch_means[0], epoch_means
+
+
+def test_mnist_fixtures_regenerate(tmp_path):            # full-size ReLU MLP: proves the kernels beyond spiral's shapes
+    mnist = FIX.parent / "mnist_mlp"
+    make_mnist_fixtures(tmp_path)
+    assert sorted(f.name for f in tmp_path.iterdir()) == sorted(f.name for f in mnist.iterdir())
+    assert (tmp_path / "graph.json").read_bytes() == (mnist / "graph.json").read_bytes()
+    for name in ["after_chunk.wgts", "after_probe.wgts", "chunk.wgts", "probe.wgts", "weights.wgts"]:
+        got_t, want_t = (decode_tensor_set((d / name).read_bytes()) for d in (tmp_path, mnist))
+        assert _close(got_t, want_t), name
+    ir = json.loads((mnist / "graph.json").read_text())
+    assert {"aten.relu.default", "aten.le.Scalar"} <= set(ir["ops"])
