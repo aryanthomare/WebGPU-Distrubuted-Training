@@ -49,6 +49,22 @@ the device-feature and accuracy problems.
 
 **Brings it back:** a model that needs dropout or batchnorm (likely the "more ops" sub-project).
 
+## In-place ops removed at export (functionalization)
+**Idea:** let the exporter rewrite in-place ops (`add_`, `copy_`, `sub_`) into pure ones, so models whose traced
+backward uses them can run: SiLU, and transformer layers.
+
+**Why it's parked:** the CNN step covers the common CNN activations without it (2026-11-09).
+
+**Brings it back:** a model with SiLU, or the first transformer.
+
+## More CNN layers
+**Idea:** transposed convolution and upsampling (decoders, U-Nets), adaptive pooling to sizes other than 1,
+`ceil_mode` and dilation in pooling.
+
+**Why it's parked:** classification CNNs don't need them; the CNN step refuses them with a clear error.
+
+**Brings it back:** a model that uses one.
+
 ## Patience / early stopping
 **Idea:** a stop condition that ends the run when the validation metric hasn't improved for P rounds,
 optionally restoring the best checkpoint.

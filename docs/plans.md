@@ -112,7 +112,15 @@ fixtures/  exported graphs + expected outputs shared by Python and JS tests
    cross-entropy, SGD. Only the ops that model's traced graph needs (~10–15).
 2. **Basic MNIST CNN.** Adds conv2d and pooling (forward and backward), reshape/flatten, and real image data
    (uint8 chunks, ~47 MB for the full training set per epoch), which puts M10 and bulk transfer under real load.
+   Built as "CNNs" (2026-11-09): multi-output graph nodes plus the kernels for common CNN building blocks.
 3. **More ops.** layernorm, attention, Adam (Adam is just more ops in the graph), toward bigger models.
+   What each model family needs beyond one kernel per new op (traced 2026-11-09):
+   - **BatchNorm:** buffers (state carried between steps that isn't a weight), a graph role next to params.
+   - **Dropout:** seeded random ops, so M3 replays the device's random numbers exactly.
+   - **SiLU, transformers:** in-place ops removed at export (functionalization); transformers also need the
+     exporter to avoid device-specific fused attention ops (`_scaled_dot_product_flash_attention_for_cpu`).
+   - **Bigger models in general:** GPU buffer limits (128 MiB per binding by default), faster kernels (tiled
+     matmul and conv), optimizer state (Adam), weight transfer.
 4. **Performance.** Reusing GPU memory, fusing kernels, float16, downloading the next chunk while the current one trains.
 5. **Phones**, then reusing the runtime for distributed inference.
 

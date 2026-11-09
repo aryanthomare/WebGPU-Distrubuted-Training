@@ -122,6 +122,28 @@ When an assumption gets confirmed or overturned, move or edit it here.
   a "Keep screen on" button appears; without the API it tells the user to turn off Auto-Lock. The page logs when it is
   hidden and shown. No host or protocol change. iPhones join as "Chrome on iOS" (WebKit's WebGPU) and train correctly
   (first LAN run: quick checks about 1e-7, about 134 µs per step against the M4's 70 µs).
+- **CNNs (user confirmed 2026-11-09).** Real `nn.Conv2d` models, not hand-written layers.
+  - **Graph version 2: multi-output nodes** (`outs`, [spec/ir.md](../spec/ir.md)). Exporter, M3, validator and the
+    device runtime support it; single-output nodes are unchanged.
+  - **Kernels for common CNN building blocks** (the ops these trace to with torch 2.13):
+    - `convolution` / `convolution_backward`: 2D, any stride, padding and dilation, any `groups` (depthwise
+      included), with or without bias; `output_mask` honoured. Transposed convolution is refused.
+    - `max_pool2d_with_indices` (+ backward): any kernel, stride and padding; dilation 1, `ceil_mode` false. Ties take
+      the first maximum in window order, as torch does. Indices are int64 (int32 on the GPU).
+    - `avg_pool2d` (+ backward): `ceil_mode` false, `count_include_pad` either way, no `divisor_override`.
+    - Global average pooling (`AdaptiveAvgPool2d(1)`, which traces to `mean.dim`), residual adds, `cat` + `slice`
+      (Inception-style concatenation), `expand`.
+    - Activations: ReLU, LeakyReLU, ELU, GELU (erf), Sigmoid, Tanh, Hardswish, ReLU6/Hardtanh, Softplus, with the
+      element-wise ops their backward passes use (`add`, `div.Scalar`, `clamp`, `gt`/`ge`/`lt`, `bitwise_or`, `erf`,
+      `log1p`). WGSL has no `erf` or `log1p`: they are approximated within the verification tolerance.
+    - Not covered: SiLU (its backward uses in-place ops), BatchNorm (buffers), Dropout (random), transposed
+      convolution and upsampling, adaptive pooling to sizes other than 1.
+  - Kernels are direct (one GPU thread per output element). Speed is later work (sub-project 4).
+  - **Model `mnist-cnn`:** `Unflatten → Conv(1→8, 5×5) → ReLU → MaxPool 2 → Conv(8→16, 5×5) → ReLU → MaxPool 2 →
+    Flatten → Linear(256→10)`, the same 784-pixel rows as `mnist-mlp`; `configs/mnist-cnn-lan.toml`, target 98%.
+  - **Tests:** a `mnist_cnn` fixture, plus a "CNN zoo" fixture graph that uses every op above, so each kernel is
+    tested on real traced nodes against M3; edge cases (padding, stride, dilation, groups, pooling ties); a GPU
+    probe + chunk in parts against M3; a simulated run to 98%; then a LAN run on the Mac and iPhone.
 - **Moving less data: compression and prefetch (user confirmed 2026-11-09).** General for any model and dataset (no
   MNIST-specific encodings; devices do not keep copies of the dataset, which would not scale to big datasets on phones).
   - **Compression:** every bulk object (graph, weights, probe batch, chunk part) is also gzipped (level 1, on a worker

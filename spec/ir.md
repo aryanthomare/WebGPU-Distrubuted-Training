@@ -1,6 +1,6 @@
 # IR spec (graph format)
 
-**Status:** draft v0. **Written by:** M2 Exporter (Python). **Read by:** M3 Reference interpreter (Python),
+**Status:** draft v0 (graph version 2). **Written by:** M2 Exporter (Python). **Read by:** M3 Reference interpreter (Python),
 M5 Runtime (JS). Tensor dtypes and bytes: [encoding.md](encoding.md). Concepts: [docs/concepts.md](../docs/concepts.md).
 
 ## New choices this draft makes (review these)
@@ -12,6 +12,8 @@ Everything else follows decisions already in [docs/assumptions.md](../docs/assum
 3. **A top-level `ops` list** names every distinct op in the graph, so a device can report unsupported ops
    right after loading, before it allocates anything.
 4. **No in-place ops:** the graph is purely functional. Every node writes a new tensor.
+5. **Multi-output nodes (version 2):** an op that returns several tensors (convolution backward, max pooling) is one
+   node with `outs` instead of `out`; each output has its own name, so references stay plain `{"ref": "<name>"}`.
 
 ## What a graph is
 One training step for one batch: **params + batch + hyperparams in → new params + loss out**. The runtime runs it
@@ -22,7 +24,7 @@ A graph holds no tensor values. Weights and data arrive separately as tensor set
 ```json
 {
   "format": "wgdt-ir",
-  "version": 1,
+  "version": 2,
   "torch_version": "2.13.0",
   "batch_size": 8,
   "inputs":  [ ... ],
@@ -33,7 +35,7 @@ A graph holds no tensor values. Weights and data arrive separately as tensor set
 ```
 | Field | Meaning |
 |---|---|
-| `format`, `version` | Always `"wgdt-ir"`; version 1 for this spec |
+| `format`, `version` | Always `"wgdt-ir"`; version 2 for this spec |
 | `torch_version` | The torch version that traced it (pinned 2.13.0) |
 | `batch_size` | B. Every batch input's first dimension equals B |
 | `inputs` | The graph's inputs, in call order |
@@ -68,6 +70,18 @@ A graph holds no tensor values. Weights and data arrive separately as tensor set
 - `args` and `kwargs`: values, encoded as below.
 - `out`: the dtype and shape of the single output. Shapes are always concrete integers.
 
+A node whose op returns several tensors has **`outs`** instead of `out`: one entry per output, in the op's return
+order, each `{"name": "<name>", "dtype": …, "shape": […]}`, or `null` for an output the graph never uses (for example
+the input gradient of the first convolution, which its `output_mask` turns off). Every output name is unique across
+inputs, nodes and other outputs, and later nodes reference it like any value: `{"ref": "<name>"}`. The node's own
+`name` is not a value and can't be referenced.
+```json
+{"name": "max_pool2d_with_indices", "op": "aten.max_pool2d_with_indices.default",
+ "args": [{"ref": "relu"}, [2, 2], [2, 2]], "kwargs": {},
+ "outs": [{"name": "getitem", "dtype": "float32", "shape": [8, 8, 12, 12]},
+          {"name": "getitem_1", "dtype": "int64", "shape": [8, 8, 12, 12]}]}
+```
+
 ### Values in `args` / `kwargs`
 | Value | JSON | Example from the spiral graph |
 |---|---|---|
@@ -86,7 +100,8 @@ Allowed dtypes are the logical dtypes of [encoding.md](encoding.md): `float32`, 
 - No in-place or `out=` ops, and no random ops. No buffers updated that aren't params (dropout and batchnorm are refused).
 - Device-only kwargs (`device`, `layout`, `pin_memory`, `memory_format`) are dropped only if they hold their defaults
   (`cpu`, `strided`, `False`, `preserve_format` / `contiguous_format`).
-- Multi-output ops (Python `operator.getitem` nodes) are refused in version 1. None appear in the spiral graph.
+- Multi-output ops become one node with `outs`: the traced `operator.getitem` nodes are folded in, and each output
+  takes its getitem's name. An output with no getitem (unused) is `null`. A getitem anywhere else is an export error.
 - Every int constant and shape fits in int32.
 
 ## Outputs
@@ -106,7 +121,9 @@ Allowed dtypes are the logical dtypes of [encoding.md](encoding.md): `float32`, 
 5. Repeat for N steps. Return the final params (as a weights set) and the losses.
 
 ## Validation (M3 checks every graph it loads)
-Names are unique; every `ref` points to an input or an earlier node; every dtype is allowed; every shape is concrete;
+Names are unique (inputs, single-output nodes, and every non-null `outs` name); every `ref` points to an input or a
+value of an earlier node (a single-output node's name or one of its non-null `outs` names); a node has exactly one of
+`out` and `outs`; every dtype is allowed; every shape is concrete;
 `ops` equals the set of node ops; the outputs follow the rules above; batch inputs' first dimension equals `batch_size`.
 
 ## Example
@@ -129,4 +146,6 @@ weights and losses after the probe and after the chunk, all produced by M3 (`pyt
 
 ## Versioning
 `version` changes when the structure changes (for example adding multi-output ops or new roles such as buffers).
+Version 2 added multi-output nodes (`outs`). Runtimes refuse a version they don't know, so an older device page
+asks for a reload rather than misreading the graph.
 A new op is **not** a version change: it's just a new name in `ops` that older runtimes report as unsupported.
