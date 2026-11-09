@@ -79,6 +79,7 @@ class Server:
         self.store = ObjectStore()
         self.graph_id = self.store.put(json.dumps(coordinator.ir, sort_keys=True, separators=(",", ":")).encode())
         log_path = coordinator.log.dir / "events.jsonl"  # a resumed run's past events, then the live ones
+        coordinator.log.flush()  # events still queued for the writer thread would be in neither the file nor the stream
         self.history: list[dict] = []
         if log_path.exists():
             with open(log_path, encoding="utf-8") as f:  # line by line: a long run's log is hundreds of MB

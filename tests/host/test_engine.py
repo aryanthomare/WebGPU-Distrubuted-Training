@@ -9,6 +9,7 @@ import torch
 from host.coordinator.engine import Coordinator
 from host.coordinator.sim import SimDevice
 from host.encoding import decode_tensor_set
+from host.experiments.runlog import load_samples
 from host.experiments.config import RunConfig
 from host.interp import run_chunk
 from host.models import MODELS
@@ -62,16 +63,17 @@ def test_dropped_device_samples_return(tmp_path):        # Review Focus 2
     ev = events(s)
     by = lambda kind, dev, r: next(e for i, e in enumerate(ev) if e["event"] == kind and e.get("device") == dev
                                    and _round_of(ev, i) == r)
-    returned = by("probe", "b", 2)["samples"] + by("job", "b", 2)["samples"]
-    served = by("probe", "a", 3)["samples"] + by("job", "a", 3)["samples"]
+    smp = lambda e: load_samples(s.run_dir, e)
+    returned = smp(by("probe", "b", 2)) + smp(by("job", "b", 2))
+    served = smp(by("probe", "a", 3)) + smp(by("job", "a", 3))
     assert served[:len(returned)] == returned
     assert not any(e["event"] == "result" and e["device"] == "b" and _round_of(ev, i) == 2 for i, e in enumerate(ev))
     # round 2's average is a's weights alone
     model_fn, loss_fn, data_fn = MODELS["spiral"]
     x, y = data_fn()
     ir = Coordinator(cfg, devices(), tmp_path / "scratch").ir
-    w, _ = run_chunk(ir, checkpoint(s, 1), _batch(x, y, by("probe", "a", 2)["samples"]), {"lr": cfg.lr})
-    w, _ = run_chunk(ir, w, _batch(x, y, by("job", "a", 2)["samples"]), {"lr": cfg.lr})
+    w, _ = run_chunk(ir, checkpoint(s, 1), _batch(x, y, smp(by("probe", "a", 2))), {"lr": cfg.lr})
+    w, _ = run_chunk(ir, w, _batch(x, y, smp(by("job", "a", 2))), {"lr": cfg.lr})
     assert all(torch.equal(w[k], v) for k, v in checkpoint(s, 2).items())
 
 

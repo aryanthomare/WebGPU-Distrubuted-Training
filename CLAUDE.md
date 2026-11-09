@@ -8,7 +8,7 @@ Done: M2 Exporter + M3 Reference interpreter (Python), M4 Kernels + M5 Runtime (
 and an Apple M4), build step 3: M7 Coordinator (round engine + HTTPS/WebSocket server), M10 host half, M11 run logs,
 and a thin M8 device agent (`device/agent/`). The PC hosts and the Mac trains as a client over the LAN.
 Also done: the M9 live dashboard (build step 5a), live verification against M3 (5b), restart from the
-dashboard (5c) and the dashboard's live map (5d). Next: the MNIST CNN.
+dashboard (5c), the dashboard's live map (5d) and the compact run log (5e). Next: the MNIST CNN.
 Each step is planned in `docs/superpowers/plans/`, built test-first, reviewed, then tested on the Mac.
 Run: `python -m host.serve configs/spiral-lan.toml`, then open the printed join URL in Chrome on each device and
 the printed dashboard URL to watch, restart (New run / Continue) or stop. The host stays up between runs

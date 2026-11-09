@@ -57,3 +57,23 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 - Browser GPU limits (buffer size, workgroup limits) vary by device and may cap model and chunk size.
 - Chrome slowing down background tabs could stall training on a device that isn't in view.
 - Data transfer becomes the bottleneck as datasets grow (spiral is tiny, MNIST is ~11 MB).
+  - Scaling simulation (2026-11-08): calibrated from the 30-round Mac + PC LAN run (it matches that run within a few
+    percent) and host benchmarks, using the real chunk sizing.
+    - Every training step ships its samples: 96 B per step for spiral, about 2.2 MB per device per round. Throughput
+      can't beat host link ÷ 12 B per sample (about 9.6M samples/s on wired gigabit).
+    - Total throughput peaks at about 7× the 2-device run on a 25 MB/s link (around 64 devices), 14× at 60 MB/s and 24×
+      on gigabit (around 256 devices). Beyond the peak, more devices make it slower.
+    - Each device's GPU is busy only 60% of the round at 16 devices and under 30% at 128. The rest is waiting for the
+      slowest device and for downloads.
+    - MNIST samples are 65–260× bigger than spiral's, so a few devices could saturate the link. Options to weigh before
+      MNIST: u8 pixels, or caching the dataset on devices (changes the decided "host holds the full dataset").
+- Host work per device is serial and grows with N (same simulation).
+  - Fixed by build step 5e: about 15 ms per device per round went to writing each job's sample list and each result's
+    losses into `events.jsonl` as JSON. They now go to binary files from a background thread: about 0.4 ms per device
+    on the event loop, and about 0.8 MB per device per round on disk instead of 1.3 MB.
+  - Fixed (2026-11-08): the object store pruned by scanning every entry on each `put`, a cost growing with N²
+    (0.26 s per round at 1024 devices). It now prunes once per round.
+  - Fixing both keeps rounds near 2.5 s up to 512 devices and gives about 39× the 2-device throughput on gigabit
+    (otherwise 7.8 s rounds and 21×).
+  - Full checks replay about 0.26 ms per step on the host CPU (about 6 s per median chunk) and may contend with the
+    event loop for the GIL; not modeled.

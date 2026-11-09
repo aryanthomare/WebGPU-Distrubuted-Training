@@ -147,3 +147,5 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   (+ N rounds, target off) with the same connected devices; `--once` for one run; Ctrl+C quits.
 - [x] Build step 5d: live map on the dashboard (host and devices as a network map; packets with sizes, phase rings,
   health dots, bytes moved; new `sent` event).
+- [x] Build step 5e: compact run log (sample indices and losses in binary files, written by a background thread);
+  the object store prunes once per round.
