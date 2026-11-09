@@ -104,6 +104,19 @@ export async function runtimeScenario(name, fixture = 'spiral') {
       const losses = [...await run(sets.probe), ...await run(sets.chunk)];
       verifyClose(losses, [expected.probe_loss, ...expected.chunk_losses], 'probe+chunk losses', mismatches);
       verifyWeights(await rt.readWeights(), sets.after_chunk, 'after_chunk', mismatches);
+    } else if (name === 'probe+parts') { // the chunk as two parts on one runtime (protocol 2): same as one chunk
+      const part = (from, to) => {
+        const out = new Map();
+        for (const [n, t] of sets.chunk) {
+          const per = t.shape.slice(1).reduce((x, y) => x * y, 1);
+          out.set(n, { dtype: t.dtype, shape: [to - from, ...t.shape.slice(1)], data: t.data.slice(from * per, to * per) });
+        }
+        return out;
+      };
+      const rowsN = sets.chunk.get('x').shape[0];
+      const losses = [...await run(sets.probe), ...await run(part(0, 16)), ...await run(part(16, rowsN))];
+      verifyClose(losses, [expected.probe_loss, ...expected.chunk_losses], 'probe+parts losses', mismatches);
+      verifyWeights(await rt.readWeights(), sets.after_chunk, 'after_chunk', mismatches);
     } else if (name === 'epoch') {
       verifyClose(await run(sets.epoch), expected.epoch_losses, 'epoch losses', mismatches);
       verifyWeights(await rt.readWeights(), sets.after_epoch, 'after_epoch', mismatches);

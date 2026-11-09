@@ -3,25 +3,29 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { Agent } from '../agent/agent.js';
-import { contentId, decodeTensorSet } from '../encoding.js';
+import { contentId, decodeTensorSet, encodeTensorSet } from '../encoding.js';
 import { fixture } from './helpers.js';
 
 const fx = (name) => new Uint8Array(fixture(`fixtures/ir/spiral_mlp/${name}`));
 const CHUNK_ROWS = decodeTensorSet(fx('chunk.wgts')).get('x').shape[0];
 
-async function setup({ corrupt = 0, loadError, runError, uploadError } = {}) {
+async function setup({ corrupt = 0, loadError, runError, uploadError, badPart = false } = {}) {
   const objs = new Map();
   const add = async (bytes) => { const id = await contentId(bytes); objs.set(id, bytes); return id; };
   const ids = { graph: await add(fx('graph.json')), weights: await add(fx('weights.wgts')),
     probe: await add(fx('probe.wgts')), chunk: await add(fx('chunk.wgts')) };
-  const sent = [], fetched = [], uploads = [];
+  ids.parts = [await add(rows(fx('chunk.wgts'), 0, 16)), await add(rows(fx('chunk.wgts'), 16, CHUNK_ROWS))];
+  const sent = [], fetched = [], uploads = [], log = [];
   const weights = decodeTensorSet(fx('after_chunk.wgts'));
   let loads = 0, corruptLeft = corrupt;
   const runtime = {
     setWeights() {},
     async runChunk(chunk) {
       if (runError) throw new Error(runError);
-      const steps = chunk.get('x').shape[0] / 8;
+      const n = chunk.get('x').shape[0], steps = n / 8;
+      log.push(`run-start ${n}`);
+      await new Promise((r) => setTimeout(r, 5));
+      log.push(`run-end ${n}`);
       return { losses: Array.from({ length: steps }, (_, i) => 1 - i / 100), steps, gpuMs: 2 };
     },
     async readWeights() { return weights; },
@@ -31,6 +35,8 @@ async function setup({ corrupt = 0, loadError, runError, uploadError } = {}) {
     send: (m) => sent.push(m),
     getObject: async (id) => {
       fetched.push(id);
+      log.push(`fetch ${id}`);
+      if (badPart && id === ids.parts[1]) return new Uint8Array([1, 2, 3]); // always fails its hash check
       const bytes = objs.get(id);
       if (corruptLeft-- > 0) { const bad = new Uint8Array(bytes); bad[bad.length - 1] ^= 1; return bad; }
       return bytes;
@@ -42,12 +48,23 @@ async function setup({ corrupt = 0, loadError, runError, uploadError } = {}) {
     },
     loadRuntime: async () => { loads++; if (loadError) throw new Error(loadError); return runtime; },
   });
-  return { agent, ids, sent, fetched, uploads, weights, loads: () => loads };
+  return { agent, ids, sent, fetched, uploads, weights, log, loads: () => loads };
 }
 
 const probe = (ids, round) => ({ type: 'probe', round, graph_id: ids.graph, weights_id: ids.weights,
   batch_id: ids.probe, hyper: { lr: 0.1 } });
-const job = (ids, round) => ({ type: 'job', round, chunk_id: ids.chunk, steps: CHUNK_ROWS / 8, hyper: { lr: 0.1 } });
+const job = (ids, round, chunkIds = [ids.chunk]) => ({ type: 'job', round, chunk_ids: chunkIds, steps: CHUNK_ROWS / 8,
+  hyper: { lr: 0.1 } });
+
+/** Rows [a, b) of an encoded tensor set, re-encoded (a chunk part). */
+function rows(bytes, a, b) {
+  const out = new Map();
+  for (const [name, t] of decodeTensorSet(bytes)) {
+    const per = t.shape.slice(1).reduce((x, y) => x * y, 1);
+    out.set(name, { dtype: t.dtype, shape: [b - a, ...t.shape.slice(1)], data: t.data.slice(a * per, b * per) });
+  }
+  return encodeTensorSet(out);
+}
 
 test('probe then job sends probe_result and result', async () => {
   const { agent, ids, sent, uploads, weights } = await setup();
@@ -110,4 +127,39 @@ test('a rejected upload is not reported as a GPU error and keeps the runtime', a
   await agent.handle(probe(ids, 2));
   assert.deepEqual(sent.map((m) => m.type), ['probe_result', 'probe_result']);
   assert.equal(loads(), 1);
+});
+
+// chunks in parts (protocol 2)
+test('job prefetches the next part while training the current one', async () => {
+  const { agent, ids, sent, log } = await setup();
+  await agent.handle(probe(ids, 1));
+  await agent.handle(job(ids, 1, ids.parts));
+  assert.ok(log.indexOf(`fetch ${ids.parts[1]}`) < log.indexOf('run-end 16'), log.join(' | '));
+  const r = sent.at(-1);
+  assert.equal(r.type, 'result');
+  assert.equal(r.losses.length, CHUNK_ROWS / 8); // 2 + 3 steps
+  assert.equal(r.gpu_ms, 4);
+  assert.equal(r.samples, 8 + CHUNK_ROWS);
+});
+
+test('a failing part fetch reports one error and leaves no unhandled rejection', async () => {
+  let unhandled = 0;
+  const count = () => { unhandled++; };
+  process.on('unhandledRejection', count);
+  try {
+    const { agent, ids, sent } = await setup({ badPart: true });
+    await agent.handle(probe(ids, 1));
+    await agent.handle(job(ids, 1, ids.parts));
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(sent.map((m) => [m.type, m.code]), [['probe_result', undefined], ['error', 'hash_mismatch']]);
+    const gpu = await setup({ runError: 'GPU device lost (destroyed)' }); // fails before the prefetched part is used
+    gpu.agent.probedRound = 1;
+    gpu.agent.runtime = { runChunk: async () => { throw new Error('GPU device lost (destroyed)'); }, destroy() {} };
+    await gpu.agent.handle(job(gpu.ids, 1, gpu.ids.parts));
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(gpu.sent.map((m) => m.code), ['gpu_error']);
+    assert.equal(unhandled, 0);
+  } finally {
+    process.off('unhandledRejection', count);
+  }
 });

@@ -84,8 +84,8 @@ export function applyEvent(state, e) {
       if (state.host.phase === 'probing') { settle(state, e.device); state.host.probed.add(e.device); }
       break;
     case 'sent':
-      state.bytes.roundDown += e.bytes;
-      state.bytes.runDown += e.bytes;
+      state.bytes.roundDown += e.wire_bytes ?? e.bytes; // over the network; older logs have only bytes
+      state.bytes.runDown += e.wire_bytes ?? e.bytes;
       break;
     case 'job': {
       const d = device(state, e.device);

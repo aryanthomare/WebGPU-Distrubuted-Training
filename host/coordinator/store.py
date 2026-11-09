@@ -1,16 +1,29 @@
 """Bulk objects served at GET /obj/<sha256> (spec/protocol.md): content-addressed and immutable.
-Round-tagged objects are kept for the current and previous round only; untagged ones (the graph) for the whole run."""
+Round-tagged objects are kept for the current and previous round only; untagged ones (the graph) for the whole run.
+Each object may also have a gzip copy, served to clients that accept gzip (protocol 2)."""
+import asyncio
+import gzip
+
 from host.encoding import content_id
+
+
+def gzip_if_smaller(data: bytes) -> bytes | None:
+    """gzip level 1, kept only if it saves at least 10% (random-looking data such as weights is sent raw)."""
+    gz = gzip.compress(data, compresslevel=1, mtime=0)
+    return gz if len(gz) <= 0.9 * len(data) else None
 
 
 class ObjectStore:
     def __init__(self):
         self._data: dict[str, bytes] = {}
+        self._gzip: dict[str, bytes] = {}
         self._round: dict[str, int | None] = {}  # None = keep for the whole run
         self._pruned_at: int | None = None  # the round the last prune ran for: once per round, not on every put
 
-    def put(self, data: bytes, rnd: int | None = None) -> str:
-        cid = content_id(data)
+    def put(self, data: bytes, rnd: int | None = None, gz: bytes | None = None, cid: str | None = None) -> str:
+        cid = cid or content_id(data)
+        if gz is not None:
+            self._gzip[cid] = gz
         old = self._round.get(cid, rnd) if cid in self._data else rnd
         self._data[cid] = data
         self._round[cid] = None if old is None or rnd is None else max(old, rnd)
@@ -18,7 +31,23 @@ class ObjectStore:
             self._pruned_at = rnd
             for k in [k for k, r in self._round.items() if r is not None and r < rnd - 1]:
                 del self._data[k], self._round[k]
+                self._gzip.pop(k, None)
         return cid
+
+    async def put_async(self, data: bytes, rnd: int | None = None) -> str:
+        """put, with the hashing and gzip on a worker thread (25 MB costs ~50 ms); identical bytes are compressed once."""
+        cid = await asyncio.to_thread(content_id, data)
+        if cid in self._data:
+            return self.put(data, rnd, cid=cid)
+        gz = await asyncio.to_thread(gzip_if_smaller, data)
+        return self.put(data, rnd, gz, cid)
+
+    def get_gzip(self, cid: str) -> bytes | None:
+        return self._gzip.get(cid)
+
+    def wire_size(self, cid: str) -> int:
+        """Bytes a gzip-accepting client downloads for this object."""
+        return len(self._gzip[cid]) if cid in self._gzip else len(self._data[cid])
 
     def get(self, cid: str) -> bytes | None:
         return self._data.get(cid)

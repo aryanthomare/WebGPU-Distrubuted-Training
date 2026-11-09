@@ -41,3 +41,53 @@ def test_store_put_cost_does_not_grow_with_what_it_holds():   # scaling simulati
     assert time.perf_counter() - start < 0.25           # scanning 6000+ entries on each put took about 1 s
     s.put(b"next", rnd=3)
     assert all(s.get(c) is None for c in old) and all(s.get(c) is not None for c in new)   # same retention as before
+
+
+# compression on bulk downloads (protocol 2)
+def test_gzip_kept_only_when_it_helps():
+    import gzip
+    import os
+    from host.coordinator.store import gzip_if_smaller
+    gz = gzip_if_smaller(bytes(100_000))
+    assert gzip.decompress(gz) == bytes(100_000) and len(gz) < 10_000
+    assert gzip_if_smaller(os.urandom(100_000)) is None
+
+
+def test_put_async_stores_gzip_and_wire_size():
+    import asyncio
+    import gzip
+    import os
+    from host.encoding import content_id
+    store = ObjectStore()
+    cid = asyncio.run(store.put_async(bytes(50_000), 1))
+    assert cid == content_id(bytes(50_000)) and store.get(cid) == bytes(50_000)
+    assert gzip.decompress(store.get_gzip(cid)) == bytes(50_000) and store.wire_size(cid) == len(store.get_gzip(cid))
+    noise = os.urandom(1000)
+    nid = asyncio.run(store.put_async(noise, 1))
+    assert store.get_gzip(nid) is None and store.wire_size(nid) == 1000
+
+
+def test_put_async_compresses_identical_bytes_once(monkeypatch):   # one round's weights go to every device
+    import asyncio
+    import host.coordinator.store as store_mod
+    calls = []
+    real = store_mod.gzip_if_smaller
+    monkeypatch.setattr(store_mod, "gzip_if_smaller", lambda d: calls.append(1) or real(d))
+    store = ObjectStore()
+
+    async def main():
+        await store.put_async(bytes(5000), 1)
+        await store.put_async(bytes(5000), 1)
+    asyncio.run(main())
+    assert len(calls) == 1
+
+
+def test_split_chunk_whole_batches_in_order():               # chunks in parts (protocol 2)
+    import torch
+    from host.coordinator.netdevice import split_chunk
+    chunk = {"x": torch.arange(80).float().view(40, 2), "y": torch.arange(40)}   # 8 + 8 = 16 bytes per row
+    parts = split_chunk(chunk, 8, max_bytes=16 * 16)
+    assert [len(p["y"]) for p in parts] == [16, 16, 8]
+    assert all(torch.equal(torch.cat([p[k] for p in parts]), chunk[k]) for k in chunk)
+    assert [len(p["y"]) for p in split_chunk(chunk, 8, max_bytes=1)] == [8] * 5    # one batch over the limit
+    assert len(split_chunk(chunk, 8, max_bytes=10**9)) == 1

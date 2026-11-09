@@ -60,6 +60,8 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
     auto-lock no longer hides the page. Switching apps or tabs still pauses training (that round is dropped and the
     device rejoins next round). Seen on an iPhone (Chrome on iOS): one drop in 25 rounds before this change.
 - Data transfer becomes the bottleneck as datasets grow (spiral is tiny, MNIST is ~11 MB).
+  - Partly handled (2026-11-09): gzip on bulk downloads and chunk parts prefetched while training (assumptions.md,
+    "Moving less data"). MNIST MLP LAN run before it: GPUs 8-25% busy, about 7-8k images per device per round; after: pending.
   - Scaling simulation (2026-11-08): calibrated from the 30-round Mac + PC LAN run (it matches that run within a few
     percent) and host benchmarks, using the real chunk sizing.
     - Every training step ships its samples: 96 B per step for spiral, about 2.2 MB per device per round. Throughput

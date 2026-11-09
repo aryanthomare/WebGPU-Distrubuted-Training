@@ -9,7 +9,8 @@ and an Apple M4), build step 3: M7 Coordinator (round engine + HTTPS/WebSocket s
 and a thin M8 device agent (`device/agent/`). The PC hosts and the Mac trains as a client over the LAN.
 Also done: the M9 live dashboard (build step 5a), live verification against M3 (5b), restart from the
 dashboard (5c), the dashboard's live map (5d), the compact run log (5e) and server-side optimizers
-(`strategy = "fedopt"`), and an MNIST MLP (`configs/mnist-lan.toml`; MNIST downloads once into `data/`).
+(`strategy = "fedopt"`), an MNIST MLP (`configs/mnist-lan.toml`; MNIST downloads once into `data/`), and gzip + chunk
+parts prefetched while training (protocol 2).
 Next: the MNIST CNN.
 Each step is planned in `docs/superpowers/plans/`, built test-first, reviewed, then tested on the Mac.
 Run: `python -m host.serve configs/spiral-lan.toml`, then open the printed join URL in Chrome on each device and

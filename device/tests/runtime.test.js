@@ -83,3 +83,9 @@ test('mnist-mlp: probe then chunk match M3 at full size (784x128 weights, ReLU)'
   assert.deepEqual(r.steps, [1, 5]);
   assert.deepEqual(r.mismatches, []);
 });
+
+test('a chunk run as two parts matches M3 like the whole chunk (protocol 2)', async () => {
+  const r = await inPage('runtimeScenario', 'probe+parts');
+  assert.deepEqual(r.steps, [1, 2, 3]);
+  assert.deepEqual(r.mismatches, []);
+});

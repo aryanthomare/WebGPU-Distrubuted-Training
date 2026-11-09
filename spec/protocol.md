@@ -1,6 +1,6 @@
 # Protocol spec
 
-**Status:** draft v0. **Host side:** M7 Coordinator (Python). **Device side:** M8 Device agent (JS).
+**Status:** draft v0 (protocol 2). **Host side:** M7 Coordinator (Python). **Device side:** M8 Device agent (JS).
 **Also used by:** M9 Dashboard. Tensor bytes: [encoding.md](encoding.md). Graph: [ir.md](ir.md).
 
 ## New choices this draft makes (review these)
@@ -19,11 +19,17 @@ Everything else follows decisions already in [docs/assumptions.md](../docs/assum
 | `GET /` | the device page (the agent and runtime worker) |
 | `GET /dashboard` | the dashboard page |
 | `WSS /ws` | one control WebSocket per device or dashboard, JSON text messages |
-| `GET /obj/<sha256>` | an immutable bulk object: graph JSON or a tensor set. `Cache-Control: immutable` |
+| `GET /obj/<sha256>` | an immutable bulk object: graph JSON or a tensor set. `Cache-Control: immutable`; gzip-compressed when it helps (below) |
 | `POST /upload/<round>` | a device uploads its result weights (a tensor set). Header `X-Session-Token` |
 
 Bulk objects are addressed by content ID = lowercase hex SHA-256 of their bytes. The device hashes every download
 and the host hashes every upload ([assumptions.md](../docs/assumptions.md)).
+
+**Compression (protocol 2).** When the host stores a bulk object it also compresses it with gzip (level 1) and keeps
+the compressed copy only if it is at least 10% smaller. `GET /obj/<id>` sends that copy with `Content-Encoding: gzip`
+when the request's `Accept-Encoding` includes `gzip`, and the raw bytes otherwise. The content ID is always the
+SHA-256 of the uncompressed bytes, which is what a client hashes (browsers decompress before the page sees the body).
+Uploads are not compressed.
 
 ## Messages
 Every WebSocket message is a JSON object with a `type` field. Unknown fields are ignored, so fields can be added
@@ -32,7 +38,7 @@ without a version change. Unknown `type` values are logged and ignored.
 ### Joining
 **`hello`** (device → host, first message)
 ```json
-{"type": "hello", "role": "device", "protocol": 1,
+{"type": "hello", "role": "device", "protocol": 2,
  "device_id": "3f2c…", "name": "Aryan's MacBook",
  "gpu": {"vendor": "apple", "architecture": "metal-3", "description": "Apple M2", "is_fallback": false},
  "limits": {"max_buffer_size": 4294967296, "max_storage_buffer_binding_size": 4294967292},
@@ -44,7 +50,7 @@ without a version change. Unknown `type` values are logged and ignored.
 
 **`welcome`** (host → device)
 ```json
-{"type": "welcome", "protocol": 1, "accepted": true, "session_token": "9b1e…", "run": {"name": "spiral-01", "state": "waiting"}}
+{"type": "welcome", "protocol": 2, "accepted": true, "session_token": "9b1e…", "run": {"name": "spiral-01", "state": "waiting"}}
 ```
 On refusal: `"accepted": false, "reason": "no_webgpu" | "fallback_adapter" | "protocol_version"`, and the host closes the socket.
 
@@ -68,9 +74,12 @@ The host times `probe` sent → `probe_result` received. Together with the previ
 
 **`job`** (host → device)
 ```json
-{"type": "job", "round": 12, "chunk_id": "f9…", "steps": 40, "hyper": {"lr": 0.1}}
+{"type": "job", "round": 12, "chunk_ids": ["f9…", "0b…"], "steps": 40, "hyper": {"lr": 0.1}}
 ```
-`steps` = chunk rows ÷ B. The device fetches the chunk and runs `steps` steps, **continuing from its probe weights**.
+`steps` = chunk rows ÷ B. The chunk comes in **parts**, in order: each part is a tensor set of whole batches, at most
+2 MiB uncompressed (a single batch if one batch is bigger), so a small chunk is one part. The device runs `steps` steps
+over the parts in order, **continuing from its probe weights**, and fetches the next part while it trains the current
+one (prefetch), so download and training overlap.
 
 The device then uploads its final weights: `POST /upload/12` with `X-Session-Token` and the tensor set as the body.
 The response is `{"id": "<sha256>"}`.
@@ -79,7 +88,8 @@ The response is `{"id": "<sha256>"}`.
 ```json
 {"type": "result", "round": 12, "weights_id": "b2…", "samples": 328, "losses": [0.91, 0.88, "…"], "gpu_ms": 118.4}
 ```
-`samples` counts probe + chunk (here 8 + 320). `losses` has one entry per chunk step. The host times `job` sent →
+`samples` counts probe + chunk (here 8 + 320). `losses` has one entry per chunk step, across all parts in order;
+`gpu_ms` is the sum over the parts. The host times `job` sent →
 `result` received (this whole-round time drives sizing), waits for every device still in the round, then averages
 in device-ID order.
 
@@ -138,8 +148,9 @@ Rejected uploads are logged as events.
   `probe` or `job` message: `{"event": "sent", "round": 3, "device": "…", "what": "probe", "bytes": 9620,
   "parts": {"weights": 3100, "batch": 6520}}`. `what` is `probe` or `job`; `parts` gives the size in bytes of each
   object the message points to (`probe`: `weights`, `batch`, and `graph` on the first probe sent over a connection;
-  `job`: `chunk`); `bytes` is their sum. It is what the device is about to download, logged when the message goes
-  out (the downloads themselves are not logged).
+  `job`: `chunk`, the parts' total); `bytes` is their sum, uncompressed. `wire_bytes` (protocol 2) is the same total as
+  sent over the network, counting the gzip copy for objects that have one. It is what the device is about to download,
+  logged when the message goes out (the downloads themselves are not logged).
 - dashboard → host: **`stop`** `{"type": "stop", "force": false}`: stop after the current round (final checkpoint);
   `force: true` abandons the current round. Either way the host stays up for another run.
 - dashboard → host: **`new_run`** `{"type": "new_run"}`: a fresh run with the same config (new weights, new run folder).
@@ -157,7 +168,7 @@ Rejected uploads are logged as events.
 host → A, B   probe{round 12}            A, B fetch weights + probe batch, run 1 step
 A → host      probe_result{gpu_ms 3}     host: A fast  → chunk 320 rows (40 steps)
 B → host      probe_result{gpu_ms 19}    host: B slow  → chunk  64 rows ( 8 steps)
-host → A, B   job{...}                   fetch chunk, train, POST /upload/12
+host → A, B   job{...}                   fetch chunk parts (next while training current), POST /upload/12
 A, B → host   result{...}                host waits for both, averages in device-ID order, evaluates, logs
 host → A, B   probe{round 13} ...
 ```
@@ -169,5 +180,7 @@ bad uploads (401 / 409 / 413 / 422); a hash mismatch; `unsupported_ops`; the das
 M8 is tested against a stub host that replays recorded messages.
 
 ## Versioning
-`protocol` in `hello`/`welcome` is 1. It changes only when an existing message's meaning changes. Adding fields or
-new message types doesn't change it (unknown ones are ignored).
+`protocol` in `hello`/`welcome` is 2. It changes only when an existing message's meaning changes. Adding fields or
+new message types doesn't change it (unknown ones are ignored). Version 2: `job` carries `chunk_ids` (the chunk in
+parts) instead of `chunk_id`, and `/obj` may be gzip-encoded. The host refuses a device on another version
+(`protocol_version`); device pages come from the host, so a reload picks up the matching version.

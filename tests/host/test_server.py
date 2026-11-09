@@ -53,7 +53,7 @@ def test_refusals(tmp_path):
         c, server, base = await start(CFG, tmp_path)
         replies = []
         async with aiohttp.ClientSession() as http:
-            for change in ({"refusal": "fallback_adapter"}, {"protocol": 2}):
+            for change in ({"refusal": "fallback_adapter"}, {"protocol": 1}):
                 async with http.ws_connect(base + "ws") as ws:
                     await ws.send_json(NetClient(base, "dev-x").hello() | change)
                     replies.append(await ws.receive_json())

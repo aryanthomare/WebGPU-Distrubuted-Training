@@ -85,6 +85,19 @@ the probe, or start the next round's probe data download while the current chunk
 
 **Brings it back:** M11 logs showing network time is a large share of round time (likely with MNIST and bigger models).
 
+**Update 2026-11-09:** brought back in part. Within a round, chunks now come in parts and the next part downloads
+while the current one trains (assumptions.md, "Moving less data"). Still parked: overlapping across rounds
+(sending the next round's data, or its probe, while the current chunk trains).
+
+## Further transfer savings
+**Idea:** zstd for clients that accept it (about 25% smaller than gzip on MNIST); compressing uploads
+(`CompressionStream`); narrower floats or quantized updates for weights (float16, 8-bit deltas).
+
+**Why it's parked:** gzip works in every browser and gives most of the gain on compressible data; weights are small
+for current models and don't compress.
+
+**Brings it back:** models whose weights dominate a round's transfer, or measurements showing gzip is the limit.
+
 ## Untrusted devices
 **Idea:** let devices you don't own join (friends, volunteers, the internet).
 
