@@ -357,10 +357,3 @@ def test_fedopt_compare_per_round_is_exact(tmp_path):
     s = Coordinator(replace(ADAM, checkpoint_every=1, max_rounds=3), devices(), tmp_path).run()
     assert compare(s.run_dir)["per_round"] == {"1": 0.0, "2": 0.0, "3": 0.0}
 
-
-def test_chunks_fit_one_gpu_buffer(tmp_path, monkeypatch):     # MNIST: a chunk at the step cap would be 1.6 GB
-    import host.coordinator.sizing as sizing
-    monkeypatch.setattr(sizing, "MAX_CHUNK_BYTES", 80 * 8)   # spiral rows: x 8 bytes, y 8 bytes -> 80 rows
-    s = Coordinator(BASE, [SimDevice("a", 0.0, 1e-4), SimDevice("b", 0.0, 1e-4)], tmp_path).run()  # ~3000 rows uncapped
-    jobs = [e for e in events(s) if e["event"] == "job"]
-    assert jobs and max(e["n_samples"] for e in jobs) == 80

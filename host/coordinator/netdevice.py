@@ -22,6 +22,18 @@ def _rows(tensors: dict) -> int:
     return next(iter(tensors.values())).shape[0]
 
 
+PART_BYTES = 2 * 2**20  # a chunk travels in parts of at most this many uncompressed bytes (protocol 2)
+
+
+def split_chunk(chunk: dict, batch: int, max_bytes: int | None = None) -> list[dict]:
+    """The chunk as parts of whole batches, in sample order, each at most max_bytes (at least one batch)."""
+    max_bytes = PART_BYTES if max_bytes is None else max_bytes
+    row_bytes = sum(t[0].numel() * t.element_size() for t in chunk.values())
+    step = max(batch, max_bytes // row_bytes // batch * batch)
+    n = _rows(chunk)
+    return [{k: t[i:i + step] for k, t in chunk.items()} for i in range(0, n, step)]
+
+
 class NetDevice:
     def __init__(self, device_id: str, name: str, hello: dict, ws, store, graph_id: str, log):
         self.device_id, self.name, self.hello = device_id, name, hello
@@ -76,13 +88,13 @@ class NetDevice:
         return ProbeResult(loss=float(reply["loss"]), seconds=seconds, gpu_ms=_gpu_ms(reply))
 
     async def train(self, rnd: int, chunk: dict, hyper: dict) -> TrainResult:
-        c = encode_tensor_set(chunk)
-        cid = await self.store.put_async(c, rnd)
+        encoded = [encode_tensor_set(p) for p in split_chunk(chunk, self._probe_rows)]
+        cids = [await self.store.put_async(p, rnd) for p in encoded]
         rows = _rows(chunk)
-        self._sent(rnd, "job", {"chunk": len(c)}, [cid])
+        self._sent(rnd, "job", {"chunk": sum(map(len, encoded))}, cids, chunk_parts=len(cids))
         steps = rows // self._probe_rows
         reply, seconds = await self._exchange("result", rnd, {
-            "type": "job", "round": rnd, "chunk_id": cid, "steps": steps, "hyper": hyper})
+            "type": "job", "round": rnd, "chunk_ids": cids, "steps": steps, "hyper": hyper})
         wid = reply.get("weights_id")
         weights = self._uploads.pop(wid, None) if isinstance(wid, str) else None
         if weights is None:

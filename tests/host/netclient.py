@@ -22,7 +22,7 @@ class NetClient:
         self.stay = stay
 
     def hello(self) -> dict:
-        return {"type": "hello", "role": "device", "protocol": 1, "device_id": self.device_id, "name": self.name,
+        return {"type": "hello", "role": "device", "protocol": 2, "device_id": self.device_id, "name": self.name,
                 "gpu": {"vendor": "python", "architecture": "m3", "description": "reference interpreter",
                         "is_fallback": False},
                 "limits": {"max_buffer_size": 2**31, "max_storage_buffer_binding_size": 2**31},
@@ -73,10 +73,13 @@ class NetClient:
         await self.ws.send_json({"type": "probe_result", "round": msg["round"], "gpu_ms": 0.0, "loss": losses[0]})
 
     async def on_job(self, msg: dict) -> None:
-        chunk = decode_tensor_set(await self.get(msg["chunk_id"]))
-        self.weights, losses = run_chunk(self.ir, self.weights, chunk, msg["hyper"])
+        losses, rows = [], 0
+        for cid in msg["chunk_ids"]:                         # the chunk's parts, in order (protocol 2)
+            part = decode_tensor_set(await self.get(cid))
+            self.weights, part_losses = run_chunk(self.ir, self.weights, part, msg["hyper"])
+            losses += part_losses
+            rows += next(iter(part.values())).shape[0]
         status, body = await self.post_upload(msg["round"], encode_tensor_set(self.weights))
         assert status == 200, (status, body)
-        rows = next(iter(chunk.values())).shape[0]
         await self.ws.send_json({"type": "result", "round": msg["round"], "weights_id": body["id"],
                                  "samples": self.probe_rows + rows, "losses": losses, "gpu_ms": 0.0})

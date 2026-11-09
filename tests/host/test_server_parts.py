@@ -80,3 +80,14 @@ def test_put_async_compresses_identical_bytes_once(monkeypatch):   # one round's
         await store.put_async(bytes(5000), 1)
     asyncio.run(main())
     assert len(calls) == 1
+
+
+def test_split_chunk_whole_batches_in_order():               # chunks in parts (protocol 2)
+    import torch
+    from host.coordinator.netdevice import split_chunk
+    chunk = {"x": torch.arange(80).float().view(40, 2), "y": torch.arange(40)}   # 8 + 8 = 16 bytes per row
+    parts = split_chunk(chunk, 8, max_bytes=16 * 16)
+    assert [len(p["y"]) for p in parts] == [16, 16, 8]
+    assert all(torch.equal(torch.cat([p[k] for p in parts]), chunk[k]) for k in chunk)
+    assert [len(p["y"]) for p in split_chunk(chunk, 8, max_bytes=1)] == [8] * 5    # one batch over the limit
+    assert len(split_chunk(chunk, 8, max_bytes=10**9)) == 1

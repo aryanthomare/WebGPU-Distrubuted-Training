@@ -23,7 +23,7 @@ DEVICE_DIR = Path(__file__).resolve().parents[2] / "device"
 DASHBOARD_DIR = Path(__file__).resolve().parents[2] / "dashboard"
 DEVICE_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 REFUSALS = {"no_webgpu", "fallback_adapter"}
-PROTOCOL = 1
+PROTOCOL = 2  # 2: job.chunk_ids (chunks in parts), gzip on /obj
 
 
 def strip(event: dict) -> dict:

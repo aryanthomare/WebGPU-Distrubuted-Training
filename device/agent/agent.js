@@ -69,8 +69,19 @@ export class Agent {
 
   async #job(msg) {
     if (msg.round !== this.probedRound) return; // stale, or its probe failed: the host has dropped us this round
-    const chunk = decodeTensorSet(await this.fetchVerified(msg.chunk_id));
-    const { losses, steps, gpuMs } = await this.runtime.runChunk(chunk, msg.hyper);
+    // the chunk comes in parts (protocol 2): fetch the next part while the GPU trains the current one
+    const ids = msg.chunk_ids, losses = [];
+    // marked handled at once: a prefetch can fail while the current part trains (awaiting it still throws)
+    const prefetch = (id) => { const p = this.fetchVerified(id); p.catch(() => {}); return p; };
+    let steps = 0, gpuMs = 0, next = prefetch(ids[0]);
+    for (let i = 0; i < ids.length; i++) {
+      const bytes = await next;
+      if (i + 1 < ids.length) next = prefetch(ids[i + 1]);
+      const r = await this.runtime.runChunk(decodeTensorSet(bytes), msg.hyper);
+      losses.push(...r.losses);
+      steps += r.steps;
+      gpuMs += r.gpuMs;
+    }
     let weightsId;
     try {
       weightsId = await this.upload(msg.round, encodeTensorSet(await this.runtime.readWeights()));

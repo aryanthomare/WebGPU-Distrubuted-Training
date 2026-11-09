@@ -5,7 +5,6 @@ import struct
 import pytest
 import torch
 
-from host.coordinator.sizing import MAX_CHUNK_BYTES, MAX_STEPS, chunk_rows, rows_that_fit
 from host.exporter import export
 from host.models import MODELS
 from host.models import mnist
@@ -45,8 +44,3 @@ def test_real_mnist_loads():
     assert x.shape == (70000, 784) and x.dtype == torch.float32 and 0 <= x.min() and x.max() <= 1
     assert y.shape == (70000,) and y.dtype == torch.int64 and set(y.unique().tolist()) == set(range(10))
 
-
-def test_chunk_capped_to_one_gpu_buffer():
-    assert rows_that_fit(784 * 4, 8) == MAX_CHUNK_BYTES // (784 * 4) // 8 * 8   # MNIST: ~10.7k steps of 8
-    assert rows_that_fit(8, 8) == MAX_STEPS * 8                                 # spiral: the step cap binds
-    assert chunk_rows(0.0, 1e-9, 2.0, 8, max_rows=96) == 96

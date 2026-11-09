@@ -108,3 +108,23 @@ def test_obj_is_gzipped_only_for_clients_that_accept_it(tmp_path):
     assert enc == "gzip" and gzip.decompress(body) == data and cache == "public, max-age=31536000, immutable"
     enc, cache, body = got["identity"]
     assert enc is None and body == data and cache == "public, max-age=31536000, immutable"
+
+
+def test_chunk_parts_train_and_replay_exactly(tmp_path, monkeypatch):
+    import host.coordinator.netdevice as netdevice
+    monkeypatch.setattr(netdevice, "PART_BYTES", 200)        # spiral rows are 16 bytes: parts of 8 rows
+
+    async def main():
+        c, server, base = await start(NET, tmp_path)
+        clients = [asyncio.create_task(NetClient(base, d).run()) for d in ("dev-a", "dev-b")]
+        s = await c.run_async()
+        await asyncio.wait_for(asyncio.gather(*clients), 10)
+        await server.close()
+        return c, s
+
+    c, s = asyncio.run(main())
+    ev = events(s)
+    assert s.rounds == 3 and not any(e["event"] == "dropped" for e in ev)
+    assert max(e.get("chunk_parts", 0) for e in ev if e["event"] == "sent") > 1
+    replayed = replay(s.run_dir)
+    assert all(torch.equal(replayed[k], c.weights[k]) for k in c.weights)
