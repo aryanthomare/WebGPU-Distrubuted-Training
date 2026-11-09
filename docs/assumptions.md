@@ -46,6 +46,30 @@ When an assumption gets confirmed or overturned, move or edit it here.
 - **Swappable round strategy:** M7's round logic sits behind one small interface (plan what each device gets,
   collect results, combine into new global weights). Federated averaging is the first implementation;
   the run config picks the strategy so M11 can compare them. Other algorithms are parked in [future.md](future.md).
+- **Server-side optimizers (user confirmed 2026-11-08):** a `fedopt` strategy ("Adaptive Federated Optimization",
+  Reddi et al.). Each round the host takes the usual weighted average `avg` (by samples, in device-ID order), forms
+  `Δ = avg − global`, and applies a server optimizer step to the global weights:
+  - `sgd`: `w += lr·Δ` (with `lr = 1` exactly FedAvg). Default lr 1.0.
+  - `momentum` (FedAvgM): `m = β·m + Δ; w += lr·m`. Defaults lr 1.0, β 0.9.
+  - `adam` (FedAdam): `m = β1·m + (1−β1)·Δ; v = β2·v + (1−β2)·Δ²; w += lr·m / (√v + τ)` (no bias correction).
+  - `yogi` (FedYogi): as `adam`, but `v = v − (1−β2)·Δ²·sign(v − Δ²)`.
+  - Defaults for `adam`/`yogi`: lr 0.01, β1 0.9, β2 0.99, τ 1e-3. State starts at `m = 0`, `v = τ²` (as in the
+    paper's algorithm).
+  - Config `[train]`: `strategy = "fedopt"` with `server_optimizer` (`sgd`, `momentum`, `adam`, `yogi`),
+    `server_lr`, `server_momentum`, `server_beta1`, `server_beta2`, `server_tau`. Unset keys take the defaults above
+    for the chosen optimizer. `strategy = "fedavg"` is unchanged and stays the default.
+  - A round with no results takes no step: weights and optimizer state stay as they are.
+  - The optimizer state (`m`, `v` per weight tensor, and the step count) is saved with every checkpoint as
+    `checkpoints/opt-round-NNNNN.wgts` (a tensor set; the step count in the checkpoint's JSON). Resume and Continue
+    restore it; replay runs the same optimizer round by round, and a per-round comparison loads the state saved at
+    that checkpoint. Checkpoints without it (FedAvg, earlier runs) load as before.
+  - Devices, the protocol, live verification (it checks each device's own training, before aggregation) and the
+    dashboard are unchanged.
+  - Built now, proven later: the MNIST CNN benchmark compares `fedavg`, `momentum`, `adam` and `yogi` (time to
+    target accuracy, final accuracy, several device counts and seeds). On spiral FedAvg already reaches about 98–99%
+    in 3 rounds with IID chunks, so no gain is expected there.
+  - Built 2026-11-08. Config refuses `fedopt` without `server_optimizer`, any `server_*` key the chosen optimizer
+    doesn't use, and `server_*` keys under `fedavg` (a typo can't silently do nothing).
 - **Reproducibility = record and replay.** Every run logs exactly what happened: which samples went to which
   device each round, chunk sizes, dropoffs, plus seed, torch version and device info. A replay mode re-runs
   that schedule in Python with M3 (no browsers) and should reach the same final weights within GPU rounding.

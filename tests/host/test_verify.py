@@ -73,7 +73,7 @@ from dataclasses import replace
 from host.coordinator import engine
 from host.coordinator.engine import Coordinator
 from host.coordinator.sim import SimDevice
-from host.coordinator.strategy import STRATEGIES, Result
+from host.coordinator.strategy import FedAvg, Result
 from host.encoding import decode_tensor_set
 
 BASE = RunConfig(name="t", target_seconds=0.3, max_rounds=3, checkpoint_every=2, min_devices=2)
@@ -162,7 +162,7 @@ def test_wrong_gpu_is_flagged_not_dropped(tmp_path):
     assert s.rounds == 3 and not [e for e in ev if e["event"] == "dropped"]
     flags = {(e["level"], e["device"], e["ok"]) for e in ev if e["event"] == "verify" and e["round"] == 1}
     assert flags == {("quick", "a", True), ("join", "a", True), ("quick", "b", False), ("join", "b", False)}
-    expected = STRATEGIES["fedavg"]().combine(start, [Result(d.device_id, d.sent[1].weights, d.sent[1].samples,
+    expected = FedAvg().combine(start, [Result(d.device_id, d.sent[1].weights, d.sent[1].samples,
                                                              d.sent[1].losses) for d in (good, bad)])
     got = decode_tensor_set((s.run_dir / "checkpoints" / "round-00001.wgts").read_bytes())
     assert all(torch.equal(got[k], expected[k]) for k in expected)   # the bad update was still averaged

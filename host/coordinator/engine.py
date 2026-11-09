@@ -12,11 +12,11 @@ import torch
 from host.coordinator.evaluate import evaluate
 from host.coordinator.sim import DeviceDropped
 from host.coordinator.sizing import chunk_rows, fit_timing
-from host.coordinator.strategy import STRATEGIES, Result
+from host.coordinator.strategy import Result, make_strategy
 from host.coordinator.verify import full_check, quick_check, verdict
 from host.data import SamplePool, split_train_test
 from host.experiments.config import RunConfig
-from host.experiments.runlog import RunLog
+from host.experiments.runlog import RunLog, load_optimizer
 from host.exporter import export
 from host.models import MODELS
 
@@ -76,7 +76,7 @@ class Coordinator:
         self.ir, self.weights = setup.ir, setup.weights
         self.test_x, self.test_y = self.x[setup.test_idx], self.y[setup.test_idx]
         self.pool = SamplePool(setup.train_idx, cfg.seed)
-        self.strategy = STRATEGIES[cfg.strategy]()
+        self.strategy = make_strategy(cfg)
         self.devices = {d.device_id: d for d in devices}
         self.active = set(self.devices)
         self.last_chunk: dict[str, tuple[int, float]] = {}  # device -> (rows, seconds) of its previous chunk
@@ -104,6 +104,7 @@ class Coordinator:
             self.checkpoint_round = self.round
             self.pool = SamplePool.from_state(setup.train_idx, cfg.seed, state["pool"])
             self.last_chunk = {d: tuple(v) for d, v in state["last_chunk"].items()}
+            self.strategy.load_state(load_optimizer(resume_from, self.round), state.get("server_steps", 0))
             self.log.event("run_resumed", round=self.round, devices=sorted(self.active))
 
     def _set_state(self, state: str) -> None:
@@ -138,8 +139,8 @@ class Coordinator:
 
     def _checkpoint(self) -> None:
         state = {"round": self.round, "pool": self.pool.state(), "active": sorted(self.active),
-                 "last_chunk": {d: list(v) for d, v in self.last_chunk.items()}}
-        self.log.checkpoint(self.round, self.weights, state)
+                 "last_chunk": {d: list(v) for d, v in self.last_chunk.items()}, "server_steps": self.strategy.steps}
+        self.log.checkpoint(self.round, self.weights, state, optimizer=self.strategy.state())
         self.checkpoint_round = self.round
         self.log.event("checkpoint", round=self.round)
 

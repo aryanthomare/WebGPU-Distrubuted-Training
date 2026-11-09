@@ -22,6 +22,21 @@ def test_unknown_key_is_refused(tmp_path):
         load_config(p)
 
 
+
+def test_fedopt_config_loads(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('name = "x"\n[train]\nstrategy = "fedopt"\nserver_optimizer = "adam"\nserver_lr = 0.03\n')
+    cfg = load_config(p)
+    assert (cfg.strategy, cfg.server_optimizer, cfg.server_lr) == ("fedopt", "adam", 0.03)
+
+
+def test_bad_fedopt_config_is_refused(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('name = "x"\n[train]\nstrategy = "fedopt"\nserver_optimizer = "sgd"\nserver_tau = 1e-3\n')
+    with pytest.raises(ValueError, match="server_tau"):
+        load_config(p)
+
+
 def test_runlog_writes_folder_events_and_checkpoints(tmp_path):
     cfg = load_config(ROOT / "configs" / "spiral-sim.toml")
     log = RunLog(tmp_path, cfg)

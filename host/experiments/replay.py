@@ -7,20 +7,24 @@ from pathlib import Path
 import torch
 
 from host.coordinator.engine import build_run
-from host.coordinator.strategy import STRATEGIES, Result
+from host.coordinator.strategy import Result, make_strategy
 from host.coordinator.verify import rel_err
 from host.experiments.config import RunConfig
-from host.experiments.runlog import load_samples
+from host.experiments.runlog import load_optimizer, load_samples
 from host.interp import run_chunk
 
 
 def replay(run_dir: Path, upto: int | None = None, start_round: int = 0,
-           start_weights: dict[str, torch.Tensor] | None = None) -> dict[str, torch.Tensor]:
-    """Replay rounds start_round+1 .. upto (default: all) from start_weights (default: the run's initial weights)."""
+           start_weights: dict[str, torch.Tensor] | None = None,
+           start_state: tuple[dict[str, torch.Tensor], int] | None = None) -> dict[str, torch.Tensor]:
+    """Replay rounds start_round+1 .. upto (default: all) from start_weights (default: the run's initial weights)
+    and start_state, the server optimizer's (tensors, steps) at that point (default: fresh)."""
     meta = json.loads((Path(run_dir) / "config.json").read_text(encoding="utf-8"))
     cfg = RunConfig(**{f.name: meta[f.name] for f in fields(RunConfig) if f.name in meta})  # older runs lack newer fields
     setup = build_run(cfg)
-    strategy, hyper = STRATEGIES[cfg.strategy](), {"lr": cfg.lr}
+    strategy, hyper = make_strategy(cfg), {"lr": cfg.lr}
+    if start_state is not None:
+        strategy.load_state(*start_state)
     batch = lambda idx: {"x": setup.x[torch.tensor(idx)], "y": setup.y[torch.tensor(idx)]}
 
     rounds: list[dict] = []  # per round: device -> {"probe": idx, "job": idx, "done": bool}
@@ -56,12 +60,15 @@ def compare(run_dir: Path) -> dict:
     from host.encoding import decode_tensor_set
     ckpts = {int(f.stem.split("-")[1]): f for f in (Path(run_dir) / "checkpoints").glob("round-*.wgts")}
     load = lambda r: decode_tensor_set(ckpts[r].read_bytes())
+    steps = lambda r: json.loads(ckpts[r].with_suffix(".json").read_text(encoding="utf-8")).get("server_steps", 0)
+    opt_state = lambda r: (load_optimizer(run_dir, r), steps(r))
     last = max(ckpts)
     per_round = {}
     for r in sorted(ckpts):
         if r - 1 in ckpts or r == 1:
-            start = load(r - 1) if r > 1 else None
-            per_round[str(r)] = rel_err(load(r), replay(run_dir, upto=r, start_round=r - 1, start_weights=start))
+            start, state = (load(r - 1), opt_state(r - 1)) if r > 1 else (None, None)
+            per_round[str(r)] = rel_err(load(r), replay(run_dir, upto=r, start_round=r - 1, start_weights=start,
+                                                        start_state=state))
     return {"max_rel_err": rel_err(load(last), replay(run_dir, upto=last)), "round": last, "per_round": per_round}
 
 
