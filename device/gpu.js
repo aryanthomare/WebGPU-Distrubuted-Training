@@ -39,35 +39,53 @@ function upload(device, t) {
 }
 
 /**
- * Run one graph node on the GPU.
- * @param inputs Map<refName, Tensor>   @param metaOf (refName) => {dtype, shape}
- * @returns Promise<Tensor> with node.out's dtype/shape
- */
-/**
- * Generate and compile one node's kernel. Shapes are baked in, so the pipeline is reusable for every step.
- * @returns Promise<{ pipeline: GPUComputePipeline|null, refs: string[], numel: number, code: string }> (pipeline null when numel is 0)
+ * Generate and compile one node's kernels: one part per value it writes (a single-output node has one; a multi-output
+ * node, graph version 2, one per non-null output). Shapes are baked in, so the pipelines are reusable for every step.
+ * @returns Promise<Array<{ pipeline: GPUComputePipeline|null, refs: string[], numel: number, code: string, out: string }>>
+ *   (`out` is the value name the part writes; pipeline null when numel is 0)
  */
 export async function compileNode(device, node, metaOf) {
   const gen = KERNELS[node.op];
   if (!gen) throw new Error(`no kernel for ${node.op}`);
-  const { code, refs, numel } = gen(node, metaOf);
-  if (numel === 0) return { pipeline: null, refs, numel, code };
-  let pipeline, err;
-  device.pushErrorScope('validation');
-  try {
-    const module = device.createShaderModule({ code });
-    pipeline = device.createComputePipeline({ layout: 'auto', compute: { module, entryPoint: 'main' } });
-  } finally {
-    err = await device.popErrorScope(); // always pop, even if a call above threw
+  const generated = gen(node, metaOf);
+  const parts = Array.isArray(generated) ? generated.map((g) => ({ ...g, out: node.outs[g.out].name }))
+    : [{ ...generated, out: node.name }];
+  const compiled = [];
+  for (const { code, refs, numel, out } of parts) {
+    if (numel === 0) { compiled.push({ pipeline: null, refs, numel, code, out }); continue; }
+    let pipeline, err;
+    device.pushErrorScope('validation');
+    try {
+      const module = device.createShaderModule({ code });
+      pipeline = device.createComputePipeline({ layout: 'auto', compute: { module, entryPoint: 'main' } });
+    } finally {
+      err = await device.popErrorScope(); // always pop, even if a call above threw
+    }
+    if (err) throw new Error(`node ${node.name} (${node.op}): ${err.message}\n${code}`);
+    compiled.push({ pipeline, refs, numel, code, out });
   }
-  if (err) throw new Error(`node ${node.name} (${node.op}): ${err.message}\n${code}`);
-  return { pipeline, refs, numel, code };
+  return compiled;
 }
 
+/** The {dtype, shape} of the value `name` that `node` writes. */
+const outMeta = (node, name) => (node.outs ? node.outs.find((o) => o?.name === name) : node.out);
+
+/**
+ * Run one graph node on the GPU (kernel tests).
+ * @param inputs Map<refName, Tensor>   @param metaOf (refName) => {dtype, shape}
+ * @returns Promise<Tensor> with node.out's dtype/shape, or for a multi-output node an array aligned with node.outs
+ *   (null where the output is null)
+ */
 export async function runNode(device, node, inputs, metaOf) {
-  const { pipeline, refs, numel, code } = await compileNode(device, node, metaOf);
-  const Ctor = DTYPES[node.out.dtype][1];
-  if (numel === 0) return { dtype: node.out.dtype, shape: node.out.shape, data: new Ctor(0) };
+  const parts = await compileNode(device, node, metaOf);
+  const results = new Map();
+  for (const part of parts) results.set(part.out, await runPart(device, node, part, outMeta(node, part.out), inputs));
+  return node.outs ? node.outs.map((o) => (o ? results.get(o.name) : null)) : results.get(node.name);
+}
+
+async function runPart(device, node, { pipeline, refs, numel, code }, meta, inputs) {
+  const Ctor = DTYPES[meta.dtype][1];
+  if (numel === 0) return { dtype: meta.dtype, shape: meta.shape, data: new Ctor(0) };
 
   // check inputs before touching the GPU, so a missing input leaves no error scope or buffers behind
   const tensors = refs.map((r) => {
@@ -106,7 +124,7 @@ export async function runNode(device, node, inputs, metaOf) {
     await read.mapAsync(GPUMapMode.READ);
     const data = new Ctor(read.getMappedRange().slice(0));
     read.unmap();
-    return { dtype: node.out.dtype, shape: node.out.shape, data };
+    return { dtype: meta.dtype, shape: meta.shape, data };
   } finally {
     for (const b of buffers) b.destroy();
   }

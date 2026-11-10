@@ -15,7 +15,7 @@ const numelOf = (shape) => shape.reduce((a, b) => a * b, 1);
 /** Load a graph: check format/version, refuse unsupported ops (all listed at once), compile every node, allocate buffers. */
 export async function loadGraph(device, ir) {
   if (ir.format !== 'wgdt-ir') throw new Error(`graph format ${JSON.stringify(ir.format)} is not "wgdt-ir"`);
-  if (ir.version !== 1) throw new Error(`graph version ${ir.version} is not supported (this runtime reads version 1)`);
+  if (ir.version !== 2) throw new Error(`graph version ${ir.version} is not supported (this runtime reads version 2)`);
   const missing = ir.ops.filter((op) => !(op in KERNELS));
   if (missing.length) throw new Error(`unsupported ops: ${missing.join(', ')}`);
   return Runtime.create(device, ir);
@@ -33,7 +33,10 @@ export class Runtime {
     this.ir = ir;
     this.metas = new Map();
     for (const i of ir.inputs) this.metas.set(i.name, { dtype: i.dtype, shape: i.shape });
-    for (const n of ir.nodes) this.metas.set(n.name, n.out);
+    for (const n of ir.nodes) {
+      if (n.outs) for (const o of n.outs) { if (o) this.metas.set(o.name, { dtype: o.dtype, shape: o.shape }); }
+      else this.metas.set(n.name, n.out);
+    }
     this.params = ir.inputs.filter((i) => i.role === 'param');
     this.batchInputs = ir.inputs.filter((i) => i.role === 'batch');
     this.hyperInputs = ir.inputs.filter((i) => i.role === 'hyper');
@@ -92,13 +95,14 @@ export class Runtime {
     }
     const metaOf = (r) => this.metas.get(r);
     for (const node of this.ir.nodes) {
-      const { pipeline, refs, numel } = await compileNode(this.device, node, metaOf);
-      if (numel === 0) continue;
-      const bindGroup = this.device.createBindGroup({
-        layout: pipeline.getBindGroupLayout(0),
-        entries: [...refs, node.name].map((r, binding) => ({ binding, resource: { buffer: this.buffers.get(r) } })),
-      });
-      this.steps.push({ pipeline, bindGroup, workgroups: Math.ceil(numel / WORKGROUP) });
+      for (const { pipeline, refs, numel, out } of await compileNode(this.device, node, metaOf)) {
+        if (numel === 0) continue;
+        const bindGroup = this.device.createBindGroup({
+          layout: pipeline.getBindGroupLayout(0),
+          entries: [...refs, out].map((r, binding) => ({ binding, resource: { buffer: this.buffers.get(r) } })),
+        });
+        this.steps.push({ pipeline, bindGroup, workgroups: Math.ceil(numel / WORKGROUP) });
+      }
     }
   }
 

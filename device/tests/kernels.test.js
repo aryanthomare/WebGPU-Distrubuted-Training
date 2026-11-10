@@ -8,7 +8,7 @@ import { compareTensors } from './compare.js';
 after(closeBrowser);
 
 /** Run every real graph node whose op is in `ops` on the GPU (in Chrome) and compare with M3's recorded output. */
-async function testOps(ops, fixture = 'spiral') {
+async function testOps(ops, fixture = 'spiral_mlp') {
   const { count, failures } = await inPage('runRealNodes', ops, fixture);
   assert.ok(count > 0, `no graph nodes for ${ops}`);
   assert.deepEqual(failures, []);
@@ -129,10 +129,10 @@ test('empty output does not dispatch', async () => {
 
 // mnist-mlp (784 -> 128 -> ReLU -> 10): the full-size graph, with relu and its backward mask
 test('mnist graph: every op has a kernel and all nodes match M3', async () => {
-  const ops = await inPage('graphOps', 'mnist');
+  const ops = await inPage('graphOps', 'mnist_mlp');
   assert.deepEqual(ops.filter((op) => !(op in KERNELS)), []);
-  assert.ok(await testOps(['aten.relu.default', 'aten.le.Scalar'], 'mnist') >= 2);
-  assert.ok(await testOps(ops, 'mnist') > 60);
+  assert.ok(await testOps(['aten.relu.default', 'aten.le.Scalar'], 'mnist_mlp') >= 2);
+  assert.ok(await testOps(ops, 'mnist_mlp') > 60);
 });
 
 test('relu and le at zero, negatives and extremes', async () => {
@@ -141,4 +141,35 @@ test('relu and le at zero, negatives and extremes', async () => {
   assert.deepEqual(r.data, [0, 0, 0, 2.5, 1e30].map(Math.fround));
   const le = await inPage('runSynthetic', 'aten.le.Scalar', [ref('x'), 0], { dtype: 'bool', shape: [5] }, x);
   assert.deepEqual(le.data, [1, 1, 1, 0, 0]);
+});
+
+// CNNs: graph version 2 (multi-output nodes), convolution and pooling
+test('mnist cnn graph: every op has a kernel and all values match M3', async () => {
+  const ops = await inPage('graphOps', 'mnist_cnn');
+  assert.deepEqual(ops.filter((op) => !(op in KERNELS)), []);
+  assert.ok(await testOps(ops, 'mnist_cnn') > 60);
+});
+
+test('max pool picks the first of tied maxima and keeps NaN', async () => {
+  const out = [
+    { name: 'v', dtype: 'float32', shape: [1, 1, 1, 2] }, { name: 'i', dtype: 'int64', shape: [1, 1, 1, 2] }];
+  const [v, i] = await inPage('runSynthetic', 'aten.max_pool2d_with_indices.default', [ref('x'), [2, 2], [2, 2]], out,
+    { x: t('float32', [1, 1, 2, 4], [1, 3, 3, 0, 5, 5, 2, NaN]) });
+  assert.equal(v.data[0], 5);
+  assert.ok(Number.isNaN(v.data[1]));
+  assert.deepEqual(i.data, [4, 7]); // torch: first 5 (row 1, col 0), and the NaN
+  const [, tie] = await inPage('runSynthetic', 'aten.max_pool2d_with_indices.default', [ref('x'), [2, 2], [2, 2]],
+    [{ name: 'v', dtype: 'float32', shape: [1, 1, 1, 1] }, { name: 'i', dtype: 'int64', shape: [1, 1, 1, 1] }],
+    { x: t('float32', [1, 1, 2, 2], [7, 7, 7, 7]) });
+  assert.deepEqual(tie.data, [0]);
+});
+
+test('transposed convolution and pooling ceil_mode are refused', async () => {
+  const x = { x: t('float32', [1, 1, 4, 4], new Array(16).fill(1)), w: t('float32', [1, 1, 2, 2], [1, 1, 1, 1]) };
+  await assert.rejects(inPage('runSynthetic', 'aten.convolution.default',
+    [ref('x'), ref('w'), null, [1, 1], [0, 0], [1, 1], true, [0, 0], 1], { dtype: 'float32', shape: [1, 1, 5, 5] }, x),
+  /transposed/);
+  await assert.rejects(inPage('runSynthetic', 'aten.max_pool2d_with_indices.default', [ref('x'), [2, 2], [2, 2], [0, 0], [1, 1], true],
+    [{ name: 'v', dtype: 'float32', shape: [1, 1, 2, 2] }, { name: 'i', dtype: 'int64', shape: [1, 1, 2, 2] }], x),
+  /ceil_mode/);
 });

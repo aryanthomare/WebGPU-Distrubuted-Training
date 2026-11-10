@@ -39,3 +39,11 @@ def test_mnist_env_fixture_matches_record(tmp_path):
     want = decode_tensor_set((ROOT / "fixtures" / "kernels" / "mnist_probe" / "env.wgts").read_bytes())
     assert list(got) == list(want)
     assert all(torch.allclose(got[k].double(), want[k].double(), rtol=0, atol=1e-6) for k in got)
+
+
+def test_mnist_cnn_env_fixture_matches_record(tmp_path):
+    make_kernel_cases(tmp_path, ROOT / "fixtures" / "ir" / "mnist_cnn")
+    got = decode_tensor_set((tmp_path / "env.wgts").read_bytes())
+    want = decode_tensor_set((ROOT / "fixtures" / "kernels" / "mnist_cnn_probe" / "env.wgts").read_bytes())
+    assert list(got) == list(want)
+    assert all(torch.allclose(got[k].double(), want[k].double(), rtol=1e-5, atol=1e-6) for k in got)  # ARM vs x86

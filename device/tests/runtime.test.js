@@ -61,7 +61,7 @@ test('a param passed through unchanged stays frozen; a param pointing at another
 });
 
 test('loadGraph checks format and version', async () => {
-  assert.match(await inPage('graphHeaderError', { version: 2 }), /version/);
+  assert.match(await inPage('graphHeaderError', { version: 3 }), /version/);
   assert.match(await inPage('graphHeaderError', { format: 'other' }), /format/);
 });
 
@@ -79,7 +79,7 @@ test('a lost device fails clearly, and getDevice recovers', async () => {
 });
 
 test('mnist-mlp: probe then chunk match M3 at full size (784x128 weights, ReLU)', async () => {
-  const r = await inPage('runtimeScenario', 'probe+chunk', 'mnist');
+  const r = await inPage('runtimeScenario', 'probe+chunk', 'mnist_mlp');
   assert.deepEqual(r.steps, [1, 5]);
   assert.deepEqual(r.mismatches, []);
 });
@@ -88,4 +88,14 @@ test('a chunk run as two parts matches M3 like the whole chunk (protocol 2)', as
   const r = await inPage('runtimeScenario', 'probe+parts');
   assert.deepEqual(r.steps, [1, 2, 3]);
   assert.deepEqual(r.mismatches, []);
+});
+
+test('mnist-cnn: probe then chunk in parts match M3', async () => {
+  const r = await inPage('runtimeScenario', 'probe+parts', 'mnist_cnn');
+  assert.deepEqual(r.steps, [1, 2, 3]);
+  assert.deepEqual(r.mismatches, []);
+});
+
+test('a version-1 graph is refused', async () => {
+  assert.match(await inPage('graphHeaderError', { version: 1 }), /version 1 is not supported/);
 });

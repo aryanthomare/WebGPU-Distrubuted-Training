@@ -81,3 +81,15 @@ def test_mnist_fixtures_regenerate(tmp_path):            # full-size ReLU MLP: p
         assert _close(got_t, want_t), name
     ir = json.loads((mnist / "graph.json").read_text())
     assert {"aten.relu.default", "aten.le.Scalar"} <= set(ir["ops"])
+
+
+def test_mnist_cnn_fixtures_regenerate(tmp_path):        # CNN: multi-output nodes, convolution and pooling
+    from host.models.cnn import mnist_cnn
+    fix = FIX.parent / "mnist_cnn"
+    make_mnist_fixtures(tmp_path, mnist_cnn)
+    assert sorted(f.name for f in tmp_path.iterdir()) == sorted(f.name for f in fix.iterdir())
+    assert (tmp_path / "graph.json").read_bytes() == (fix / "graph.json").read_bytes()
+    for name in ["after_chunk.wgts", "after_probe.wgts", "chunk.wgts", "probe.wgts", "weights.wgts"]:
+        got_t, want_t = (decode_tensor_set((d / name).read_bytes()) for d in (tmp_path, fix))
+        assert list(got_t) == list(want_t) and all(
+            torch.allclose(got_t[k], want_t[k], rtol=1e-5, atol=1e-6) for k in got_t), name  # ARM vs x86 BLAS

@@ -5,15 +5,20 @@ import { getDevice, runNode } from '../gpu.js';
 import { compareTensors } from './compare.js';
 
 const cases = {};
+// fixtures/ir/<name>/ -> its recorded probe step in fixtures/kernels/<dir>/env.wgts
+const PROBE = { spiral_mlp: 'spiral_probe', mnist_mlp: 'mnist_probe', mnist_cnn: 'mnist_cnn_probe', cnn_zoo: 'cnn_zoo_probe' };
 
-/** A fixture's graph ('spiral' or 'mnist') plus every input/node tensor of one probe step, as recorded by M3. */
-function loadCases(fixture = 'spiral') {
+/** Every value a node writes: [name, meta] for a single output, or each non-null `outs` entry (graph version 2). */
+export const nodeValues = (n) => (n.outs ? n.outs.filter(Boolean).map((o) => [o.name, o]) : [[n.name, n.out]]);
+
+/** A fixture's graph plus every input/node tensor of one probe step, as recorded by M3. */
+function loadCases(fixture = 'spiral_mlp') {
   cases[fixture] ??= (async () => {
-    const ir = await (await fetch(`/fixtures/ir/${fixture}_mlp/graph.json`)).json();
-    const env = decodeTensorSet(await (await fetch(`/fixtures/kernels/${fixture}_probe/env.wgts`)).arrayBuffer());
+    const ir = await (await fetch(`/fixtures/ir/${fixture}/graph.json`)).json();
+    const env = decodeTensorSet(await (await fetch(`/fixtures/kernels/${PROBE[fixture]}/env.wgts`)).arrayBuffer());
     const metas = new Map();
     for (const i of ir.inputs) metas.set(i.name, { dtype: i.dtype, shape: i.shape });
-    for (const n of ir.nodes) metas.set(n.name, n.out);
+    for (const n of ir.nodes) for (const [name, meta] of nodeValues(n)) metas.set(name, meta);
     return { ir, env, metaOf: (name) => metas.get(name) };
   })();
   return cases[fixture];
@@ -22,7 +27,7 @@ function loadCases(fixture = 'spiral') {
 const plain = (t) => ({ dtype: t.dtype, shape: t.shape, data: Array.from(t.data) });
 
 /** Run every real graph node whose op is in `ops`; returns { count, failures }. */
-export async function runRealNodes(ops, fixture = 'spiral') {
+export async function runRealNodes(ops, fixture = 'spiral_mlp') {
   const { ir, env, metaOf } = await loadCases(fixture);
   const device = await getDevice();
   const failures = [];
@@ -30,8 +35,12 @@ export async function runRealNodes(ops, fixture = 'spiral') {
   for (const node of ir.nodes.filter((n) => ops.includes(n.op))) {
     count++;
     try {
-      const msg = compareTensors(await runNode(device, node, env, metaOf), env.get(node.name), `${node.name} (${node.op})`);
-      if (msg) failures.push(msg);
+      const got = await runNode(device, node, env, metaOf);
+      const outs = node.outs ? node.outs.map((o, k) => o && [o.name, got[k]]).filter(Boolean) : [[node.name, got]];
+      for (const [name, t] of outs) {
+        const msg = compareTensors(t, env.get(name), `${name} (${node.op})`);
+        if (msg) failures.push(msg);
+      }
     } catch (e) {
       failures.push(`${node.name} (${node.op}): ${e.message.split('\n')[0]}`);
     }
@@ -40,20 +49,21 @@ export async function runRealNodes(ops, fixture = 'spiral') {
 }
 
 /** The graph's op list. */
-export async function graphOps(fixture = 'spiral') {
+export async function graphOps(fixture = 'spiral_mlp') {
   return (await loadCases(fixture)).ir.ops;
 }
 
 // ---- M5 runtime scenarios (compared with M3's fixtures at the verification tolerance) ----
 
 const fixtures = {};
-const SETS = { spiral: ['weights', 'probe', 'chunk', 'epoch', 'after_probe', 'after_chunk', 'after_epoch'],
-  mnist: ['weights', 'probe', 'chunk', 'after_probe', 'after_chunk'] };
+const IMAGE_SETS = ['weights', 'probe', 'chunk', 'after_probe', 'after_chunk'];
+const SETS = { spiral_mlp: ['weights', 'probe', 'chunk', 'epoch', 'after_probe', 'after_chunk', 'after_epoch'],
+  mnist_mlp: IMAGE_SETS, mnist_cnn: IMAGE_SETS, cnn_zoo: IMAGE_SETS };
 
 /** Graph, every tensor set and expected.json of fixtures/ir/<fixture>_mlp. */
-export function loadSpiralFixture(fixture = 'spiral') {
+export function loadSpiralFixture(fixture = 'spiral_mlp') {
   fixtures[fixture] ??= (async () => {
-    const base = `/fixtures/ir/${fixture}_mlp/`;
+    const base = `/fixtures/ir/${fixture}/`;
     const ir = await (await fetch(base + 'graph.json')).json();
     const expected = await (await fetch(base + 'expected.json')).json();
     const sets = {};
@@ -83,7 +93,7 @@ function verifyWeights(got, want, label, out) {
 }
 
 /** Run a named training scenario on a fresh runtime; returns plain JSON for Node. */
-export async function runtimeScenario(name, fixture = 'spiral') {
+export async function runtimeScenario(name, fixture = 'spiral_mlp') {
   const { loadGraph } = await import('../runtime.js');
   const { ir, expected, sets } = await loadSpiralFixture(fixture);
   const rt = await loadGraph(await getDevice(), ir);
@@ -240,6 +250,8 @@ export async function chunkError(kind) {
  */
 export async function runSynthetic(op, args, out, inputs = {}, kwargs = {}) {
   const env = new Map(Object.entries(inputs).map(([k, t]) => [k, { dtype: t.dtype, shape: t.shape, data: DTYPES[t.dtype][1].from(t.values) }]));
-  const node = { name: 'synthetic', op, args, kwargs, out };
-  return plain(await runNode(await getDevice(), node, env, (r) => ({ dtype: env.get(r).dtype, shape: env.get(r).shape })));
+  // `out` is one {dtype, shape}, or an array of {name, dtype, shape} for a multi-output op (graph version 2)
+  const node = Array.isArray(out) ? { name: 'synthetic', op, args, kwargs, outs: out } : { name: 'synthetic', op, args, kwargs, out };
+  const got = await runNode(await getDevice(), node, env, (r) => ({ dtype: env.get(r).dtype, shape: env.get(r).shape }));
+  return Array.isArray(out) ? got.map((t) => t && plain(t)) : plain(got);
 }

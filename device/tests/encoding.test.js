@@ -56,7 +56,7 @@ test('compileNode returns a pipeline and reports bad WGSL', async () => {
     const metas = new Map([...ir.inputs.map((i) => [i.name, i]), ...ir.nodes.map((n) => [n.name, n.out])]);
     const metaOf = (r) => metas.get(r);
     const tanh = ir.nodes.find((n) => n.op === 'aten.tanh.default');
-    const ok = await compileNode(device, tanh, metaOf);
+    const [ok] = await compileNode(device, tanh, metaOf);
     KERNELS['test.bad'] = () => ({ code: 'not wgsl', refs: [], numel: 1 });
     let error = 'no error';
     try {
