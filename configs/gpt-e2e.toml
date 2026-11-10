@@ -1,0 +1,29 @@
+# End-to-end test (device/tests/e2e.test.js): a 2-layer GPT with AdamW, real host, two headless Chrome clients.
+name = "gpt-e2e"
+seed = 0
+model = "gpt-tiny"
+
+[data]
+test_fraction = 0.05
+
+[train]
+batch_size = 4
+lr = 1e-3
+strategy = "fedavg"
+optimizer = "adamw"
+beta2 = 0.99
+weight_decay = 0.1
+
+[rounds]
+target_seconds = 2.0
+deadline_factor = 3.0
+min_devices = 2
+max_rounds = 3
+checkpoint_every = 1     # every round, so each round can be checked against M3 alone
+verify_every = 10
+verify_tolerance = 1e-3 # AdamW/Muon amplify float differences: 170 GPU steps differed from M3 by 1.2e-4 (docs/issues.md)
+
+[timing_override]
+enabled = false
+fixed_s = 0.05
+per_sample_s = 0.001

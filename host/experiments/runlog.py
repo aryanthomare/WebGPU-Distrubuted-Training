@@ -117,7 +117,12 @@ class RunLog:
         stem.with_suffix(".json").write_text(json.dumps(state) + "\n", encoding="utf-8")
 
     def latest_checkpoint(self) -> tuple[int, dict[str, torch.Tensor], dict] | None:
-        found = sorted((self.dir / "checkpoints").glob("round-*.json"))
+        return RunLog.read_latest_checkpoint(self.dir)
+
+    @staticmethod
+    def read_latest_checkpoint(run_dir: Path) -> tuple[int, dict[str, torch.Tensor], dict] | None:
+        """(round, weights, state) of a run folder's latest complete checkpoint, without opening the run."""
+        found = sorted((Path(run_dir) / "checkpoints").glob("round-*.json"))
         if not found:
             return None
         stem = found[-1].with_suffix("")

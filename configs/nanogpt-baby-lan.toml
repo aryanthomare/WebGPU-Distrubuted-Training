@@ -1,0 +1,35 @@
+# LAN run: nanoGPT's "baby GPT" (4 layers, 4 heads, 128 wide, 64 characters of context, ~0.8M weights) on
+# tiny-Shakespeare characters: python -m host.serve configs/nanogpt-baby-lan.toml
+# Sample text from it afterwards: python -m host.experiments.sample runs/<run folder>
+name = "nanogpt-baby-lan"
+seed = 0
+model = "nanogpt-baby"
+
+[data]
+test_fraction = 0.1
+
+[train]
+batch_size = 12         # nanoGPT's baby GPT settings: batch 12, AdamW lr 1e-3, beta2 0.99, weight decay 0.1
+lr = 1e-3
+strategy = "fedavg"
+optimizer = "adamw"     # or "muon" (Muon for the hidden weight matrices, AdamW for the rest; same lr)
+beta2 = 0.99
+weight_decay = 0.1
+
+[rounds]
+target_seconds = 5.0
+deadline_factor = 3.0
+min_devices = 2
+max_rounds = 200
+target_loss = 2.0       # nanoGPT's baby GPT reaches about 1.88 validation loss; stop at 2.0
+checkpoint_every = 10
+verify_every = 10
+verify_tolerance = 1e-3 # AdamW/Muon amplify float differences: 170 GPU steps differed from M3 by 1.2e-4 (docs/issues.md)
+
+[timing_override]
+enabled = false
+fixed_s = 0.05
+per_sample_s = 0.001
+
+[server]
+port = 8443

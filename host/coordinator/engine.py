@@ -15,7 +15,7 @@ from host.coordinator.sizing import chunk_rows, first_round, fit_timing
 from host.coordinator.strategy import Result, make_strategy
 from host.coordinator.verify import full_check, quick_check, verdict
 from host.data import SamplePool, split_train_test
-from host.experiments.config import RunConfig
+from host.experiments.config import RunConfig, optimizer_spec
 from host.experiments.runlog import RunLog, load_optimizer
 from host.exporter import export
 from host.models import MODELS
@@ -26,11 +26,11 @@ class RunSummary:
     rounds: int
     accuracy: float
     loss: float
-    stopped_by: str  # "max_rounds" | "target_accuracy" | "stop" | "no_devices"
+    stopped_by: str  # "max_rounds" | "target_accuracy" | "target_loss" | "stop" | "no_devices"
     run_dir: Path
 
 
-STOP_FIELDS = {"max_rounds", "target_accuracy"}  # may change on resume (e.g. to extend a run)
+STOP_FIELDS = {"max_rounds", "target_accuracy", "target_loss"}  # may change on resume (e.g. to extend a run)
 RESUME_FREE = STOP_FIELDS | {"port"}  # the only fields allowed to differ on resume
 
 
@@ -52,6 +52,7 @@ class RunSetup:
     test_idx: torch.Tensor
     ir: dict
     weights: dict[str, torch.Tensor]
+    consts: dict[str, torch.Tensor]  # model buffers: sent with the weights, never averaged or checkpointed
 
 
 def build_run(cfg: RunConfig) -> RunSetup:
@@ -60,8 +61,8 @@ def build_run(cfg: RunConfig) -> RunSetup:
     x, y = data_fn()
     train_idx, test_idx = split_train_test(len(x), cfg.test_fraction, cfg.seed)
     b = cfg.batch_size
-    res = export(model, loss_fn, x[train_idx[:b]], y[train_idx[:b]])
-    return RunSetup(model, loss_fn, x, y, train_idx, test_idx, res.ir, res.weights)
+    res = export(model, loss_fn, x[train_idx[:b]], y[train_idx[:b]], optimizer=optimizer_spec(cfg))
+    return RunSetup(model, loss_fn, x, y, train_idx, test_idx, res.ir, res.weights, res.consts)
 
 
 class Coordinator:
@@ -73,7 +74,7 @@ class Coordinator:
         self.cfg = cfg
         setup = build_run(cfg)
         self.model, self.loss_fn, self.x, self.y = setup.model, setup.loss_fn, setup.x, setup.y
-        self.ir, self.weights = setup.ir, setup.weights
+        self.ir, self.weights, self.consts = setup.ir, setup.weights, setup.consts
         self.test_x, self.test_y = self.x[setup.test_idx], self.y[setup.test_idx]
         self.pool = SamplePool(setup.train_idx, cfg.seed)
         self.strategy = make_strategy(cfg)
@@ -194,7 +195,7 @@ class Coordinator:
         cfg, b = self.cfg, self.cfg.batch_size
         self.round += 1
         r, hyper = self.round, {"lr": cfg.lr}
-        start = self.weights  # round-start weights, for verification (combine returns a new dict)
+        start = {**self.weights, **self.consts}  # what devices get this round (also what verification replays)
         deadline = cfg.deadline_factor * cfg.target_seconds
         self._set_state("running")
         ids = sorted(self.active)
@@ -205,7 +206,7 @@ class Coordinator:
         probe_idx = {did: self.pool.take(b) for did in ids}
 
         async def probe_one(did):  # each probe is logged as its device answers (the dashboard's live map)
-            p = await self._phase(lambda d=devs[did], i=probe_idx[did]: d.probe(r, self.ir, self.weights,
+            p = await self._phase(lambda d=devs[did], i=probe_idx[did]: d.probe(r, self.ir, start,
                                                                               self._batch(i), hyper), deadline)
             if not isinstance(p, str):
                 self.log.event("probe", device=did, samples=probe_idx[did], loss=p.loss, seconds=p.seconds,
@@ -311,6 +312,9 @@ class Coordinator:
             metrics = await self._round()
             if cfg.target_accuracy > 0 and metrics["accuracy"] >= cfg.target_accuracy:
                 stopped_by = "target_accuracy"
+                break
+            if cfg.target_loss > 0 and metrics["loss"] <= cfg.target_loss:
+                stopped_by = "target_loss"
                 break
             if self._stop:
                 stopped_by = "stop"

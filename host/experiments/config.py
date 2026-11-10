@@ -19,11 +19,20 @@ class RunConfig:
     server_beta1: float | None = None
     server_beta2: float | None = None
     server_tau: float | None = None
+    optimizer: str = "sgd"  # the device-side optimizer in the graph: sgd, adamw or muon (Muon + AdamW for the rest)
+    beta1: float | None = None  # adamw / muon (their AdamW part); unset keys take torch's defaults
+    beta2: float | None = None
+    eps: float | None = None
+    weight_decay: float | None = None
+    momentum: float | None = None  # muon only
+    ns_steps: int | None = None
+    muon_weight_decay: float | None = None
     target_seconds: float = 2.0
     deadline_factor: float = 3.0
     min_devices: int = 2
     max_rounds: int = 200
     target_accuracy: float = 0.0  # 0 = off
+    target_loss: float = 0.0  # 0 = off; stop when the test loss is at or below it
     checkpoint_every: int = 10
     timing_override: bool = False  # deterministic mode: size chunks from fixed_s/per_sample_s, not measurements
     fixed_s: float = 0.05
@@ -37,13 +46,32 @@ class RunConfig:
 SECTIONS = {
     "data": {"test_fraction"},
     "train": {"batch_size", "lr", "strategy", "server_optimizer", "server_lr", "server_momentum", "server_beta1",
-              "server_beta2", "server_tau"},
-    "rounds": {"target_seconds", "deadline_factor", "min_devices", "max_rounds", "target_accuracy", "checkpoint_every",
+              "server_beta2", "server_tau", "optimizer", "beta1", "beta2", "eps", "weight_decay", "momentum", "ns_steps",
+              "muon_weight_decay"},
+    "rounds": {"target_seconds", "deadline_factor", "min_devices", "max_rounds", "target_accuracy", "target_loss", "checkpoint_every",
                "verify_every", "verify_tolerance"},
     "timing_override": {"enabled", "fixed_s", "per_sample_s"},
     "server": {"port"},
 }
 TOP = {"name", "seed", "model"}
+
+
+ADAMW_KEYS = ("beta1", "beta2", "eps", "weight_decay")
+MUON_KEYS = ("momentum", "ns_steps", "muon_weight_decay")
+
+
+def optimizer_spec(cfg: RunConfig) -> dict | None:
+    """The exporter's `optimizer` argument (host/exporter/trace.py) for this run; None for plain SGD.
+    Raises ValueError for an unknown optimizer or a key that doesn't belong to the chosen one."""
+    allowed = {"sgd": (), "adamw": ADAMW_KEYS, "muon": ADAMW_KEYS + MUON_KEYS}
+    if cfg.optimizer not in allowed:
+        raise ValueError(f"unknown optimizer {cfg.optimizer!r} (sgd, adamw or muon)")
+    for key in ADAMW_KEYS + MUON_KEYS:
+        if getattr(cfg, key) is not None and key not in allowed[cfg.optimizer]:
+            raise ValueError(f"{key} doesn't apply to optimizer {cfg.optimizer!r}")
+    if cfg.optimizer == "sgd":
+        return None
+    return {"name": cfg.optimizer, **{k: getattr(cfg, k) for k in allowed[cfg.optimizer] if getattr(cfg, k) is not None}}
 
 
 def load_config(path: Path) -> RunConfig:
@@ -68,6 +96,7 @@ def load_config(path: Path) -> RunConfig:
         raise ValueError(f"{path}: unknown model {cfg.model!r} (known: {', '.join(MODELS)})")
     try:
         make_strategy(cfg)
+        optimizer_spec(cfg)
     except ValueError as e:
         raise ValueError(f"{path}: {e}") from e
     return cfg

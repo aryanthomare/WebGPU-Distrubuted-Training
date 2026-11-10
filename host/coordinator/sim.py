@@ -45,14 +45,17 @@ class SimDevice:
     async def probe(self, rnd: int, ir: dict, weights: dict, batch: dict, hyper: dict) -> ProbeResult:
         self._maybe_drop(rnd, "probe")
         self._ir = ir
-        self._weights, losses = run_chunk(ir, weights, batch, hyper)
+        self._state = {}  # optimizer state starts from zero every round, as on a real device
+        self._weights, losses = run_chunk(ir, weights, batch, hyper, state=self._state)
+        self._consts = {k: v for k, v in weights.items() if k not in self._weights}
         self._probe_rows = self._rows(batch)
         seconds = self.fixed_s + self.per_sample_s * self._probe_rows
         return ProbeResult(loss=losses[0], seconds=seconds, gpu_ms=seconds * 1000)  # simulated: all GPU
 
     async def train(self, rnd: int, chunk: dict, hyper: dict) -> TrainResult:
         self._maybe_drop(rnd, "train")
-        weights, losses = run_chunk(self._ir, self._weights, chunk, hyper)  # continues from the probe weights
+        # continues from the probe's weights and optimizer state
+        weights, losses = run_chunk(self._ir, {**self._weights, **self._consts}, chunk, hyper, state=self._state)
         rows = self._rows(chunk)
         seconds = self.fixed_s + self.per_sample_s * rows
         return TrainResult(weights=weights, losses=losses, samples=self._probe_rows + rows, seconds=seconds,

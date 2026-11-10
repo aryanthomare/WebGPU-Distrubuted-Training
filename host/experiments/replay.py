@@ -8,10 +8,9 @@ import torch
 
 from host.coordinator.engine import build_run
 from host.coordinator.strategy import Result, make_strategy
-from host.coordinator.verify import rel_err
+from host.coordinator.verify import _round, rel_err
 from host.experiments.config import RunConfig
 from host.experiments.runlog import load_optimizer, load_samples
-from host.interp import run_chunk
 
 
 def replay(run_dir: Path, upto: int | None = None, start_round: int = 0,
@@ -45,8 +44,7 @@ def replay(run_dir: Path, upto: int | None = None, start_round: int = 0,
         for did, d in devices.items():
             if not d.get("done"):
                 continue  # dropped: not in this round's average
-            w, probe_losses = run_chunk(setup.ir, weights, batch(d["probe"]), hyper)
-            w, losses = run_chunk(setup.ir, w, batch(d["job"]), hyper)
+            w, probe_losses, losses = _round(setup.ir, {**weights, **setup.consts}, batch(d["probe"]), batch(d["job"]), hyper)
             results.append(Result(did, w, len(d["probe"]) + len(d["job"]), probe_losses + losses))
         weights = strategy.combine(weights, results)
     return weights

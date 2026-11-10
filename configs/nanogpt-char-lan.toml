@@ -1,0 +1,35 @@
+# LAN run: nanoGPT's shakespeare_char model (6 layers, 6 heads, 384 wide, 256 characters of context, ~10.7M weights),
+# dropout 0: python -m host.serve configs/nanogpt-char-lan.toml. One step is ~1.2 TFLOP (about 1 s on an M4), so rounds
+# are long. Without dropout it overfits sooner than nanoGPT's own run (validation 1.47).
+name = "nanogpt-char-lan"
+seed = 0
+model = "nanogpt-char"
+
+[data]
+test_fraction = 0.1
+
+[train]
+batch_size = 64
+lr = 1e-3
+strategy = "fedavg"
+optimizer = "adamw"     # or "muon"
+beta2 = 0.99
+weight_decay = 0.1
+
+[rounds]
+target_seconds = 30.0
+deadline_factor = 3.0
+min_devices = 2
+max_rounds = 500
+target_loss = 1.6
+checkpoint_every = 5
+verify_every = 0        # a full M3 replay of a 30 s GPU round takes minutes on the host CPU
+verify_tolerance = 1e-3 # AdamW/Muon amplify float differences: 170 GPU steps differed from M3 by 1.2e-4 (docs/issues.md)
+
+[timing_override]
+enabled = false
+fixed_s = 0.05
+per_sample_s = 0.001
+
+[server]
+port = 8443

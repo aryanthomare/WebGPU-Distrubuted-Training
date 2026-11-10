@@ -35,9 +35,9 @@ after(async () => {
 });
 
 /** Start python -m host.serve; resolves once it prints its local URL. */
-async function startHost(extraArgs = []) {
+async function startHost(extraArgs = [], config = 'configs/spiral-e2e.toml') {
   const tmp = mkdtempSync(join(tmpdir(), 'wgdt-e2e-'));
-  const proc = spawn(python(), ['-m', 'host.serve', 'configs/spiral-e2e.toml', '--port', '0',
+  const proc = spawn(python(), ['-m', 'host.serve', config, '--port', '0',
     '--runs', join(tmp, 'runs'), '--cert-dir', join(tmp, 'certs'), ...extraArgs], { cwd: ROOT });
   // extraArgs carries --once for tests that wait for the host to exit after one run
   const h = { proc, tmp, out: '', exitCode: null };
@@ -185,4 +185,25 @@ test('New run from the dashboard restarts with the same Chrome clients', { timeo
   assert.equal(await dash.locator('#live g.node').count(), 2, 'the live map rebuilt for run 2');
   h.proc.kill();
   assert.notEqual(await hostExit(h, 10_000), 'timeout');
+});
+
+test('two Chrome clients train a GPT with AdamW through the real host (graph version 3)', { timeout: 300_000 }, async () => {
+  const h = await startHost(['--once'], 'configs/gpt-e2e.toml');
+  await openPage(h, '', 'device 0');
+  await openPage(h, '', 'device 1');
+  assert.equal(await hostExit(h, 240_000), 0, h.out);
+  const [runDir, ev] = runEvents(h);
+  assert.equal(ev.find((e) => e.event === 'run_end').stopped_by, 'max_rounds');
+  const results = ev.filter((e) => e.event === 'result');
+  assert.equal(results.length, 6);
+  assert.deepEqual(ev.filter((e) => e.event === 'dropped'), []);
+  const verifies = ev.filter((e) => e.event === 'verify');
+  console.log(`GPT verify errors: ${JSON.stringify(verifies.map((e) => [e.level, e.steps, e.error]))}`);
+  assert.ok(verifies.length >= 8 && verifies.every((e) => e.ok), `verify: ${JSON.stringify(verifies.filter((e) => !e.ok))}`);
+  const evals = ev.filter((e) => e.event === 'eval');
+  assert.ok(evals.at(-1).loss < evals[0].loss, `loss ${evals[0].loss} -> ${evals.at(-1).loss}`);
+  const rep = JSON.parse(execFileSync(python(), ['-m', 'host.experiments.replay', runDir], { cwd: ROOT, encoding: 'utf8' }));
+  console.log(`GPT, GPU vs M3: per round ${JSON.stringify(rep.per_round)}; whole run ${rep.max_rel_err}`);
+  // AdamW turns float differences into whole steps, so its tolerance is 1e-3 (configs/gpt-e2e.toml, docs/issues.md)
+  assert.ok(Math.max(...Object.values(rep.per_round)) <= 1e-3, `per-round error ${JSON.stringify(rep.per_round)}`);
 });
