@@ -57,3 +57,12 @@ def test_first_round_sizes_from_gpu_time():
 def test_first_round_falls_back_without_gpu_time():
     for bad in (None, 0, 0.0, -1.0, math.nan, math.inf):
         assert first_round(8, bad, 2.0) is None
+
+
+def test_first_round_leaves_room_before_the_deadline_after_a_slow_probe():
+    # review fix: a first probe can take most of the deadline (3.65 s of 6 s seen on a LAN run); the chunk then gets
+    # at most half of what is left, so probe + chunk can't run past the deadline and drop the device
+    assert first_round(8, 5.0, 2.0, probe_s=0.7, deadline_s=6.0)[2] == 1.0   # a normal probe: half the target
+    assert first_round(8, 5.0, 2.0, probe_s=5.0, deadline_s=6.0)[2] == 0.5   # half of the 1 s left
+    assert first_round(8, 5.0, 2.0, probe_s=6.5, deadline_s=6.0)[2] == 0.0   # nothing left: chunk_rows gives the floor
+    assert chunk_rows(*first_round(8, 5.0, 2.0, probe_s=6.5, deadline_s=6.0), 8) == 16

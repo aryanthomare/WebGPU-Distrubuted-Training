@@ -227,7 +227,8 @@ class Coordinator:
         chunk_idx = {}
         for did, p in probes.items():
             last = None if cfg.timing_override else self.last_chunk.get(did)
-            first = None if cfg.timing_override or last else first_round(b, p.gpu_ms, cfg.target_seconds)
+            first = None if cfg.timing_override or last else first_round(b, p.gpu_ms, cfg.target_seconds,
+                                                                                 p.seconds, deadline)
             if first:  # a device's first chunk: sized from the probe's GPU time
                 fixed, per, budget = first
             else:

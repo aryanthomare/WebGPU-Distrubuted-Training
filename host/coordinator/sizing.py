@@ -19,14 +19,16 @@ def fit_timing(probe: tuple[int, float], chunk: tuple[int, float] | None) -> tup
     return 0.0, max(probe_s, chunk_s) / max(probe_n, chunk_n)
 
 
-def first_round(probe_n: int, gpu_ms: float | None, target_s: float) -> tuple[float, float, float] | None:
+def first_round(probe_n: int, gpu_ms: float | None, target_s: float, probe_s: float = 0.0,
+                deadline_s: float = math.inf) -> tuple[float, float, float] | None:
     """A device's first chunk (no previous chunk to fit): (fixed_s, per_sample_s, budget_s) from the probe's GPU time,
     or None when the device reported none. The probe's whole time is mostly the graph download and compile, which a
     chunk doesn't pay again, so sizing from it gives a tiny chunk. GPU time leaves out per-sample costs such as
-    downloading the samples, so the chunk aims at half the target; the growth cap takes over from round 2."""
+    downloading the samples, so the chunk aims at half the target, and after a slow probe at no more than half the
+    time left before the deadline; the growth cap takes over from round 2."""
     if gpu_ms is None or not math.isfinite(gpu_ms) or gpu_ms <= 0:
         return None
-    return 0.0, gpu_ms / 1000 / probe_n, target_s / 2
+    return 0.0, gpu_ms / 1000 / probe_n, max(0.0, min(target_s, deadline_s - probe_s) / 2)
 
 
 def chunk_rows(fixed_s: float, per_sample_s: float, target_s: float, batch: int,
