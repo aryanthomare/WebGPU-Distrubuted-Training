@@ -40,6 +40,12 @@ When an assumption gets confirmed or overturned, move or edit it here.
   - **First round:** no previous chunk, so the first chunk is sized from the probe alone. Round 2 onward uses the fit.
   - **No smoothing:** sizing always uses the latest measurements, so it follows actual current performance.
     A one-off hiccup costs one uneven round and the next measurement corrects it.
+  - **Growth cap** (user confirmed 2026-11-09): a chunk grows at most in proportion to the previous chunk's
+    measured speed: previous rows x time left / previous seconds. That counts all of the previous chunk's time as
+    per-sample cost, so it can only undershoot, and a noisy probe can't flatten the fit into an overshoot. Shrinking
+    still follows the fit. Found in the LeNet-5 LAN run: one 0.38 s probe sized the Mac at 37,656 rows (~3x too
+    many), which missed the deadline; the cap gives ~7,600. Cost: when fixed cost is a large share of the round,
+    chunks reach full size over 2-3 rounds instead of one.
 - **Averaging rule:** weight each device's weights by the samples it trained on (probe + chunk), i.e. standard
   federated averaging. Because every chunk is drawn at random from the same pool, the bias toward devices that
   take more local steps (FedNova's "objective inconsistency") is small.

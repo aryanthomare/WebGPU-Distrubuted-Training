@@ -230,7 +230,8 @@ class Coordinator:
                           else fit_timing((b, p.seconds), self.last_chunk.get(did)))
             # the chunk fills the time left after the probe; deterministic mode uses the predicted probe time
             probe_s = fixed + per * b if cfg.timing_override else p.seconds
-            rows = chunk_rows(fixed, per, cfg.target_seconds - probe_s, b)
+            rows = chunk_rows(fixed, per, cfg.target_seconds - probe_s, b,
+                              None if cfg.timing_override else self.last_chunk.get(did))
             chunk_idx[did] = self.pool.take(rows)
             self.log.event("job", device=did, samples=chunk_idx[did], steps=rows // b)
 
