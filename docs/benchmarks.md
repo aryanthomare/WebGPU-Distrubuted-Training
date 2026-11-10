@@ -21,10 +21,13 @@ Score = matmul operations (2·M·K·N per `mm` / `addmm`) per second of one whol
 | 2026-11-10 | RTX 5080 | same | 4,096 | 10.25 | 5,245 | 65 | |
 
 | 2026-11-10 | Apple M4 (Mac) | all of the above | 16,384 | 193.13 | **1,114** | 65 | 616 MB of 1,012 MB |
+| 2026-11-10 | iPhone (iOS 26.5, Chrome; `device/bench/index.html`) | all of the above | 16,384 | 1,404.75 | 153 | 65 | 616 MB of 1,012 MB (fits) |
 
 The RTX 5080 went from 1,808 to 6,811 GFLOP/s (3.8x) at full size. **The Apple M4 reached 1,114 GFLOP/s, 2.8x the
 400 GFLOP/s target** (about a quarter of its ~4.3 TFLOP/s fp32 peak). On the M4 the 11 big matmuls take 14-17 ms
 each, about 1.2 TFLOP/s per kernel, and are 89% of the step; tuning the tile for Apple GPUs is the next lever there.
+The iPhone fits the full-size step (616 MB) and runs it at 153 GFLOP/s, about 1/7 of the M4: 11 matmuls at
+113-129 ms each. Devices without Node (phones) use the page `https://<host>:8443/device/bench/index.html?graph=<file>`.
 If headless Chrome reports a fallback adapter on a device, set `WGDT_HEADED=1`.
 
 ## Batch size (RTX 5080, 2026-11-10)
