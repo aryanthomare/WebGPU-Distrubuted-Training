@@ -284,3 +284,27 @@ def test_history_preload_reads_the_log_line_by_line(tmp_path):    # review Impor
     c.log.close()
     assert len(srv.history) >= 80 and srv.history[-1]["n_samples"] == 40_000
     assert peak < 12_000_000, peak
+
+
+def test_bench_page_and_graphs_are_served(tmp_path):              # benchmarking devices that can't run npm (iPhone)
+    from host.coordinator.server import BENCH_DIR
+    probe = BENCH_DIR / "_served_test.json"
+    probe.write_text('{"ok": 1}')
+
+    async def main():
+        c, server, base = await start(NET, tmp_path)
+        out = []
+        async with aiohttp.ClientSession() as http:
+            async with http.get(base + "fixtures/bench/_served_test.json") as r:
+                out += [r.status, await r.text()]
+            async with http.get(base + "device/bench/index.html") as r:
+                out += [r.status, "bench" in await r.text()]
+        c.stop()
+        await c.run_async()
+        await server.close()
+        return out
+
+    try:
+        assert asyncio.run(main()) == [200, '{"ok": 1}', 200, True]
+    finally:
+        probe.unlink()

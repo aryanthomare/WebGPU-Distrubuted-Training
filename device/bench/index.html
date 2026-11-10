@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>wgdt bench</title>
+<style>
+  body { font: 14px/1.4 ui-monospace, Menlo, Consolas, monospace; margin: 16px; background: #fff; color: #111; }
+  @media (prefers-color-scheme: dark) { body { background: #111; color: #eee; } }
+  pre { white-space: pre-wrap; }
+</style>
+<p>Benchmark: <code>?graph=bench_mlp_b4096.json&amp;steps=4</code> (graphs from <code>python -m scripts.make_bench</code> on the host)</p>
+<pre id="out">running…</pre>
+<script type="module">
+  // Same numbers as `npm run bench`, for devices that can't run Node (an iPhone): open this page from the host.
+  import { bench } from './page.js';
+  const q = new URLSearchParams(location.search);
+  const graph = q.get('graph') ?? 'bench_mlp_b4096.json';
+  const out = document.getElementById('out');
+  const mb = (b) => (b === null ? 'n/a' : `${(b / 2 ** 20).toFixed(1)} MB`);
+  try {
+    const r = await bench({ graph, steps: Number(q.get('steps') ?? 4), options: q.has('nofuse') ? { fuse: false } : {} });
+    out.textContent = [
+      `${graph}: ${r.stepMs.toFixed(2)} ms/step, ${r.gflops.toFixed(1)} GFLOP/s (${(r.flops / 1e9).toFixed(2)} GFLOP/step)`,
+      `kernels/step ${r.kernels}, load ${r.loadMs.toFixed(0)} ms, GPU memory planned ${mb(r.plannedBytes)} of ${mb(r.valueBytes)}`,
+      r.losses.every(Number.isFinite) ? '' : `warning: non-finite losses ${r.losses}`,
+      `slowest kernels, run alone (sum of all ${r.kernelMs.toFixed(2)} ms):`,
+      ...r.top.map((t) => `${t.ms.toFixed(3).padStart(9)} ms  ${t.label.padEnd(16)} ${t.op}`),
+      '', navigator.userAgent,
+    ].join('\n');
+  } catch (e) {
+    out.textContent = `failed: ${e.message}\n\n${navigator.userAgent}`;
+  }
+</script>

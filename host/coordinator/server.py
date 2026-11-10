@@ -21,6 +21,8 @@ mimetypes.add_type("text/javascript", ".js")  # Windows can map .js to text/plai
 
 DEVICE_DIR = Path(__file__).resolve().parents[2] / "device"
 DASHBOARD_DIR = Path(__file__).resolve().parents[2] / "dashboard"
+# benchmark graphs (python -m scripts.make_bench), for device/bench/index.html on devices that can't run npm
+BENCH_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "bench"
 DEVICE_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 REFUSALS = {"no_webgpu", "fallback_adapter"}
 PROTOCOL = 2  # 2: job.chunk_ids (chunks in parts), gzip on /obj
@@ -77,6 +79,8 @@ class Server:
         app.router.add_get("/dashboard/view.json", self._view)  # before the /dashboard/ static route
         app.router.add_static("/device/", DEVICE_DIR)
         app.router.add_static("/dashboard/", DASHBOARD_DIR)
+        BENCH_DIR.mkdir(parents=True, exist_ok=True)  # git-ignored; aiohttp needs the folder to exist
+        app.router.add_static("/fixtures/bench/", BENCH_DIR)
         self.app = app
 
     def attach(self, coordinator) -> None:

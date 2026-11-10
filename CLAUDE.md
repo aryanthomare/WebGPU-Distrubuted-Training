@@ -21,7 +21,8 @@ the printed dashboard URL to watch, restart (New run / Continue) or stop. The ho
 (or `node device/join.js <url>` for a headless client). Compare a run with M3: `python -m host.experiments.replay <run dir>`.
 Tests: `python -m pytest -q -p no:logging` at the root; `npm test` in `device/` (headless Chrome; includes an
 end-to-end run that needs the host's Python environment).
-Benchmark: `python -m scripts.make_bench bench_mlp 16384`, then `npm run bench` in `device/`.
+Benchmark: `python -m scripts.make_bench bench_mlp 16384`, then `npm run bench` in `device/`; on a phone, start the host
+and open `/device/bench/index.html?graph=bench_mlp_b4096.json` from it.
 
 ## Specs (the contracts modules implement)
 - `spec/encoding.md`: tensor sets as bytes (dtypes, layout, deterministic encoding).
