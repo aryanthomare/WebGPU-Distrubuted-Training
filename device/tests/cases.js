@@ -7,7 +7,8 @@ import { compareTensors } from './compare.js';
 const cases = {};
 // fixtures/ir/<name>/ -> its recorded probe step in fixtures/kernels/<dir>/env.wgts
 const PROBE = { spiral_mlp: 'spiral_probe', mnist_mlp: 'mnist_probe', mnist_cnn: 'mnist_cnn_probe', cnn_zoo: 'cnn_zoo_probe',
-  bench_mlp: 'bench_mlp_probe' };
+  bench_mlp: 'bench_mlp_probe', gpt_tiny: 'gpt_tiny_probe', gpt_tiny_adamw: 'gpt_tiny_adamw_probe',
+  gpt_tiny_muon: 'gpt_tiny_muon_probe', transformer_zoo: 'transformer_zoo_probe' };
 
 /** Every value a node writes: [name, meta] for a single output, or each non-null `outs` entry (graph version 2). */
 export const nodeValues = (n) => (n.outs ? n.outs.filter(Boolean).map((o) => [o.name, o]) : [[n.name, n.out]]);
@@ -321,4 +322,31 @@ export async function fuseCompare(fixture) {
   close(fused.losses, plain.losses, 'losses');
   for (const [name, t] of plain.weights) close(fused.weights.get(name).data, t.data, name);
   return { kernels: { fused: fused.kernels, unfused: plain.kernels }, mismatches };
+}
+
+/**
+ * bmm on random [B,M,K] x [B,K,N] against a float64 reference. `ta` / `tb`: the operand is stored with its last two
+ * dims swapped and read in place (what lower.js does with a permute). Returns the largest |got - want| / (1 + |want|).
+ */
+export async function bmmCase({ B, M, K, N, ta = false, tb = false }) {
+  let seed = 777;
+  const rand = (n) => Float32Array.from({ length: n }, () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 31 - 1; });
+  const a = rand(B * M * K), b = rand(B * K * N);
+  const stored = (x, rows, cols, t) => {
+    if (!t) return { dtype: 'float32', shape: [B, rows, cols], data: x };
+    const out = new Float32Array(x.length);
+    for (let q = 0; q < B; q++) for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) out[q * rows * cols + c * rows + r] = x[q * rows * cols + r * cols + c];
+    return { dtype: 'float32', shape: [B, cols, rows], data: out };
+  };
+  const env = new Map([['a', stored(a, M, K, ta)], ['b', stored(b, K, N, tb)]]);
+  const node = { name: 'bmm', op: 'aten.bmm.default', args: [{ ref: 'a', ...(ta && { t: true }) }, { ref: 'b', ...(tb && { t: true }) }],
+    kwargs: {}, out: { dtype: 'float32', shape: [B, M, N] } };
+  const got = await runNode(await getDevice(), node, env, (r) => env.get(r));
+  let worst = 0;
+  for (let q = 0; q < B; q++) for (let m = 0; m < M; m++) for (let n = 0; n < N; n++) {
+    let want = 0;
+    for (let k = 0; k < K; k++) want += a[q * M * K + m * K + k] * b[q * K * N + k * N + n];
+    worst = Math.max(worst, Math.abs(got.data[q * M * N + m * N + n] - want) / (1 + Math.abs(want)));
+  }
+  return got.data.length === B * M * N ? worst : Infinity;
 }

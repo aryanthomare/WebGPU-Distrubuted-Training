@@ -1,5 +1,5 @@
 // Layout ops. Tensors are always packed, so these are plain copies (zero-copy views are parked in docs/future.md).
-import { broadcastIndex, checkKwargs, coord, kernel, numel, strides } from './wgsl.js';
+import { broadcastIndex, checkKwargs, coord, kernel, literal, numel, storageType, strides } from './wgsl.js';
 
 /** permute(x, dims): out[..., c_d, ...] = x[... at position dims[d] ...]. */
 function permute(node, metaOf) {
@@ -84,7 +84,50 @@ function cat(node, metaOf) {
   return { code: kernel(metas, node.out, branches.join('')), refs: tensors.map((t) => t.ref), numel: numel(node.out.shape) };
 }
 
+/** arange.start_step(start, end, step=1): out[i] = start + i * step, in the output dtype. */
+function arange(node) {
+  checkKwargs(node, ['dtype']);
+  const [start, , step = 1] = node.args;
+  const T = storageType(node.out.dtype);
+  return { code: kernel([], node.out, `  out[i] = ${literal(start, T)} + ${T}(i) * ${literal(step, T)};`), refs: [], numel: numel(node.out.shape) };
+}
+
+/** select.int(x, dim, index): x with dim removed, at position index along it. */
+function select(node, metaOf) {
+  checkKwargs(node);
+  const [x, dimArg, indexArg] = node.args;
+  const inMeta = metaOf(x.ref), rank = inMeta.shape.length;
+  const dim = dimArg < 0 ? dimArg + rank : dimArg, size = inMeta.shape[dim];
+  const index = indexArg < 0 ? indexArg + size : indexArg;
+  const st = strides(inMeta.shape);
+  const terms = inMeta.shape.map((_, d) => (d === dim ? `${index * st[d]}u` : `${coord(node.out.shape, d < dim ? d : d - 1)} * ${st[d]}u`));
+  return { code: kernel([inMeta], node.out, `  out[i] = in0[${terms.join(' + ')}];`), refs: [x.ref], numel: numel(node.out.shape) };
+}
+
+/** split_with_sizes(x, sizes, dim) / split.Tensor(x, size, dim): one part per used output, each a copy of its range. */
+function split(node, metaOf) {
+  checkKwargs(node);
+  const [x, sizesArg, dimArg = 0] = node.args;
+  const inMeta = metaOf(x.ref), rank = inMeta.shape.length;
+  const dim = dimArg < 0 ? dimArg + rank : dimArg;
+  const parts = [];
+  let off = 0;
+  node.outs.forEach((o, k) => {
+    const len = Array.isArray(sizesArg) ? sizesArg[k] : Math.min(sizesArg, inMeta.shape[dim] - off);
+    if (o) {
+      const at = indexWith(o.shape, inMeta.shape, dim, `${coord(o.shape, dim)} + ${off}u`);
+      parts.push({ code: kernel([inMeta], o, `  out[i] = in0[${at}];`), refs: [x.ref], numel: numel(o.shape), out: k });
+    }
+    off += len;
+  });
+  return parts;
+}
+
 export const LAYOUT = {
+  'aten.arange.start_step': arange,
+  'aten.select.int': select,
+  'aten.split_with_sizes.default': split,
+  'aten.split.Tensor': split,
   'aten.expand.default': expand,
   'aten.slice.Tensor': slice,
   'aten.slice_scatter.default': sliceScatter,

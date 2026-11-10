@@ -90,7 +90,10 @@ const outMeta = (node, name) => (node.outs ? node.outs.find((o) => o?.name === n
 export async function runNode(device, node, inputs, metaOf) {
   const parts = await compileNode(device, node, metaOf);
   const results = new Map();
-  for (const part of parts) results.set(part.out, await runPart(device, node, part, outMeta(node, part.out), inputs));
+  for (const part of parts) {
+    const env = results.size ? new Map([...inputs, ...results]) : inputs;
+    results.set(part.out, await runPart(device, node, part, outMeta(node, part.out), env));
+  }
   return node.outs ? node.outs.map((o) => (o ? results.get(o.name) : null)) : results.get(node.name);
 }
 

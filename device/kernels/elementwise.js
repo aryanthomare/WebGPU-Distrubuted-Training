@@ -55,6 +55,31 @@ const SPECS = {
     },
   },
   'aten.gt.Scalar': cmp('>'),
+  'aten.eq.Scalar': cmp('=='),
+  'aten.add.Scalar': {
+    kwargs: ['alpha'],
+    expr: ([a, b], node) => {
+      const alpha = node.kwargs.alpha ?? 1;
+      return alpha === 1 ? `(${a}) + (${b})` : `(${a}) + ${literal(alpha, outType(node))} * (${b})`;
+    },
+  },
+  'aten.mul.Scalar': { expr: ([a, b]) => `(${a}) * (${b})` },
+  'aten.bitwise_and.Tensor': { expr: ([a, b]) => `(${a}) & (${b})` },
+  'aten.bitwise_not.default': { expr: ([a], node) => (node.out.dtype === 'bool' ? `1u - (${a})` : `~(${a})`) },
+  // truthiness tested in f32: exact for zero, and NaN counts as true, as in torch
+  'aten.logical_and.default': { castTo: () => 'f32', expr: ([a, b]) => `select(0u, 1u, ((${a}) != 0.0) && ((${b}) != 0.0))` },
+  'aten.logical_not.default': { castTo: () => 'f32', expr: ([a]) => `select(0u, 1u, (${a}) == 0.0)` },
+  'aten.sqrt.default': { expr: ([a]) => `sqrt(${a})` },
+  // pow(scalar base, tensor exponent): Adam's bias correction. WGSL's pow needs a positive base
+  'aten.pow.Scalar': {
+    expr: ([base, e], node) => {
+      if (!(typeof node.args[0] === 'number' && node.args[0] > 0)) throw new Error(`${node.name} (${node.op}): base must be a positive number`);
+      return `pow(${base}, ${e})`;
+    },
+  },
+  'aten.clone.default': { expr: ([a]) => a },
+  'aten.alias.default': { expr: ([a]) => a },
+  'aten.full.default': { kwargs: ['dtype'], operands: (node) => [node.args[1]], expr: ([v]) => v },
   'aten.ge.Scalar': cmp('>='),
   'aten.lt.Scalar': cmp('<'),
   'aten.bitwise_or.Tensor': { expr: ([a, b]) => `(${a}) | (${b})` },

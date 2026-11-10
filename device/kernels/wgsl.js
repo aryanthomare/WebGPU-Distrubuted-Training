@@ -36,9 +36,10 @@ export function strides(shape) {
 /** A WGSL literal of the given storage type. */
 export function literal(value, type) {
   if (type === 'f32') {
-    if (Number.isNaN(value)) return 'bitcast<f32>(0x7fc00000u)';
-    if (value === Infinity) return 'bitcast<f32>(0x7f800000u)';
-    if (value === -Infinity) return 'bitcast<f32>(0xff800000u)';
+    // WGSL refuses non-finite constants, so these read the bit patterns from a variable `kernel()` declares
+    if (Number.isNaN(value)) return 'bitcast<f32>(nonfinite.z)';
+    if (value === Infinity) return 'bitcast<f32>(nonfinite.x)';
+    if (value === -Infinity) return 'bitcast<f32>(nonfinite.y)';
     const s = String(value);
     return /[.e]/i.test(s) ? `f32(${s})` : `f32(${s}.0)`;
   }
@@ -83,6 +84,7 @@ export function kernel(inputs, out, body) {
 fn main(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x + gid.y * ${dispatch(numel(out.shape))[0] * WORKGROUP}u;
   if (i >= ${numel(out.shape)}u) { return; }
+  var nonfinite = vec3u(0x7f800000u, 0xff800000u, 0x7fc00000u); // +inf, -inf, NaN bits (see literal)
 ${body}
 }
 `;

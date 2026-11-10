@@ -54,6 +54,12 @@ function logSoftmax(node, metaOf) {
   return { code: kernel([inMeta], node.out, body), refs: [x.ref], numel: numel(node.out.shape) };
 }
 
+/** _softmax(x, dim, half_to_float): exp(x - max) / sum(exp(x - max)) along dim. */
+function softmax(node, metaOf) {
+  const g = logSoftmax(node, metaOf);
+  return { ...g, code: g.code.replace('  out[i] = in0[i] - m - log(total);', '  out[i] = exp(in0[i] - m) / total;') };
+}
+
 /** mean(x, dims, keepdim=false): sum over dims, divided by the number of elements summed. */
 function mean(node, metaOf) {
   const [x, dimsArg = [], keepdim = false, dtype = null] = node.args;
@@ -69,4 +75,5 @@ export const REDUCE = {
   'aten.sum.dim_IntList': sum,
   'aten.mean.dim': mean,
   'aten._log_softmax.default': logSoftmax,
+  'aten._softmax.default': softmax,
 };
