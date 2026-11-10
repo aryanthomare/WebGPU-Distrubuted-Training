@@ -118,3 +118,18 @@ def test_open_ended_slices_export_and_run_exactly():
     new_g, loss_g = gm(dict(res.weights), X, Y, torch.tensor(0.1))
     new_m, loss_m = run_step(res.ir, res.weights, {"x": X, "y": Y}, {"lr": 0.1})
     assert torch.equal(loss_m, loss_g) and all(torch.equal(new_m[k], new_g[k]) for k in res.weights)
+
+
+def test_lenet5_exports_with_supported_ops_and_runs_exactly():   # the classic LeNet-5 (LeCun et al., 1998)
+    from host.models.cnn import lenet5
+    model = lenet5(0)
+    assert sum(p.numel() for p in model.parameters()) == 61706 and MODELS["lenet5"][0] is lenet5
+    res = export(model, spiral_loss, X, Y)
+    xs, ys = make_spiral()
+    supported = set(export(cnn_zoo(0), spiral_loss, X, Y).ir["ops"]) | set(
+        export(spiral_mlp(), spiral_loss, xs[:8], ys[:8]).ir["ops"])   # every op the GPU tests cover
+    assert set(res.ir["ops"]) <= supported, sorted(set(res.ir["ops"]) - supported)
+    gm = trace_step(model, spiral_loss, X, Y, tracing_mode="real")
+    new_g, loss_g = gm(dict(res.weights), X, Y, torch.tensor(0.1))
+    new_m, loss_m = run_step(res.ir, res.weights, {"x": X, "y": Y}, {"lr": 0.1})
+    assert torch.equal(loss_m, loss_g) and all(torch.equal(new_m[k], new_g[k]) for k in res.weights)

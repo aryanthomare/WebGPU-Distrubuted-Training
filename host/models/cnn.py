@@ -13,6 +13,18 @@ def mnist_cnn(seed: int = 0) -> nn.Sequential:
         nn.Flatten(), nn.Linear(256, 10))
 
 
+def lenet5(seed: int = 0) -> nn.Sequential:
+    """LeNet-5 (LeCun et al., 1998): tanh and average pooling; the 28x28 digits are padded to the original 32x32."""
+    torch.manual_seed(seed)
+    return nn.Sequential(
+        nn.Unflatten(1, (1, 28, 28)),
+        nn.Conv2d(1, 6, 5, padding=2), nn.Tanh(), nn.AvgPool2d(2),   # C1, S2: 6 x 14 x 14
+        nn.Conv2d(6, 16, 5), nn.Tanh(), nn.AvgPool2d(2),             # C3, S4: 16 x 5 x 5
+        nn.Flatten(), nn.Linear(400, 120), nn.Tanh(),                # C5
+        nn.Linear(120, 84), nn.Tanh(),                               # F6
+        nn.Linear(84, 10))
+
+
 class _Zoo(nn.Module):
     def __init__(self):
         super().__init__()
