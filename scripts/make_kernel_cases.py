@@ -10,6 +10,7 @@ import torch
 
 from host.encoding import decode_tensor_set, encode_tensor_set
 from host.interp import run_step
+from scripts.make_fixtures import TOKEN_FIXTURES
 
 ROOT = Path(__file__).resolve().parents[1]
 FIX = ROOT / "fixtures" / "ir" / "spiral_mlp"
@@ -30,6 +31,8 @@ def make_kernel_cases(out_dir: Path, fix: Path = FIX) -> None:
     ir = json.loads((fix / "graph.json").read_text())
     lr = json.loads((fix / "expected.json").read_text())["lr"]
     weights = decode_tensor_set((fix / "weights.wgts").read_bytes())
+    if (fix / "consts.wgts").exists():  # model buffers a version 3 graph reads
+        weights |= decode_tensor_set((fix / "consts.wgts").read_bytes())
     probe = decode_tensor_set((fix / "probe.wgts").read_bytes())
     record: dict[str, torch.Tensor] = {}
     run_step(ir, weights, probe, {"lr": lr}, record=record)
@@ -42,4 +45,6 @@ if __name__ == "__main__":
     make_kernel_cases(CNN_OUT, CNN_FIX)
     make_kernel_cases(ZOO_OUT, ZOO_FIX)
     make_kernel_cases(BENCH_OUT, BENCH_FIX)
+    for name in TOKEN_FIXTURES:
+        make_kernel_cases(ROOT / "fixtures" / "kernels" / f"{name}_probe", ROOT / "fixtures" / "ir" / name)
     print(f"wrote {OUT / 'env.wgts'} and {MNIST_OUT / 'env.wgts'}")

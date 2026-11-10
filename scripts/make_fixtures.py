@@ -13,6 +13,7 @@ from host.exporter import export
 from host.interp import run_chunk
 from host.models.bench import bench_mlp
 from host.models.cnn import cnn_zoo, mnist_cnn
+from host.models.gpt import gpt, lm_loss, transformer_zoo
 from host.models.mnist import mnist_mlp
 from host.models.spiral import make_spiral, spiral_loss, spiral_mlp
 
@@ -22,6 +23,12 @@ MNIST_OUT = OUT.parent / "mnist_mlp"
 MNIST_CNN_OUT = OUT.parent / "mnist_cnn"
 ZOO_OUT = OUT.parent / "cnn_zoo"
 BENCH_OUT = OUT.parent / "bench_mlp"
+TINY_GPT = dict(vocab=65, block=16, layers=2, heads=2, width=32)
+ADAMW = {"name": "adamw", "beta1": 0.9, "beta2": 0.99, "eps": 1e-8, "weight_decay": 0.1}
+MUON = {**ADAMW, "name": "muon", "momentum": 0.95, "ns_steps": 5, "muon_weight_decay": 0.1}
+# name -> (model, optimizer, lr): token models, batch 4, 16 tokens per row
+TOKEN_FIXTURES = {"gpt_tiny": (lambda: gpt(**TINY_GPT), None, 0.1), "gpt_tiny_adamw": (lambda: gpt(**TINY_GPT), ADAMW, 1e-3),
+                  "gpt_tiny_muon": (lambda: gpt(**TINY_GPT), MUON, 1e-3), "transformer_zoo": (transformer_zoo, None, 0.1)}
 
 
 def make_spiral_fixtures(out_dir: Path) -> None:
@@ -79,6 +86,33 @@ def make_mnist_fixtures(out_dir: Path, model_fn=mnist_mlp, in_features: int = 78
         (out_dir / name).write_bytes(data)
 
 
+def make_token_fixtures(out_dir: Path, model_fn, optimizer: dict | None, lr: float, batch: int = 4, block: int = 16) -> None:
+    """A transformer on seeded random tokens: a one-batch probe, then a five-batch chunk in the same round (optimizer
+    state carries from the probe into the chunk). Model buffers the graph reads go in consts.wgts."""
+    torch.set_num_threads(1)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    g = torch.Generator().manual_seed(0)
+    b = batch
+    x, y = torch.randint(0, 65, (6 * b, block), generator=g), torch.randint(0, 65, (6 * b, block), generator=g)
+    res = export(model_fn(), lm_loss, x[:b], y[:b], optimizer=optimizer)
+    probe, chunk, state = {"x": x[:b], "y": y[:b]}, {"x": x[b:], "y": y[b:]}, {}
+    after_probe, probe_losses = run_chunk(res.ir, {**res.weights, **res.consts}, probe, {"lr": lr}, state=state)
+    after_chunk, chunk_losses = run_chunk(res.ir, {**after_probe, **res.consts}, chunk, {"lr": lr}, state=state)
+    files = {
+        "graph.json": (json.dumps(res.ir, indent=1, allow_nan=False) + "\n").encode(),
+        "weights.wgts": encode_tensor_set(res.weights),
+        "consts.wgts": encode_tensor_set(res.consts),
+        "probe.wgts": encode_tensor_set(probe),
+        "chunk.wgts": encode_tensor_set(chunk),
+        "after_probe.wgts": encode_tensor_set(after_probe),
+        "after_chunk.wgts": encode_tensor_set(after_chunk),
+        "expected.json": (json.dumps({"lr": lr, "probe_loss": probe_losses[0], "chunk_losses": chunk_losses},
+                                     indent=1, allow_nan=False) + "\n").encode(),
+    }
+    for name, data in files.items():
+        (out_dir / name).write_bytes(data)
+
+
 if __name__ == "__main__":
     make_spiral_fixtures(OUT)
     make_mnist_fixtures(MNIST_OUT)
@@ -86,4 +120,6 @@ if __name__ == "__main__":
     make_mnist_fixtures(ZOO_OUT, cnn_zoo)
     # the benchmark model, small (24 wide, 96 hidden): the same ops as full size
     make_mnist_fixtures(BENCH_OUT, lambda seed: bench_mlp(seed, width=24, hidden=96), in_features=24, classes=65, batch=64)
+    for name, (model_fn, optimizer, lr) in TOKEN_FIXTURES.items():
+        make_token_fixtures(OUT.parent / name, model_fn, optimizer, lr)
     print(f"wrote {OUT}, {MNIST_OUT}, {MNIST_CNN_OUT} and {ZOO_OUT}")

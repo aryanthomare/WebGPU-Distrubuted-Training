@@ -16,8 +16,8 @@ def test_step_matches_traced_graph_exactly():
     x, y = make_spiral()
     model = spiral_mlp()
     res = export(model, spiral_loss, x[:8], y[:8])
-    gm = trace_step(model, spiral_loss, x[:8], y[:8], tracing_mode="real")
-    new_g, loss_g = gm(dict(res.weights), x[:8], y[:8], torch.tensor(0.1))
+    gm = trace_step(model, spiral_loss, x[:8], y[:8], tracing_mode="real").gm
+    new_g, _, loss_g = gm(dict(res.weights), {}, {}, x[:8], y[:8], torch.tensor(0.1))
     new_m, loss_m = run_step(res.ir, res.weights, {"x": x[:8], "y": y[:8]}, {"lr": 0.1})
     assert torch.equal(loss_m, loss_g)
     assert all(torch.equal(new_m[k], new_g[k]) for k in res.weights)

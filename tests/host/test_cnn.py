@@ -40,8 +40,8 @@ def test_mnist_cnn_exports_with_multi_output_nodes():
 def test_m3_matches_the_traced_cnn_graph_exactly():
     model = mnist_cnn(0)
     res = export(model, spiral_loss, X, Y)
-    gm = trace_step(model, spiral_loss, X, Y, tracing_mode="real")
-    new_g, loss_g = gm(dict(res.weights), X, Y, torch.tensor(0.1))
+    gm = trace_step(model, spiral_loss, X, Y, tracing_mode="real").gm
+    new_g, _, loss_g = gm(dict(res.weights), {}, {}, X, Y, torch.tensor(0.1))
     new_m, loss_m = run_step(res.ir, res.weights, {"x": X, "y": Y}, {"lr": 0.1})
     assert torch.equal(loss_m, loss_g)
     assert all(torch.equal(new_m[k], new_g[k]) for k in res.weights)
@@ -67,10 +67,14 @@ def test_zoo_uses_exactly_the_supported_ops():
     assert zoo == base | NEW_CNN_OPS, (sorted(zoo - base - NEW_CNN_OPS), sorted((base | NEW_CNN_OPS) - zoo))
 
 
-def test_silu_is_refused_with_a_clear_error():
+def test_silu_exports_since_in_place_ops_are_removed():
+    # SiLU's backward traces in-place ops; the exporter now traces such models again functionalized (transformers work)
     m = nn.Sequential(nn.Unflatten(1, (1, 28, 28)), nn.Conv2d(1, 4, 3), nn.SiLU(), nn.Flatten(), nn.Linear(4 * 26 * 26, 10))
-    with pytest.raises(ExportError, match="in-place"):
-        export(m, spiral_loss, X, Y)
+    res = export(m, spiral_loss, X, Y)
+    validate_ir(res.ir)
+    assert not [op for op in res.ir["ops"] if op.split(".")[1].endswith("_")]
+    _, loss = run_step(res.ir, res.weights, {"x": X, "y": Y}, {"lr": 0.1})
+    assert abs(float(loss) - float(spiral_loss(m(X), Y))) < 1e-6
 
 
 def _multi(ir):
@@ -114,8 +118,8 @@ def test_open_ended_slices_export_and_run_exactly():
     res = export(model, spiral_loss, X, Y)                # x[:, 4:] traces with end = 2**63 - 1
     ends = [n["args"][3] for n in res.ir["nodes"] if n["op"] == "aten.slice.Tensor"]
     assert ends and all(e <= 8 for e in ends)
-    gm = trace_step(model, spiral_loss, X, Y, tracing_mode="real")
-    new_g, loss_g = gm(dict(res.weights), X, Y, torch.tensor(0.1))
+    gm = trace_step(model, spiral_loss, X, Y, tracing_mode="real").gm
+    new_g, _, loss_g = gm(dict(res.weights), {}, {}, X, Y, torch.tensor(0.1))
     new_m, loss_m = run_step(res.ir, res.weights, {"x": X, "y": Y}, {"lr": 0.1})
     assert torch.equal(loss_m, loss_g) and all(torch.equal(new_m[k], new_g[k]) for k in res.weights)
 
@@ -129,7 +133,7 @@ def test_lenet5_exports_with_supported_ops_and_runs_exactly():   # the classic L
     supported = set(export(cnn_zoo(0), spiral_loss, X, Y).ir["ops"]) | set(
         export(spiral_mlp(), spiral_loss, xs[:8], ys[:8]).ir["ops"])   # every op the GPU tests cover
     assert set(res.ir["ops"]) <= supported, sorted(set(res.ir["ops"]) - supported)
-    gm = trace_step(model, spiral_loss, X, Y, tracing_mode="real")
-    new_g, loss_g = gm(dict(res.weights), X, Y, torch.tensor(0.1))
+    gm = trace_step(model, spiral_loss, X, Y, tracing_mode="real").gm
+    new_g, _, loss_g = gm(dict(res.weights), {}, {}, X, Y, torch.tensor(0.1))
     new_m, loss_m = run_step(res.ir, res.weights, {"x": X, "y": Y}, {"lr": 0.1})
     assert torch.equal(loss_m, loss_g) and all(torch.equal(new_m[k], new_g[k]) for k in res.weights)

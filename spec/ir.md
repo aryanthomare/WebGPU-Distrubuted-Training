@@ -97,6 +97,7 @@ inputs, nodes and other outputs, and later nodes reference it like any value: `{
 | finite float | number | `-1.0` (`scatter.value`) |
 | non-finite float | `{"float": "inf" \| "-inf" \| "nan"}` | (attention masks, later) |
 | list | JSON array | `[1, 0]` (`permute`), `[]` (`sum` over all dims) |
+| string (an op's option) | JSON string | `"tanh"` (`gelu`'s `approximate`) |
 | none | `null` | |
 | dtype | `{"dtype": "<name>"}` | `{"dtype": "float32"}` (`_to_copy`) |
 
@@ -127,7 +128,8 @@ Allowed dtypes are the logical dtypes of [encoding.md](encoding.md): `float32`, 
    next B rows of the chunk; hypers from the job; consts from the weights set; state from zeros (the first step
    after weights are set) or the previous step's outputs. State continues across the probe and every chunk part of
    a round, because weights are set once per round.
-3. Run the nodes in order. Each one reads earlier values and writes a new tensor.
+3. Run the nodes in order. Each one reads earlier values and writes a new tensor. Values are packed (row-major,
+   contiguous), so a `view` of any value is valid; a runtime whose tensors can be strided makes them contiguous first.
 4. Collect the outputs. The `param` and `state` outputs become the next step's inputs; record `loss`.
 5. Repeat for N steps. Return the final params (as a weights set, without consts or state) and the losses.
 

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import torch
 import torch.nn as nn
 
-from host.exporter.trace import trace_step
+from host.exporter.trace import Trace, UnsupportedModel, trace_step
 
 ALLOWED_DTYPES = {torch.float32: "float32", torch.int32: "int32", torch.int64: "int64",
                   torch.bool: "bool", torch.uint8: "uint8"}
@@ -31,6 +31,7 @@ class ExportError(Exception):
 class ExportResult:
     ir: dict
     weights: dict[str, torch.Tensor]
+    consts: dict[str, torch.Tensor]  # model buffers the graph reads: sent with the weights, never trained
 
 
 def _int32(v: int, where: str) -> int:
@@ -48,7 +49,7 @@ def _dtype_name(dt: torch.dtype, where: str) -> str:
 def _value(v, where: str):
     if isinstance(v, torch.fx.Node):
         return {"ref": v.name}
-    if isinstance(v, bool) or v is None:
+    if isinstance(v, (bool, str)) or v is None:  # a string is an op's option, e.g. gelu's approximate="tanh"
         return v
     if isinstance(v, int):
         return _int32(v, where)
@@ -87,6 +88,15 @@ def _outs(node: torch.fx.Node) -> list[dict | None]:
     return outs
 
 
+def _op_name(t: torch._ops.OpOverload) -> str:
+    """'aten.<op>.<overload>'. Functionalization writes views as `<op>_copy`: same values, so use the plain name."""
+    ns, name, overload = str(t).split(".")
+    plain = getattr(torch.ops.aten, name[:-5], None) if name.endswith("_copy") else None
+    if plain is not None and overload in plain.overloads():
+        name = name[:-5]
+    return f"{ns}.{name}.{overload}"
+
+
 def _node(node: torch.fx.Node) -> dict:
     t = node.target
     if not isinstance(t, torch._ops.OpOverload):
@@ -103,30 +113,30 @@ def _node(node: torch.fx.Node) -> dict:
             continue
         kwargs[k] = _value(v, f"node {node.name} kwarg {k}")
     args = list(node.args)
+    op = _op_name(t)
+    if t is torch.ops.aten.empty_permuted.default:  # uninitialized memory (only its shape is used): write zeros,
+        op, args = "aten.full.default", [args[0], 0]  # so the graph has one defined result everywhere
     # an open-ended slice (x[:, 4:]) traces with end = 2**63 - 1, as does its backward: clamp end to the dim's size
     at = {torch.ops.aten.slice.Tensor: 1, torch.ops.aten.slice_scatter.default: 2}.get(t)  # position of `dim`
     if at is not None and len(args) > at + 2 and isinstance(args[at + 2], int):
         dim = args[at] if isinstance(args[at], int) else 0
         args[at + 2] = min(args[at + 2], args[0].meta["val"].shape[dim])
     result = {"outs": _outs(node)} if _is_multi(node) else {"out": _meta(node)}
-    return {"name": node.name, "op": str(t), "args": _value(args, f"node {node.name}"),
+    return {"name": node.name, "op": op, "args": _value(args, f"node {node.name}"),
             "kwargs": kwargs, **result}
 
 
-def graph_to_ir(gm: torch.fx.GraphModule, param_names: list[str], batch_size: int) -> dict:
+def graph_to_ir(gm: torch.fx.GraphModule, param_names: list[str], batch_size: int,
+                const_names: list[str] = (), state_names: list[str] = ()) -> dict:
+    """The traced step's inputs are, in order: params, consts, optimizer state, the batch, the hypers."""
     placeholders = [n for n in gm.graph.nodes if n.op == "placeholder"]
-    if len(placeholders) != len(param_names) + len(BATCH_NAMES) + len(HYPER_NAMES):
-        raise ExportError(f"expected {len(param_names) + 3} graph inputs, traced {len(placeholders)}")
-    inputs = []
-    for i, ph in enumerate(placeholders):
-        entry = {"name": ph.name, **_meta(ph)}
-        if i < len(param_names):
-            entry |= {"role": "param", "state_dict": param_names[i]}
-        elif i < len(param_names) + len(BATCH_NAMES):
-            entry |= {"role": "batch", "batch_name": BATCH_NAMES[i - len(param_names)]}
-        else:
-            entry |= {"role": "hyper", "hyper_name": HYPER_NAMES[i - len(param_names) - len(BATCH_NAMES)]}
-        inputs.append(entry)
+    roles = ([("param", "state_dict", n) for n in param_names] + [("const", "state_dict", n) for n in const_names]
+             + [("state", "state_name", n) for n in state_names] + [("batch", "batch_name", n) for n in BATCH_NAMES]
+             + [("hyper", "hyper_name", n) for n in HYPER_NAMES])
+    if len(placeholders) != len(roles):
+        raise ExportError(f"expected {len(roles)} graph inputs, traced {len(placeholders)}")
+    inputs = [{"name": ph.name, **_meta(ph), "role": role, field: link}
+              for ph, (role, field, link) in zip(placeholders, roles)]
 
     nodes = []
     for n in gm.graph.nodes:
@@ -140,22 +150,39 @@ def graph_to_ir(gm: torch.fx.GraphModule, param_names: list[str], batch_size: in
             raise ExportError(f"node {n.name}: unsupported {n.op} (constant tensors or modules in the graph)")
 
     (out_vals,) = next(n for n in gm.graph.nodes if n.op == "output").args
-    if len(out_vals) != len(param_names) + 1:
-        raise ExportError(f"expected {len(param_names)} new params + loss, traced {len(out_vals)} outputs")
+    n_params, n_state = len(param_names), len(state_names)
+    if len(out_vals) != n_params + n_state + 1:
+        raise ExportError(f"expected {n_params} new params, {n_state} new state + loss, traced {len(out_vals)} outputs")
+    state_inputs = placeholders[n_params + len(const_names):]
     outputs = [{"ref": v.name, "role": "param", "replaces": placeholders[i].name}
-               for i, v in enumerate(out_vals[:-1])]
+               for i, v in enumerate(out_vals[:n_params])]
+    outputs += [{"ref": v.name, "role": "state", "replaces": state_inputs[i].name}
+                for i, v in enumerate(out_vals[n_params:-1])]
     outputs.append({"ref": out_vals[-1].name, "role": "loss"})
 
-    return {"format": "wgdt-ir", "version": 2, "torch_version": torch.__version__.split("+")[0],
+    version = 3 if const_names or state_names else 2  # version 3 only adds the const and state roles
+    return {"format": "wgdt-ir", "version": version, "torch_version": torch.__version__.split("+")[0],
             "batch_size": batch_size, "inputs": inputs, "nodes": nodes, "outputs": outputs,
             "ops": sorted({n["op"] for n in nodes})}
 
 
+def _in_place(gm: torch.fx.GraphModule) -> bool:
+    return any(n.op == "call_function" and isinstance(n.target, torch._ops.OpOverload) and n.target._schema.is_mutable
+               for n in gm.graph.nodes)
+
+
 def export(model: nn.Module, loss_fn: Callable[[torch.Tensor, torch.Tensor], torch.Tensor],
-           example_x: torch.Tensor, example_y: torch.Tensor) -> ExportResult:
+           example_x: torch.Tensor, example_y: torch.Tensor, optimizer: dict | None = None) -> ExportResult:
+    """optimizer: see trace_step (None is plain SGD). Model buffers become `const` inputs; an optimizer's state becomes
+    `state` inputs and outputs (spec/ir.md, version 3)."""
     weights = {name: p.detach().clone() for name, p in model.named_parameters()}
     try:
-        gm = trace_step(model, loss_fn, example_x, example_y)
+        trace = trace_step(model, loss_fn, example_x, example_y, optimizer=optimizer)
+        if _in_place(trace.gm):  # e.g. nn.MultiheadAttention, SiLU's backward: trace again without mutations
+            trace = trace_step(model, loss_fn, example_x, example_y, optimizer=optimizer, functionalize=True)
+    except UnsupportedModel as e:
+        raise ExportError(str(e)) from e
     except RuntimeError as e:  # e.g. torch.func refusing an in-place buffer update (batchnorm running stats)
         raise ExportError(f"tracing failed: {e}") from e
-    return ExportResult(ir=graph_to_ir(gm, list(weights), int(example_x.shape[0])), weights=weights)
+    ir = graph_to_ir(trace.gm, trace.params, int(example_x.shape[0]), list(trace.consts), trace.state)
+    return ExportResult(ir=ir, weights=weights, consts={k: v.clone() for k, v in trace.consts.items()})

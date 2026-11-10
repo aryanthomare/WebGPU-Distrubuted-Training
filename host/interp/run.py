@@ -69,7 +69,10 @@ def _execute(ir: dict, env: dict, record: dict | None = None, state: dict | None
     for node in ir["nodes"]:
         # decode kwargs value by value: the kwargs object itself may have a key like "dtype" that looks like a tag
         kwargs = {k: _decode(v, env) for k, v in node["kwargs"].items()}
-        result = resolve_op(node["op"])(*_decode(node["args"], env), **kwargs)
+        args = _decode(node["args"], env)
+        if node["op"] == "aten.view.default":  # graph values are packed (spec/ir.md); torch's may be strided
+            args[0] = args[0].contiguous()
+        result = resolve_op(node["op"])(*args, **kwargs)
         if "outs" in node:  # multi-output: bind each used output by its name
             for o, t in zip(node["outs"], result):
                 if o is not None:
