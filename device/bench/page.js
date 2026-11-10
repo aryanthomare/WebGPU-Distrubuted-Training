@@ -16,7 +16,10 @@ function randomTensor(dtype, shape, classes) {
 
 /** @returns { stepMs, gflops, flops, kernels, plannedBytes, valueBytes, loadMs, top: [{ label, op, ms }] } */
 export async function bench({ graph, steps = 4, perKernel = true, topN = 12, options = {} }) {
-  const ir = await (await fetch(`/fixtures/bench/${graph}`)).json();
+  const res = await fetch(`/fixtures/bench/${encodeURIComponent(graph)}`);
+  // a missing graph is a 404 page, which Safari's res.json() reports only as "did not match the expected pattern"
+  if (!res.ok) throw new Error(`graph ${JSON.stringify(graph)}: HTTP ${res.status} (make it on the host: python -m scripts.make_bench)`);
+  const ir = await res.json();
   const device = await getDevice();
   const t0 = performance.now();
   const rt = await loadGraph(device, ir, options);

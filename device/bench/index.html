@@ -27,6 +27,6 @@
       '', navigator.userAgent,
     ].join('\n');
   } catch (e) {
-    out.textContent = `failed: ${e.message}\n\n${navigator.userAgent}`;
+    out.textContent = `failed: ${e.message}\n\n${e.stack ?? ''}\n\n${navigator.userAgent}`;
   }
 </script>
