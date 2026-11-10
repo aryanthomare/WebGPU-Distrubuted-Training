@@ -15,3 +15,4 @@ Score = matmul operations (2·M·K·N per `mm` / `addmm`) per second of one whol
 | 2026-11-10 | RTX 5080 | baseline (direct kernels, 1-D dispatch; 16,384 rows don't fit) | 2,048 | 15.75 | 1,707 | 127 | one buffer per value |
 | 2026-11-10 | RTX 5080 | 2-D dispatch + buffer reuse (full size now runs) | 16,384 | 118.9 | 1,808 | 127 | 810 MB planned of 3,228 MB |
 | 2026-11-10 | RTX 5080 | same | 2,048 | 15.90 | 1,691 | 127 | 127 MB of 465 MB |
+| 2026-11-10 | RTX 5080 | tiled matmul; transposes read in place; dead nodes dropped | 16,384 | 37.52 | 5,731 | 103 | 810 MB of 2,950 MB |

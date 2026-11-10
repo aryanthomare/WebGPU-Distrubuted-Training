@@ -235,3 +235,26 @@ test('a kernel with more than 4.19M elements (one 1-D dispatch) is right everywh
   const n = 5_000_000;
   assert.deepEqual(await inPage('bigKernel', n), { wrong: 0, length: n, last: 2 * ((n - 1) % 1000) });
 });
+
+// performance sub-project: tiled matmul (64x64 output tiles, K in blocks of 16)
+test('tiled matmul: sizes that are not multiples of the tile, with every transposed-operand combination', async () => {
+  const sizes = [[1, 1, 1], [3, 5, 7], [64, 16, 64], [65, 17, 130], [8, 1, 10], [130, 300, 65]];
+  for (const [M, K, N] of sizes) {
+    for (const [ta, tb] of [[false, false], [true, false], [false, true], [true, true]]) {
+      const err = await inPage('matmulCase', { M, K, N, ta, tb });
+      assert.ok(err <= 1e-5, `mm ${M}x${K}x${N} ta=${ta} tb=${tb}: error ${err}`);
+    }
+  }
+});
+
+test('tiled matmul: addmm adds a row bias, also with transposed operands', async () => {
+  for (const [ta, tb] of [[false, false], [false, true], [true, true]]) {
+    const err = await inPage('matmulCase', { M: 70, K: 33, N: 65, ta, tb, bias: true });
+    assert.ok(err <= 1e-5, `addmm ta=${ta} tb=${tb}: error ${err}`);
+  }
+});
+
+test('tiled matmul: a very long inner dimension (a weight gradient over 16,384 rows)', async () => {
+  const err = await inPage('matmulCase', { M: 4, K: 16384, N: 4, ta: true });
+  assert.ok(err <= 1e-4, `error ${err}`);
+});

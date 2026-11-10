@@ -6,6 +6,7 @@ import { uploadChunk } from './data.js';
 import { DTYPES } from './encoding.js';
 import { compileNode, generateNode } from './gpu.js';
 import { KERNELS } from './kernels/index.js';
+import { lower } from './lower.js';
 import { checkSizes, planBuffers } from './plan.js';
 
 const BYTES = 4; // every GPU storage type here (f32, i32, u32) is 4 bytes
@@ -13,25 +14,29 @@ const BYTES = 4; // every GPU storage type here (f32, i32, u32) is 4 bytes
 const STEPS_PER_SUBMIT = 64;
 const numelOf = (shape) => shape.reduce((a, b) => a * b, 1);
 
-/** Load a graph: check format/version, refuse unsupported ops (all listed at once), compile every node, allocate buffers. */
-export async function loadGraph(device, ir) {
+/**
+ * Load a graph: check format/version, refuse unsupported ops (all listed at once), compile every node, allocate buffers.
+ * `options` are lower.js's (`{ fuse: false }` runs one kernel per element-wise node, for debugging).
+ */
+export async function loadGraph(device, ir, options = {}) {
   if (ir.format !== 'wgdt-ir') throw new Error(`graph format ${JSON.stringify(ir.format)} is not "wgdt-ir"`);
   if (ir.version !== 2) throw new Error(`graph version ${ir.version} is not supported (this runtime reads version 2)`);
   const missing = ir.ops.filter((op) => !(op in KERNELS));
   if (missing.length) throw new Error(`unsupported ops: ${missing.join(', ')}`);
-  return Runtime.create(device, ir);
+  return Runtime.create(device, ir, options);
 }
 
 export class Runtime {
-  static async create(device, ir) {
-    const rt = new Runtime(device, ir);
+  static async create(device, ir, options = {}) {
+    const rt = new Runtime(device, ir, options);
     await rt.#build();
     return rt;
   }
 
-  constructor(device, ir) {
+  constructor(device, ir, options = {}) {
     this.device = device;
     this.ir = ir;
+    this.nodes = lower(ir, options); // what actually runs (lower.js)
     this.metas = new Map();
     for (const i of ir.inputs) this.metas.set(i.name, { dtype: i.dtype, shape: i.shape });
     for (const n of ir.nodes) {
@@ -96,7 +101,7 @@ export class Runtime {
     const bytesOf = (name) => Math.max(BYTES, numelOf(metaOf(name).shape) * BYTES);
     const create = (size) => { this.plannedBytes += size; return this.device.createBuffer({ size, usage }); };
     // inputs, graph outputs and empty values keep a buffer of their own; every other value takes a planned slot
-    const parts = this.ir.nodes.flatMap((node) => generateNode(node, metaOf));
+    const parts = this.nodes.flatMap((node) => generateNode(node, metaOf));
     const pinned = new Set([...this.ir.inputs.map((i) => i.name), ...this.ir.outputs.map((o) => o.ref),
       ...parts.filter((p) => p.numel === 0).map((p) => p.out)]);
     const plan = planBuffers(parts.filter((p) => p.numel > 0), bytesOf, pinned);
@@ -105,7 +110,7 @@ export class Runtime {
     const slots = plan.slotBytes.map(create);
     for (const name of pinned) this.buffers.set(name, create(bytesOf(name)));
     for (const [name, slot] of plan.slotOf) this.buffers.set(name, slots[slot]);
-    for (const node of this.ir.nodes) {
+    for (const node of this.nodes) {
       for (const { pipeline, refs, numel, out, workgroups } of await compileNode(this.device, node, metaOf)) {
         if (numel === 0) continue;
         const bindGroup = this.device.createBindGroup({

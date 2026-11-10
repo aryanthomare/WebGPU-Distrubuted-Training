@@ -194,7 +194,7 @@ export async function validationErrorScenario() {
   const rt = await loadGraph(await getDevice(), ir);
   try {
     rt.setWeights(sets.weights);
-    rt.buffers.get(ir.nodes[0].name).destroy(); // any use of it in the submit is a validation error
+    rt.buffers.get(rt.lossRef).destroy(); // any use of it in the submit is a validation error
     const r = await rt.runChunk(sets.chunk, { lr: expected.lr });
     return `no error; losses ${r.losses}`;
   } catch (e) { return e.message; } finally { rt.destroy(); }
@@ -267,4 +267,33 @@ export async function bigKernel(n) {
   let wrong = 0;
   for (let i = 0; i < n; i++) if (got.data[i] !== 2 * x[i]) wrong++;
   return { wrong, length: got.data.length, last: got.data[n - 1] };
+}
+
+/**
+ * mm / addmm on random matrices against a float64 reference. `ta` / `tb`: the operand is stored transposed and
+ * read in place (what lower.js does with a permute). Returns the largest |got - want| / (1 + |want|).
+ */
+export async function matmulCase({ M, K, N, ta = false, tb = false, bias = false }) {
+  const rand = (n) => Float32Array.from({ length: n }, () => Math.random() * 2 - 1);
+  const a = rand(M * K), b = rand(K * N), c = rand(N); // logical row-major a[M,K], b[K,N]
+  const stored = (x, rows, cols, t) => {
+    if (!t) return { dtype: 'float32', shape: [rows, cols], data: x };
+    const out = new Float32Array(x.length);
+    for (let r = 0; r < rows; r++) for (let q = 0; q < cols; q++) out[q * rows + r] = x[r * cols + q];
+    return { dtype: 'float32', shape: [cols, rows], data: out };
+  };
+  const env = new Map([['a', stored(a, M, K, ta)], ['b', stored(b, K, N, tb)], ['c', { dtype: 'float32', shape: [N], data: c }]]);
+  const operands = [{ ref: 'a', ...(ta && { t: true }) }, { ref: 'b', ...(tb && { t: true }) }];
+  const node = { name: 'mat', op: bias ? 'aten.addmm.default' : 'aten.mm.default', args: bias ? [{ ref: 'c' }, ...operands] : operands,
+    kwargs: {}, out: { dtype: 'float32', shape: [M, N] } };
+  const got = await runNode(await getDevice(), node, env, (r) => env.get(r));
+  let worst = 0;
+  for (let m = 0; m < M; m++) {
+    for (let n = 0; n < N; n++) {
+      let want = bias ? c[n] : 0;
+      for (let k = 0; k < K; k++) want += a[m * K + k] * b[k * N + n];
+      worst = Math.max(worst, Math.abs(got.data[m * N + n] - want) / (1 + Math.abs(want)));
+    }
+  }
+  return got.data.length === M * N ? worst : Infinity;
 }
