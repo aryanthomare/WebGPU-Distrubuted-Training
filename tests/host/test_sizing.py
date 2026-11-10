@@ -1,6 +1,8 @@
 import pytest
 
-from host.coordinator.sizing import MAX_STEPS, chunk_rows, fit_timing
+import math
+
+from host.coordinator.sizing import MAX_STEPS, chunk_rows, first_round, fit_timing
 
 
 def test_first_round_uses_probe_only():
@@ -41,3 +43,17 @@ def test_chunk_grows_at_most_in_proportion_to_last_chunk_speed():
 def test_cap_does_not_raise_a_shrinking_chunk():
     # the device slowed down: the fit asks for fewer rows than the proportional cap, so the fit wins
     assert chunk_rows(0.5, 4e-4, 1.9, 8, (10000, 4.5)) == chunk_rows(0.5, 4e-4, 1.9, 8)
+
+
+def test_first_round_sizes_from_gpu_time():
+    # LeNet-5 LAN run, round-1 probes of 8 rows: the Mac reported 4.9 ms of GPU time (0.74 s whole probe, mostly the
+    # graph download and compile), the iPhone 13 ms (2.16 s). Sized from the whole probe, both got 16 rows.
+    fixed, per, budget = first_round(8, 4.9, 2.0)
+    assert (fixed, budget) == (0.0, 1.0)
+    assert chunk_rows(fixed, per, budget, 8) == 1632
+    assert chunk_rows(*first_round(8, 13.0, 2.0), 8) == 608
+
+
+def test_first_round_falls_back_without_gpu_time():
+    for bad in (None, 0, 0.0, -1.0, math.nan, math.inf):
+        assert first_round(8, bad, 2.0) is None

@@ -11,7 +11,7 @@ import torch
 
 from host.coordinator.evaluate import evaluate
 from host.coordinator.sim import DeviceDropped
-from host.coordinator.sizing import chunk_rows, fit_timing
+from host.coordinator.sizing import chunk_rows, first_round, fit_timing
 from host.coordinator.strategy import Result, make_strategy
 from host.coordinator.verify import full_check, quick_check, verdict
 from host.data import SamplePool, split_train_test
@@ -226,12 +226,16 @@ class Coordinator:
         # size and take chunks in device-ID order, once every probe is in
         chunk_idx = {}
         for did, p in probes.items():
-            fixed, per = ((cfg.fixed_s, cfg.per_sample_s) if cfg.timing_override
-                          else fit_timing((b, p.seconds), self.last_chunk.get(did)))
-            # the chunk fills the time left after the probe; deterministic mode uses the predicted probe time
-            probe_s = fixed + per * b if cfg.timing_override else p.seconds
-            rows = chunk_rows(fixed, per, cfg.target_seconds - probe_s, b,
-                              None if cfg.timing_override else self.last_chunk.get(did))
+            last = None if cfg.timing_override else self.last_chunk.get(did)
+            first = None if cfg.timing_override or last else first_round(b, p.gpu_ms, cfg.target_seconds)
+            if first:  # a device's first chunk: sized from the probe's GPU time
+                fixed, per, budget = first
+            else:
+                fixed, per = ((cfg.fixed_s, cfg.per_sample_s) if cfg.timing_override
+                              else fit_timing((b, p.seconds), last))
+                # the chunk fills the time left after the probe; deterministic mode uses the predicted probe time
+                budget = cfg.target_seconds - (fixed + per * b if cfg.timing_override else p.seconds)
+            rows = chunk_rows(fixed, per, budget, b, last)
             chunk_idx[did] = self.pool.take(rows)
             self.log.event("job", device=did, samples=chunk_idx[did], steps=rows // b)
 

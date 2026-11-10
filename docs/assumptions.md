@@ -37,7 +37,13 @@ When an assumption gets confirmed or overturned, move or edit it here.
   solved for the target round time. (A tiny probe alone is dominated by fixed costs and would misjudge speed.)
   - **Which time:** the host-measured whole round (send → result, including downloads, training and upload) drives
     sizing, so network delay lands in the fixed cost. The device also reports pure GPU time, logged by M11 to split compute from network.
-  - **First round:** no previous chunk, so the first chunk is sized from the probe alone. Round 2 onward uses the fit.
+  - **First round** (changed 2026-11-10, user confirmed): a device with no previous chunk is sized from its
+    probe's reported GPU time alone: per-sample cost = GPU ms / probe rows, no fixed cost, aiming at half the
+    target time. The probe's whole time is mostly the graph download and compile (0.7-2.2 s against 5-13 ms of GPU
+    time in the LeNet-5 LAN run), which sized every first chunk at the 2-batch floor. On that run's probes the
+    rule gives the Mac 1,632 rows and the iPhone 608 instead of 16 each. A probe that reports no GPU time falls
+    back to the old rule (the whole probe time, all per-sample). Round 2 onward uses the fit and the growth cap,
+    so chunks are full size by about round 3.
   - **No smoothing:** sizing always uses the latest measurements, so it follows actual current performance.
     A one-off hiccup costs one uneven round and the next measurement corrects it.
   - **Growth cap** (user confirmed 2026-11-09): a chunk grows at most in proportion to the previous chunk's

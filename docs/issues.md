@@ -35,16 +35,10 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   Measured errors (research data), LAN run 2026-11-08, 12 rounds, all checks passed: quick checks max 1.2e-6 on the
   RTX 5080 and 1.8e-7 on the Apple M4; join checks (3 and 37 steps) 2.4e-7 and 1.1e-7; a periodic full check of
   10,637 steps on the M4: 8.8e-6. Well inside the 1e-4 tolerance.
-- **Sizing takes ~3 rounds to settle, not 1** (PoC criterion 3 says "from round 2"). LAN test 2026-11-08: round times
-  within 20% of each other from round 4 (then 1.01-1.09×), and 3 rounds after a device rejoins. Cause: a device's first
-  probe includes downloading and compiling the graph (~0.2-0.4 s against ~5 ms later), so the first fit overestimates
-  the per-sample cost and rounds 2-3 get chunks that are too small. Options: leave the first probe out of the timing
-  fit (size round 2 from a fixed small chunk), or warm the graph up before the first probe. Needs a decision.
-  Update (5b planning, from the three LAN runs' logs): warm-up alone wouldn't reach round 2. Even a warm one-batch
-  probe (5-25 ms) is mostly network time, so sizing from it alone gives round 1 a tiny chunk (7-37 steps), and round 2's
-  fit from probe + that tiny chunk is still poor. Per-step GPU time also drops on long chunks (one device: 0.17 ms per
-  step at 1,135 steps, 0.08 ms at 23,694), so even round 3 comes out small. A different first-round rule is needed,
-  e.g. using the device's reported GPU time to separate compute from network (changes the decided sizing model).
+- **Sizing: first rounds.** A device's first chunk is now sized from the probe's GPU time (assumptions.md, sizing
+  model), so chunks should be full size by about round 3 (PoC criterion 3 says "from round 2"; the growth cap holds
+  round 2 back on purpose). Not yet confirmed on a LAN run. Still open: a device that stalls and comes back is
+  sized from its slow probe and climbs back over several rounds (LeNet-5 LAN run: the iPhone took five).
 
 **M10 Data pipeline**
 - MNIST encoding: send images as uint8 and convert to float on the GPU, or as float32? The 60k training images

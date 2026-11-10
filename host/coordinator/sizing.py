@@ -1,4 +1,5 @@
-"""Chunk sizing: round time = fixed + per_sample * samples, fitted from the probe and the previous chunk."""
+"""Chunk sizing: round time = fixed + per_sample * samples, fitted from the probe and the previous chunk
+(a device's first chunk: from the probe's GPU time)."""
 import math
 
 MAX_STEPS = 65536  # matches device/data.js
@@ -16,6 +17,16 @@ def fit_timing(probe: tuple[int, float], chunk: tuple[int, float] | None) -> tup
             return max(0.0, probe_s - per * probe_n), per
     # noisy or degenerate measurements: fall back to an all-per-sample estimate from the slower-looking point
     return 0.0, max(probe_s, chunk_s) / max(probe_n, chunk_n)
+
+
+def first_round(probe_n: int, gpu_ms: float | None, target_s: float) -> tuple[float, float, float] | None:
+    """A device's first chunk (no previous chunk to fit): (fixed_s, per_sample_s, budget_s) from the probe's GPU time,
+    or None when the device reported none. The probe's whole time is mostly the graph download and compile, which a
+    chunk doesn't pay again, so sizing from it gives a tiny chunk. GPU time leaves out per-sample costs such as
+    downloading the samples, so the chunk aims at half the target; the growth cap takes over from round 2."""
+    if gpu_ms is None or not math.isfinite(gpu_ms) or gpu_ms <= 0:
+        return None
+    return 0.0, gpu_ms / 1000 / probe_n, target_s / 2
 
 
 def chunk_rows(fixed_s: float, per_sample_s: float, target_s: float, batch: int,
