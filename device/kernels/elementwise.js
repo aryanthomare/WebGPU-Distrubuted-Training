@@ -1,9 +1,14 @@
-// Elementwise ops with numpy broadcasting. Operands are tensor refs or literal scalars.
+// Elementwise ops with numpy broadcasting. Operands are tensor refs, literal scalars, or `{ fused: node }`: another
+// element-wise node of the same shape computed inside this kernel (lower.js), with no buffer in between.
 import { broadcastIndex, checkKwargs, kernel, literal, numel, storageType } from './wgsl.js';
 
 const isRef = (a) => a !== null && typeof a === 'object' && 'ref' in a;
 const outType = (node) => storageType(node.out.dtype);
-const firstRefType = (node, metaOf) => storageType(metaOf(node.args.find(isRef).ref).dtype);
+// storage type of the first tensor operand (a ref or a fused node)
+function firstRefType(node, metaOf) {
+  const a = node.args.find((x) => isRef(x) || x?.fused);
+  return storageType(a.fused ? a.fused.out.dtype : metaOf(a.ref).dtype);
+}
 
 // WGSL has no erf or log1p; these helpers are added to the kernels that use them
 const ERF = `fn erf_(x: f32) -> f32 {
@@ -110,27 +115,34 @@ const SPECS = {
 };
 
 function generate(node, metaOf) {
-  const spec = SPECS[node.op];
-  checkKwargs(node, spec.kwargs);
-  const operands = spec.operands ? spec.operands(node) : node.args;
-  const refs = [], inMetas = [], exprs = [];
-  operands.forEach((a, k) => {
-    const type = spec.castTo ? spec.castTo(node, metaOf, k) : outType(node);
-    if (isRef(a)) {
-      const meta = metaOf(a.ref);
-      exprs.push(`${type}(in${refs.length}[${broadcastIndex(node.out.shape, meta.shape)}])`);
-      refs.push(a.ref);
-      inMetas.push(meta);
-    } else if (typeof a === 'number' || typeof a === 'boolean') {
-      exprs.push(literal(Number(a), type));
-    } else if (a && typeof a === 'object' && 'float' in a) {
-      exprs.push(literal(Number(a.float.replace('inf', 'Infinity')), type));
-    } else {
-      throw new Error(`${node.name} (${node.op}): unsupported operand ${JSON.stringify(a)}`);
-    }
-  });
-  const body = `  out[i] = ${spec.expr(exprs, node, metaOf)};`;
-  return { code: [...(spec.helpers ?? []), kernel(inMetas, node.out, body)].join('\n'), refs, numel: numel(node.out.shape) };
+  const refs = [], inMetas = [], lets = [], helpers = new Set();
+  const binding = (ref) => { // one binding per distinct input buffer
+    if (!refs.includes(ref)) { refs.push(ref); inMetas.push(metaOf(ref)); }
+    return refs.indexOf(ref);
+  };
+  /** The WGSL expression for `n`'s value at output element i (in n's own storage type). */
+  const build = (n) => {
+    const spec = SPECS[n.op];
+    checkKwargs(n, spec.kwargs);
+    for (const h of spec.helpers ?? []) helpers.add(h);
+    const operands = spec.operands ? spec.operands(n) : n.args;
+    const exprs = operands.map((a, k) => {
+      const type = spec.castTo ? spec.castTo(n, metaOf, k) : outType(n);
+      if (isRef(a)) return `${type}(in${binding(a.ref)}[${broadcastIndex(n.out.shape, metaOf(a.ref).shape)}])`;
+      if (a?.fused) { // a `let`, so an expression that uses its operand several times computes it once
+        const value = build(a.fused), name = `v${lets.length}`;
+        lets.push(`  let ${name} = ${value};`);
+        return `${type}(${name})`;
+      }
+      if (typeof a === 'number' || typeof a === 'boolean') return literal(Number(a), type);
+      if (a && typeof a === 'object' && 'float' in a) return literal(Number(a.float.replace('inf', 'Infinity')), type);
+      throw new Error(`${n.name} (${n.op}): unsupported operand ${JSON.stringify(a)}`);
+    });
+    return spec.expr(exprs, n, metaOf);
+  };
+  const result = build(node);
+  const body = [...lets, `  out[i] = ${result};`].join('\n');
+  return { code: [...helpers, kernel(inMetas, node.out, body)].join('\n'), refs, numel: numel(node.out.shape) };
 }
 
 export const ELEMENTWISE = Object.fromEntries(Object.keys(SPECS).map((op) => [op, generate]));

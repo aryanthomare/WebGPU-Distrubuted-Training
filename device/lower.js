@@ -2,9 +2,13 @@
 // Pure logic, no GPU. The graph on the wire (spec/ir.md) doesn't change; this is how the runtime chooses to run it.
 //  - a 2-D transpose of a 2-D transpose is its source;
 //  - a matmul whose operand is a 2-D transpose reads the source in place ({ ref, t: true }, see kernels/matrix.js);
-//  - nodes whose values nothing reads any more are dropped.
+//  - nodes whose values nothing reads any more are dropped;
+//  - an element-wise node with one reader, itself element-wise and of the same shape, is computed inside that
+//    reader's kernel ({ fused: node } as the operand, see kernels/elementwise.js).
+import { ELEMENTWISE } from './kernels/elementwise.js';
 
 const isRef = (a) => a !== null && typeof a === 'object' && 'ref' in a;
+const MAX_LEAVES = 7; // a kernel has 8 storage buffers: 7 inputs and the output
 const MATMUL = { 'aten.mm.default': [0, 1], 'aten.addmm.default': [1, 2] }; // op -> positions of the matrix operands
 
 /** permute(x, [1, 0]) of a 2-D x */
@@ -28,6 +32,33 @@ export function refsOf(value) {
 }
 
 const valuesOf = (node) => (node.outs ? node.outs.filter(Boolean).map((o) => o.name) : [node.name]);
+
+/** Inline element-wise nodes into their single element-wise reader (see the top of this file). */
+function fuseElementwise(nodes, outputs) {
+  const readers = new Map(); // value name -> how many times it is read
+  for (const n of nodes) for (const r of refsOf(n.args)) readers.set(r, (readers.get(r) ?? 0) + 1);
+  const made = new Map(), inlined = new Set();
+  const result = nodes.map((n) => {
+    let node = n;
+    if (n.op in ELEMENTWISE) {
+      let leaves = new Set(refsOf(n.args));
+      const args = n.args.map((a) => {
+        const e = isRef(a) ? made.get(a.ref) : undefined;
+        if (!e || !(e.op in ELEMENTWISE) || readers.get(a.ref) !== 1 || outputs.has(a.ref)) return a;
+        if (JSON.stringify(e.out.shape) !== JSON.stringify(n.out.shape)) return a;
+        const after = new Set([...leaves].filter((r) => r !== a.ref).concat(refsOf(e.args)));
+        if (after.size > MAX_LEAVES) return a;
+        leaves = after;
+        inlined.add(e);
+        return { fused: e };
+      });
+      if (args.some((a, k) => a !== n.args[k])) node = { ...n, args };
+    }
+    if (!node.outs) made.set(node.name, node);
+    return node;
+  });
+  return result.filter((n) => !inlined.has(n));
+}
 
 /** @returns the nodes to run, in order (unchanged nodes are the graph's own objects) */
 export function lower(ir, { fuse = true } = {}) {
@@ -62,5 +93,5 @@ export function lower(ir, { fuse = true } = {}) {
     for (const r of refsOf(node.args)) used.add(r);
     return true;
   }).reverse();
-  return nodes;
+  return fuse ? fuseElementwise(nodes, outputs) : nodes;
 }

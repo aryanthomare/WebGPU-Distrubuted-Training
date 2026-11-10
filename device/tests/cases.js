@@ -274,7 +274,8 @@ export async function bigKernel(n) {
  * read in place (what lower.js does with a permute). Returns the largest |got - want| / (1 + |want|).
  */
 export async function matmulCase({ M, K, N, ta = false, tb = false, bias = false }) {
-  const rand = (n) => Float32Array.from({ length: n }, () => Math.random() * 2 - 1);
+  let seed = 12345; // a fixed sequence, so a failure repeats
+  const rand = (n) => Float32Array.from({ length: n }, () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 31 - 1; });
   const a = rand(M * K), b = rand(K * N), c = rand(N); // logical row-major a[M,K], b[K,N]
   const stored = (x, rows, cols, t) => {
     if (!t) return { dtype: 'float32', shape: [rows, cols], data: x };
@@ -296,4 +297,28 @@ export async function matmulCase({ M, K, N, ta = false, tb = false, bias = false
     }
   }
   return got.data.length === M * N ? worst : Infinity;
+}
+
+/** The same probe + chunk on a fused and an unfused runtime: kernel counts, and where losses or weights differ. */
+export async function fuseCompare(fixture) {
+  const { loadGraph } = await import('../runtime.js');
+  const { ir, expected, sets } = await loadSpiralFixture(fixture);
+  const run = async (options) => {
+    const rt = await loadGraph(await getDevice(), ir, options);
+    try {
+      rt.setWeights(sets.weights);
+      const losses = [...(await rt.runChunk(sets.probe, { lr: expected.lr })).losses, ...(await rt.runChunk(sets.chunk, { lr: expected.lr })).losses];
+      return { losses, weights: await rt.readWeights(), kernels: rt.steps.length };
+    } finally { rt.destroy(); }
+  };
+  const fused = await run({}), plain = await run({ fuse: false });
+  const mismatches = [];
+  const close = (got, want, label) => {
+    for (let i = 0; i < want.length; i++) {
+      if (!(Math.abs(got[i] - want[i]) <= 1e-6 * (1 + Math.abs(want[i])))) { mismatches.push(`${label}[${i}]: fused ${got[i]}, unfused ${want[i]}`); return; }
+    }
+  };
+  close(fused.losses, plain.losses, 'losses');
+  for (const [name, t] of plain.weights) close(fused.weights.get(name).data, t.data, name);
+  return { kernels: { fused: fused.kernels, unfused: plain.kernels }, mismatches };
 }

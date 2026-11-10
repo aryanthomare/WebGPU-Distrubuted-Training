@@ -15,7 +15,7 @@ function randomTensor(dtype, shape, classes) {
 }
 
 /** @returns { stepMs, gflops, flops, kernels, plannedBytes, valueBytes, loadMs, top: [{ label, op, ms }] } */
-export async function bench({ graph, steps = 4, perKernel = true, options = {} }) {
+export async function bench({ graph, steps = 4, perKernel = true, topN = 12, options = {} }) {
   const ir = await (await fetch(`/fixtures/bench/${graph}`)).json();
   const device = await getDevice();
   const t0 = performance.now();
@@ -60,7 +60,7 @@ export async function bench({ graph, steps = 4, perKernel = true, options = {} }
     }
     return { stepMs, gflops: flops / (stepMs / 1000) / 1e9, flops, kernels: rt.steps.length, loadMs,
       plannedBytes: rt.plannedBytes ?? null, valueBytes: rt.valueBytes ?? null, losses: r.losses,
-      kernelMs: top.reduce((a, t) => a + t.ms, 0), top: top.slice(0, 12) };
+      kernelMs: top.reduce((a, t) => a + t.ms, 0), top: top.slice(0, topN) };
   } finally {
     rt.destroy();
   }

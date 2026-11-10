@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { lower } from '../lower.js';
+import { ELEMENTWISE } from '../kernels/elementwise.js';
+import { lower, refsOf } from '../lower.js';
 import { fixture } from './helpers.js';
 
 const load = (name) => JSON.parse(fixture(`fixtures/ir/${name}/graph.json`));
@@ -50,4 +51,61 @@ test('a 3-d permute is left alone', () => {
       { name: 'v', op: 'aten.view.default', args: [{ ref: 'p' }, [8, 3]], kwargs: {}, out: { dtype: 'float32', shape: [8, 3] } },
       { name: 'mm', op: 'aten.mm.default', args: [{ ref: 'v' }, { ref: 'w' }], kwargs: {}, out: { dtype: 'float32', shape: [8, 5] } }] };
   assert.deepEqual(lower(ir).map((n) => n.name), ['p', 'v', 'mm']);
+});
+
+// ---- fusing element-wise chains ----
+const ELEMENTWISE_OPS = new Set(Object.keys(ELEMENTWISE));
+const leaves = (n) => new Set(refsOf(n.args));
+const fusedOf = (v) => (Array.isArray(v) ? v.flatMap(fusedOf) : v?.fused ? [v.fused, ...fusedOf(v.fused.args)] : []);
+const f32 = (shape) => ({ dtype: 'float32', shape });
+const ew = (name, op, args, shape = [4]) => ({ name, op, args, kwargs: {}, out: f32(shape) });
+const graph = (inputs, nodes, out) => ({ inputs: inputs.map((name) => ({ name, ...f32([4]) })), nodes, outputs: [{ ref: out, role: 'loss' }] });
+
+test('fusion inlines single-reader element-wise chains', () => {
+  for (const name of ['bench_mlp', 'cnn_zoo', 'mnist_cnn', 'spiral_mlp']) {
+    const ir = load(name);
+    const fused = lower(ir), plain = lower(ir, { fuse: false });
+    assert.ok(fused.length < plain.length, `${name}: ${fused.length} kernels fused, ${plain.length} unfused`);
+    const outputs = new Set(ir.outputs.map((o) => o.ref));
+    const inlined = fused.flatMap((n) => fusedOf(n.args));
+    assert.equal(fused.length + inlined.length, plain.length, `${name}: nodes were lost or duplicated`);
+    const allRefs = fused.flatMap((n) => refsOf(n.args));
+    for (const e of inlined) {
+      assert.ok(ELEMENTWISE_OPS.has(e.op), `${name}: fused ${e.op}`);
+      assert.ok(!outputs.has(e.name), `${name}: fused graph output ${e.name}`);
+      assert.ok(!allRefs.includes(e.name), `${name}: ${e.name} is fused but still read`);
+    }
+    for (const n of fused.filter((x) => fusedOf(x.args).length)) {
+      assert.ok(ELEMENTWISE_OPS.has(n.op), `${name}: ${n.op} has fused operands`);
+      assert.ok(leaves(n).size <= 7, `${name}: ${n.name} reads ${leaves(n).size} buffers`);
+      for (const e of fusedOf(n.args)) assert.deepEqual(e.out.shape, n.out.shape);
+    }
+  }
+});
+
+test('a value read twice is not fused', () => {
+  const twoReaders = graph(['x'], [ew('a', 'aten.neg.default', [{ ref: 'x' }]), ew('b', 'aten.exp.default', [{ ref: 'a' }]),
+    ew('c', 'aten.mul.Tensor', [{ ref: 'a' }, { ref: 'b' }])], 'c');
+  assert.deepEqual(lower(twoReaders).map((n) => n.name), ['a', 'c']); // b (one reader) is fused into c; a is not
+  const sameReaderTwice = graph(['x'], [ew('a', 'aten.neg.default', [{ ref: 'x' }]), ew('b', 'aten.mul.Tensor', [{ ref: 'a' }, { ref: 'a' }])], 'b');
+  assert.deepEqual(lower(sameReaderTwice).map((n) => n.name), ['a', 'b']);
+});
+
+test('a broadcast operand and a non-element-wise reader are not fused', () => {
+  const broadcast = graph(['x'], [ew('a', 'aten.neg.default', [{ ref: 'x' }]),
+    ew('b', 'aten.mul.Tensor', [{ ref: 'a' }, { ref: 'y' }], [3, 4])], 'b');
+  broadcast.inputs.push({ name: 'y', ...f32([3, 4]) });
+  assert.deepEqual(lower(broadcast).map((n) => n.name), ['a', 'b']);
+  const summed = graph(['x'], [ew('a', 'aten.neg.default', [{ ref: 'x' }]),
+    { name: 's', op: 'aten.sum.dim_IntList', args: [{ ref: 'a' }, [0]], kwargs: {}, out: f32([]) }], 's');
+  assert.deepEqual(lower(summed).map((n) => n.name), ['a', 's']);
+});
+
+test('a fused kernel stops growing at 7 input buffers', () => {
+  const inputs = Array.from({ length: 10 }, (_, k) => `x${k}`);
+  const nodes = [];
+  for (let k = 1; k < 10; k++) nodes.push(ew(`s${k}`, 'aten.add.Tensor', [{ ref: k === 1 ? 'x0' : `s${k - 1}` }, { ref: `x${k}` }]));
+  const lowered = lower(graph(inputs, nodes, 's9'));
+  assert.ok(lowered.length > 1 && lowered.length < nodes.length, `${lowered.length} kernels`);
+  for (const n of lowered) assert.ok(leaves(n).size <= 7, `${n.name} reads ${leaves(n).size} buffers`);
 });
