@@ -171,7 +171,7 @@ When an assumption gets confirmed or overturned, move or edit it here.
   - **Kernels:** 2-D dispatch (no 4.19M-element cap); matmul in 64x64 output tiles with K in blocks of 16 through
     workgroup memory, within WebGPU's default limits.
   - **Measured (RTX 5080, 2026-11-10):** 1,808 to 6,811 GFLOP/s; 127 to 65 kernels per step; 3,228 MB (one buffer
-    per value) to 616 MB. All existing graphs still match M3. The M4 number is still to be measured.
+    per value) to 616 MB. All existing graphs still match M3. **Apple M4: 1,114 GFLOP/s** (193 ms/step), so the target is met.
   - **Batch size:** chosen per config from measurements (docs/benchmarks.md). LeNet-5 moved to batch 32, lr 0.4.
   - Not built: float16, tiled convolution, a batch size per device (future.md).
 - **Moving less data: compression and prefetch (user confirmed 2026-11-09).** General for any model and dataset (no

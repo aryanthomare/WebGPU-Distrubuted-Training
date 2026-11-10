@@ -171,4 +171,4 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
 - [x] Performance (sub-project 4, device side): a benchmark (`npm run bench`, `docs/benchmarks.md`), 2-D dispatch,
   GPU buffers shared between values never needed together, a tiled matmul that reads transposed operands in place,
   element-wise chains fused into one kernel, and a device's first chunk sized from the probe's GPU time.
-  RTX 5080: 1,808 to 6,811 GFLOP/s on the benchmark. Target (≥ 400 GFLOP/s on the Apple M4): not yet measured.
+  RTX 5080: 1,808 to 6,811 GFLOP/s on the benchmark. Apple M4: 1,114 GFLOP/s (target ≥ 400: met).

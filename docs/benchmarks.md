@@ -20,9 +20,12 @@ Score = matmul operations (2·M·K·N per `mm` / `addmm`) per second of one whol
 | 2026-11-10 | RTX 5080 | same | 8,192 | 18.63 | 5,773 | 65 | |
 | 2026-11-10 | RTX 5080 | same | 4,096 | 10.25 | 5,245 | 65 | |
 
-The RTX 5080 went from 1,808 to 6,811 GFLOP/s (3.8x) at full size. **The Apple M4 has not been measured yet**: run
-`python -m scripts.make_bench bench_mlp 16384`, then `npm run bench` in `device/` on the Mac, and add the row here.
-If headless Chrome reports a fallback adapter there, set `WGDT_HEADED=1`.
+| 2026-11-10 | Apple M4 (Mac) | all of the above | 16,384 | 193.13 | **1,114** | 65 | 616 MB of 1,012 MB |
+
+The RTX 5080 went from 1,808 to 6,811 GFLOP/s (3.8x) at full size. **The Apple M4 reached 1,114 GFLOP/s, 2.8x the
+400 GFLOP/s target** (about a quarter of its ~4.3 TFLOP/s fp32 peak). On the M4 the 11 big matmuls take 14-17 ms
+each, about 1.2 TFLOP/s per kernel, and are 89% of the step; tuning the tile for Apple GPUs is the next lever there.
+If headless Chrome reports a fallback adapter on a device, set `WGDT_HEADED=1`.
 
 ## Batch size (RTX 5080, 2026-11-10)
 

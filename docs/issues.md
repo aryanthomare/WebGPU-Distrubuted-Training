@@ -22,9 +22,9 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 - **Convolution kernels are still direct** (one thread per output element; matmul is tiled since 2026-11-10).
   Convolution backward's weight gradient loops over every sample and position per weight. LeNet-5 on the RTX 5080
   gains only 1.4x from batch 8 to 64 because of it (docs/benchmarks.md). Tile it when a CNN's speed matters.
-- **The performance target is unconfirmed:** ≥ 400 GFLOP/s on the Apple M4 for `bench_mlp`. Only the RTX 5080 has
-  been measured (6,811 GFLOP/s). Run `npm run bench` on the Mac. Also unmeasured: whether the tiled matmul's
-  64x64 tile suits the M4, the Intel GPUs and the iPhone (the constants are at the top of `device/kernels/matrix.js`).
+- **Matmul tile size per GPU is untuned.** The 64x64 tile gives 6,811 GFLOP/s on the RTX 5080 and 1,114 on the
+  M4 (target 400: met). Unmeasured on the Intel GPUs and the iPhone; the constants are at the top of
+  `device/kernels/matrix.js`.
 - **Long steps and the Windows GPU watchdog.** The runtime still submits 64 steps per command buffer. With a
   benchmark-sized step (32 ms on the RTX 5080, more on slower GPUs) that is seconds of work per submit; no device
   loss was seen, but it is untested on slow GPUs. If one appears, submit fewer steps at a time for big graphs.
