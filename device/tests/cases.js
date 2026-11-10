@@ -256,3 +256,15 @@ export async function runSynthetic(op, args, out, inputs = {}, kwargs = {}) {
   const got = await runNode(await getDevice(), node, env, (r) => ({ dtype: env.get(r).dtype, shape: env.get(r).shape }));
   return Array.isArray(out) ? got.map((t) => t && plain(t)) : plain(got);
 }
+
+/** x * 2 over `n` elements (more than one row of a 2-D dispatch): the number of wrong elements, and the last one. */
+export async function bigKernel(n) {
+  const x = new Float32Array(n);
+  for (let i = 0; i < n; i++) x[i] = i % 1000;
+  const meta = { dtype: 'float32', shape: [n] };
+  const node = { name: 'big', op: 'aten.mul.Tensor', args: [{ ref: 'x' }, 2], kwargs: {}, out: meta };
+  const got = await runNode(await getDevice(), node, new Map([['x', { ...meta, data: x }]]), () => meta);
+  let wrong = 0;
+  for (let i = 0; i < n; i++) if (got.data[i] !== 2 * x[i]) wrong++;
+  return { wrong, length: got.data.length, last: got.data[n - 1] };
+}

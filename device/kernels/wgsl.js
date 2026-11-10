@@ -12,6 +12,19 @@ export function storageType(dtype) {
 
 export const numel = (shape) => shape.reduce((a, b) => a * b, 1);
 
+const MAX_GROUPS = 65535; // WebGPU's default maxComputeWorkgroupsPerDimension
+
+/**
+ * Workgroups [x, y] for a one-thread-per-element kernel over `n` elements. One row while it fits; past that
+ * (4.19M elements) a 2-D grid, whose threads past the end return early (see `kernel`).
+ */
+export function dispatch(n) {
+  const groups = Math.max(1, Math.ceil(n / WORKGROUP));
+  if (groups <= MAX_GROUPS) return [groups, 1];
+  const x = 32768;
+  return [x, Math.ceil(groups / x)];
+}
+
 /** Row-major strides. */
 export function strides(shape) {
   const s = new Array(shape.length);
@@ -63,13 +76,12 @@ export function bindings(inputs, out) {
   return lines.join('\n');
 }
 
-/** A complete one-thread-per-output-element kernel. */
+/** A complete one-thread-per-output-element kernel. Thread (x, y) of the `dispatch` grid handles element x + y * row width. */
 export function kernel(inputs, out, body) {
-  // shortcut: 1-D dispatch caps a node at 65535*64 ≈ 4.2M output elements; switch to 2-D dispatch for bigger models.
   return `${bindings(inputs, out)}
 @compute @workgroup_size(${WORKGROUP})
 fn main(@builtin(global_invocation_id) gid: vec3u) {
-  let i = gid.x;
+  let i = gid.x + gid.y * ${dispatch(numel(out.shape))[0] * WORKGROUP}u;
   if (i >= ${numel(out.shape)}u) { return; }
 ${body}
 }

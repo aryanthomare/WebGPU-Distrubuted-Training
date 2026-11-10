@@ -218,3 +218,20 @@ test('real nodes: bench_mlp, every node', async () => {
   const ops = await inPage('graphOps', 'bench_mlp');
   assert.equal(await testOps(ops, 'bench_mlp'), 127);
 });
+
+// performance sub-project: 2-D dispatch
+test('dispatch fits any element count into a 2-D grid of workgroups', async () => {
+  const { dispatch } = await import('../kernels/wgsl.js');
+  assert.deepEqual(dispatch(1), [1, 1]);
+  assert.deepEqual(dispatch(64), [1, 1]);
+  assert.deepEqual(dispatch(65), [2, 1]);
+  const [x, y] = dispatch(5_000_000);
+  assert.ok(y > 1 && x <= 65535 && y <= 65535 && x * y * 64 >= 5_000_000, `${x} x ${y}`);
+  const [bx, by] = dispatch(25_165_824); // bench_mlp's hidden values: 16,384 x 1,536
+  assert.ok(bx <= 65535 && by <= 65535 && bx * by * 64 >= 25_165_824);
+});
+
+test('a kernel with more than 4.19M elements (one 1-D dispatch) is right everywhere', async () => {
+  const n = 5_000_000;
+  assert.deepEqual(await inPage('bigKernel', n), { wrong: 0, length: n, last: 2 * ((n - 1) % 1000) });
+});

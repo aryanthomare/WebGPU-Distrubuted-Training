@@ -1,7 +1,7 @@
 // GPU access and a single-node runner (used by kernel tests now, by the M5 runtime later).
 import { DTYPES } from './encoding.js';
 import { KERNELS } from './kernels/index.js';
-import { WORKGROUP } from './kernels/wgsl.js';
+import { dispatch } from './kernels/wgsl.js';
 
 /** Training is GPU-only: refuse missing or software-fallback adapters. */
 export function requireRealAdapter(adapter) {
@@ -23,7 +23,9 @@ export function getDevice() {
   const p = (async () => {
     if (!globalThis.navigator?.gpu) throw new Error('no WebGPU adapter available (navigator.gpu is missing)');
     const adapter = requireRealAdapter(await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }));
-    const device = await adapter.requestDevice();
+    // the adapter's real buffer limits, not WebGPU's defaults (128 MiB per binding): big models need them
+    const { maxStorageBufferBindingSize, maxBufferSize } = adapter.limits;
+    const device = await adapter.requestDevice({ requiredLimits: { maxStorageBufferBindingSize, maxBufferSize } });
     device.lost.then(() => { if (devicePromise === p) devicePromise = undefined; }); // next call gets a fresh device
     return device;
   })();
@@ -41,8 +43,9 @@ function upload(device, t) {
 /**
  * Generate and compile one node's kernels: one part per value it writes (a single-output node has one; a multi-output
  * node, graph version 2, one per non-null output). Shapes are baked in, so the pipelines are reusable for every step.
- * @returns Promise<Array<{ pipeline: GPUComputePipeline|null, refs: string[], numel: number, code: string, out: string }>>
- *   (`out` is the value name the part writes; pipeline null when numel is 0)
+ * @returns Promise<Array<{ pipeline: GPUComputePipeline|null, refs: string[], numel: number, code: string, out: string,
+ *   workgroups: number[] }>> (`out` is the value name the part writes; pipeline null when numel is 0; `workgroups`
+ *   is the dispatch size, a generator's own or `dispatch(numel)`)
  */
 export async function compileNode(device, node, metaOf) {
   const gen = KERNELS[node.op];
@@ -51,8 +54,8 @@ export async function compileNode(device, node, metaOf) {
   const parts = Array.isArray(generated) ? generated.map((g) => ({ ...g, out: node.outs[g.out].name }))
     : [{ ...generated, out: node.name }];
   const compiled = [];
-  for (const { code, refs, numel, out } of parts) {
-    if (numel === 0) { compiled.push({ pipeline: null, refs, numel, code, out }); continue; }
+  for (const { code, refs, numel, out, workgroups = dispatch(numel) } of parts) {
+    if (numel === 0) { compiled.push({ pipeline: null, refs, numel, code, out, workgroups }); continue; }
     let pipeline, err;
     device.pushErrorScope('validation');
     try {
@@ -62,7 +65,7 @@ export async function compileNode(device, node, metaOf) {
       err = await device.popErrorScope(); // always pop, even if a call above threw
     }
     if (err) throw new Error(`node ${node.name} (${node.op}): ${err.message}\n${code}`);
-    compiled.push({ pipeline, refs, numel, code, out });
+    compiled.push({ pipeline, refs, numel, code, out, workgroups });
   }
   return compiled;
 }
@@ -83,7 +86,7 @@ export async function runNode(device, node, inputs, metaOf) {
   return node.outs ? node.outs.map((o) => (o ? results.get(o.name) : null)) : results.get(node.name);
 }
 
-async function runPart(device, node, { pipeline, refs, numel, code }, meta, inputs) {
+async function runPart(device, node, { pipeline, refs, numel, code, workgroups }, meta, inputs) {
   const Ctor = DTYPES[meta.dtype][1];
   if (numel === 0) return { dtype: meta.dtype, shape: meta.shape, data: new Ctor(0) };
 
@@ -112,7 +115,7 @@ async function runPart(device, node, { pipeline, refs, numel, code }, meta, inpu
       const pass = enc.beginComputePass();
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, bindGroup);
-      pass.dispatchWorkgroups(Math.ceil(numel / WORKGROUP));
+      pass.dispatchWorkgroups(...workgroups);
       pass.end();
       enc.copyBufferToBuffer(out, 0, read, 0, size);
       device.queue.submit([enc.finish()]);

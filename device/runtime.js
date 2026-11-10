@@ -5,7 +5,6 @@ import { uploadChunk } from './data.js';
 import { DTYPES } from './encoding.js';
 import { compileNode } from './gpu.js';
 import { KERNELS } from './kernels/index.js';
-import { WORKGROUP } from './kernels/wgsl.js';
 
 const BYTES = 4; // every GPU storage type here (f32, i32, u32) is 4 bytes
 // Steps per submit: keeps each command buffer short, well under the OS GPU watchdog (~2 s on Windows).
@@ -95,13 +94,13 @@ export class Runtime {
     }
     const metaOf = (r) => this.metas.get(r);
     for (const node of this.ir.nodes) {
-      for (const { pipeline, refs, numel, out } of await compileNode(this.device, node, metaOf)) {
+      for (const { pipeline, refs, numel, out, workgroups } of await compileNode(this.device, node, metaOf)) {
         if (numel === 0) continue;
         const bindGroup = this.device.createBindGroup({
           layout: pipeline.getBindGroupLayout(0),
           entries: [...refs, out].map((r, binding) => ({ binding, resource: { buffer: this.buffers.get(r) } })),
         });
-        this.steps.push({ pipeline, bindGroup, workgroups: [Math.ceil(numel / WORKGROUP)], label: out, op: node.op });
+        this.steps.push({ pipeline, bindGroup, workgroups, label: out, op: node.op });
       }
     }
   }
