@@ -132,7 +132,8 @@ When an assumption gets confirmed or overturned, move or edit it here.
       the first maximum in window order, as torch does. Indices are int64 (int32 on the GPU).
     - `avg_pool2d` (+ backward): `ceil_mode` false, `count_include_pad` either way, no `divisor_override`.
     - Global average pooling (`AdaptiveAvgPool2d(1)`, which traces to `mean.dim`), residual adds, `cat` + `slice`
-      (Inception-style concatenation), `expand`.
+      (Inception-style concatenation), `expand`. Slicing in the forward pass too (channel splits like
+      `x[:, 4:]`): `slice_scatter` is its backward, and open-ended ends are clamped at export (final review, 2026-11-09).
     - Activations: ReLU, LeakyReLU, ELU, GELU (erf), Sigmoid, Tanh, Hardswish, ReLU6/Hardtanh, Softplus, with the
       element-wise ops their backward passes use (`add`, `div.Scalar`, `clamp`, `gt`/`ge`/`lt`, `bitwise_or`, `erf`,
       `log1p`). WGSL has no `erf` or `log1p`: they are approximated within the verification tolerance.

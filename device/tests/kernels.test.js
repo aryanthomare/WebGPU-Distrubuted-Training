@@ -206,3 +206,10 @@ test('cat refuses more than 7 inputs', async () => {
   await assert.rejects(inPage('runSynthetic', 'aten.cat.default', [Object.keys(ins).map(ref), 0],
     { dtype: 'float32', shape: [8] }, ins), /at most 7/);
 });
+
+test('slice_scatter writes src into the sliced positions (the backward of x[:, a:b])', async () => {
+  const got = await inPage('runSynthetic', 'aten.slice_scatter.default', [ref('x'), ref('src'), 1, 1, 4, 2],
+    { dtype: 'float32', shape: [1, 4, 3] },
+    { x: t('float32', [1, 4, 3], [...Array(12).keys()]), src: t('float32', [1, 2, 3], [-1, -2, -3, -4, -5, -6]) });
+  assert.deepEqual(got.data, [0, 1, 2, -1, -2, -3, 6, 7, 8, -4, -5, -6]); // torch, with step 2
+});

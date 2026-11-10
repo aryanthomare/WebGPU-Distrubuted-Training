@@ -96,3 +96,25 @@ def test_cnn_lan_config_loads():
     from host.experiments.config import load_config
     cfg = load_config(Path(__file__).resolve().parents[2] / "configs" / "mnist-cnn-lan.toml")
     assert (cfg.model, cfg.target_accuracy, cfg.name) == ("mnist-cnn", 0.98, "mnist-cnn-lan")
+
+
+class _Split(nn.Module):                                  # final review Important 1: an open-ended channel split
+    def __init__(self):
+        super().__init__()
+        self.conv = nn.Conv2d(1, 8, 3)
+        self.head = nn.Linear(8 * 26 * 26, 10)
+
+    def forward(self, x):
+        h = self.conv(x.view(-1, 1, 28, 28))
+        return self.head(torch.cat([h[:, 4:].relu(), h[:, :4].tanh()], 1).flatten(1))
+
+
+def test_open_ended_slices_export_and_run_exactly():
+    model = _Split()
+    res = export(model, spiral_loss, X, Y)                # x[:, 4:] traces with end = 2**63 - 1
+    ends = [n["args"][3] for n in res.ir["nodes"] if n["op"] == "aten.slice.Tensor"]
+    assert ends and all(e <= 8 for e in ends)
+    gm = trace_step(model, spiral_loss, X, Y, tracing_mode="real")
+    new_g, loss_g = gm(dict(res.weights), X, Y, torch.tensor(0.1))
+    new_m, loss_m = run_step(res.ir, res.weights, {"x": X, "y": Y}, {"lr": 0.1})
+    assert torch.equal(loss_m, loss_g) and all(torch.equal(new_m[k], new_g[k]) for k in res.weights)

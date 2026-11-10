@@ -102,8 +102,14 @@ def _node(node: torch.fx.Node) -> dict:
                 raise ExportError(f"node {node.name}: {k}={v!r} is not the default")
             continue
         kwargs[k] = _value(v, f"node {node.name} kwarg {k}")
+    args = list(node.args)
+    # an open-ended slice (x[:, 4:]) traces with end = 2**63 - 1, as does its backward: clamp end to the dim's size
+    at = {torch.ops.aten.slice.Tensor: 1, torch.ops.aten.slice_scatter.default: 2}.get(t)  # position of `dim`
+    if at is not None and len(args) > at + 2 and isinstance(args[at + 2], int):
+        dim = args[at] if isinstance(args[at], int) else 0
+        args[at + 2] = min(args[at + 2], args[0].meta["val"].shape[dim])
     result = {"outs": _outs(node)} if _is_multi(node) else {"out": _meta(node)}
-    return {"name": node.name, "op": str(t), "args": _value(list(node.args), f"node {node.name}"),
+    return {"name": node.name, "op": str(t), "args": _value(args, f"node {node.name}"),
             "kwargs": kwargs, **result}
 
 
