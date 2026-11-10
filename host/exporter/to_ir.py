@@ -71,10 +71,24 @@ def _meta(node: torch.fx.Node) -> dict:
     return {"dtype": _dtype_name(val.dtype, f"node {node.name}"), "shape": shape}
 
 
+def _is_multi(node: torch.fx.Node) -> bool:
+    return isinstance(node.meta.get("val"), (tuple, list))
+
+
+def _outs(node: torch.fx.Node) -> list[dict | None]:
+    """A multi-output node's outputs, named after their getitem nodes; null where nothing uses one (spec/ir.md)."""
+    outs: list[dict | None] = [None] * len(node.meta["val"])
+    for g in node.users:
+        if g.target is not operator.getitem:
+            raise ExportError(f"node {g.name}: uses multi-output node {node.name} without getitem")
+        i = g.args[1]
+        if g.users and isinstance(g.meta.get("val"), torch.Tensor):
+            outs[i] = {"name": g.name, **_meta(g)}
+    return outs
+
+
 def _node(node: torch.fx.Node) -> dict:
     t = node.target
-    if t is operator.getitem:
-        raise ExportError(f"node {node.name}: multi-output ops are not supported in IR version 1")
     if not isinstance(t, torch._ops.OpOverload):
         raise ExportError(f"node {node.name}: unsupported call target {t}")
     if torch.Tag.nondeterministic_seeded in t.tags:
@@ -88,8 +102,9 @@ def _node(node: torch.fx.Node) -> dict:
                 raise ExportError(f"node {node.name}: {k}={v!r} is not the default")
             continue
         kwargs[k] = _value(v, f"node {node.name} kwarg {k}")
+    result = {"outs": _outs(node)} if _is_multi(node) else {"out": _meta(node)}
     return {"name": node.name, "op": str(t), "args": _value(list(node.args), f"node {node.name}"),
-            "kwargs": kwargs, "out": _meta(node)}
+            "kwargs": kwargs, **result}
 
 
 def graph_to_ir(gm: torch.fx.GraphModule, param_names: list[str], batch_size: int) -> dict:
@@ -109,6 +124,10 @@ def graph_to_ir(gm: torch.fx.GraphModule, param_names: list[str], batch_size: in
 
     nodes = []
     for n in gm.graph.nodes:
+        if n.op == "call_function" and n.target is operator.getitem:
+            if not (isinstance(n.args[0], torch.fx.Node) and _is_multi(n.args[0])):
+                raise ExportError(f"node {n.name}: getitem on something other than a multi-output op")
+            continue  # folded into its source node's outs
         if n.op == "call_function":
             nodes.append(_node(n))
         elif n.op in ("get_attr", "call_module", "call_method"):
@@ -121,7 +140,7 @@ def graph_to_ir(gm: torch.fx.GraphModule, param_names: list[str], batch_size: in
                for i, v in enumerate(out_vals[:-1])]
     outputs.append({"ref": out_vals[-1].name, "role": "loss"})
 
-    return {"format": "wgdt-ir", "version": 1, "torch_version": torch.__version__.split("+")[0],
+    return {"format": "wgdt-ir", "version": 2, "torch_version": torch.__version__.split("+")[0],
             "batch_size": batch_size, "inputs": inputs, "nodes": nodes, "outputs": outputs,
             "ops": sorted({n["op"] for n in nodes})}
 

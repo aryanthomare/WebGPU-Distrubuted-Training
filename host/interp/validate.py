@@ -46,7 +46,7 @@ def validate_ir(ir: dict) -> None:
     p: list[str] = []
     if ir.get("format") != "wgdt-ir":
         p.append(f"format {ir.get('format')!r} is not 'wgdt-ir'")
-    if ir.get("version") != 1:
+    if ir.get("version") != 2:
         p.append(f"unknown version {ir.get('version')!r}")
 
     defined: dict[str, dict] = {}
@@ -78,10 +78,16 @@ def validate_ir(ir: dict) -> None:
         for r in _refs([node.get("args"), node.get("kwargs")]):
             if r not in defined:
                 p.append(f"node {name}: unknown ref {r!r} (not an input or earlier node)")
-        if name in defined:
-            p.append(f"duplicate name {name!r}")
-        _check_tensor_meta(f"node {name} out", node.get("out", {}), p)
-        defined[name] = node.get("out", {})
+        if ("out" in node) == ("outs" in node):
+            p.append(f"node {name}: needs exactly one of out and outs")
+            continue
+        values = ([(o.get("name"), o) for o in node["outs"] if o is not None] if "outs" in node
+                  else [(name, node["out"])])
+        for value, meta in values:  # a multi-output node's own name is not a value
+            if value in defined:
+                p.append(f"duplicate name {value!r}")
+            _check_tensor_meta(f"node {name} output {value}", meta, p)
+            defined[value] = meta
 
     node_ops = sorted({n.get("op") for n in ir.get("nodes", [])})
     if ir.get("ops") != node_ops:

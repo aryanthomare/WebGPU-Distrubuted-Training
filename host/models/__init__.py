@@ -1,3 +1,4 @@
+from host.models.cnn import mnist_cnn
 from host.models.mnist import load_mnist, mnist_mlp
 from host.models.spiral import make_spiral, spiral_loss, spiral_mlp
 
@@ -5,4 +6,5 @@ from host.models.spiral import make_spiral, spiral_loss, spiral_mlp
 MODELS = {
     "spiral": (spiral_mlp, spiral_loss, make_spiral),
     "mnist-mlp": (mnist_mlp, spiral_loss, load_mnist),  # spiral_loss is plain cross-entropy
+    "mnist-cnn": (mnist_cnn, spiral_loss, load_mnist),
 }

@@ -20,7 +20,8 @@ def test_record_has_every_node_and_matches_outputs():
     ir = json.loads((FIX / "graph.json").read_text())
     rec = {}
     new, loss = run_step(ir, load("weights.wgts"), load("probe.wgts"), {"lr": 0.1}, record=rec)
-    assert list(rec) == [i["name"] for i in ir["inputs"]] + [n["name"] for n in ir["nodes"]]
+    values = [v for n in ir["nodes"] for v in ([o["name"] for o in n["outs"] if o] if "outs" in n else [n["name"]])]
+    assert list(rec) == [i["name"] for i in ir["inputs"]] + values
     assert torch.equal(rec[next(o["ref"] for o in ir["outputs"] if o["role"] == "loss")], loss)
 
 

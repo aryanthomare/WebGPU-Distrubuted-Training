@@ -15,7 +15,7 @@ def spiral_export():
 
 def test_spiral_ir_structure():
     ir = spiral_export().ir
-    assert (ir["format"], ir["version"], ir["torch_version"], ir["batch_size"]) == ("wgdt-ir", 1, "2.13.0", 8)
+    assert (ir["format"], ir["version"], ir["torch_version"], ir["batch_size"]) == ("wgdt-ir", 2, "2.13.0", 8)
     roles = [(i["role"], i.get("state_dict") or i.get("batch_name") or i.get("hyper_name")) for i in ir["inputs"]]
     assert roles == [("param", "0.weight"), ("param", "0.bias"), ("param", "2.weight"), ("param", "2.bias"),
                      ("batch", "x"), ("batch", "y"), ("hyper", "lr")]

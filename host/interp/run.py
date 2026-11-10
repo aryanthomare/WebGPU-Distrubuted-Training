@@ -62,7 +62,13 @@ def _execute(ir: dict, env: dict, record: dict | None = None) -> tuple[dict[str,
     for node in ir["nodes"]:
         # decode kwargs value by value: the kwargs object itself may have a key like "dtype" that looks like a tag
         kwargs = {k: _decode(v, env) for k, v in node["kwargs"].items()}
-        env[node["name"]] = resolve_op(node["op"])(*_decode(node["args"], env), **kwargs)
+        result = resolve_op(node["op"])(*_decode(node["args"], env), **kwargs)
+        if "outs" in node:  # multi-output: bind each used output by its name
+            for o, t in zip(node["outs"], result):
+                if o is not None:
+                    env[o["name"]] = t
+        else:
+            env[node["name"]] = result
     if record is not None:  # inputs first, then nodes, in graph order (env keeps insertion order)
         record.update(env)
     sd = {i["name"]: i["state_dict"] for i in ir["inputs"] if i["role"] == "param"}

@@ -66,7 +66,7 @@ def _dup_state_dict(ir):
     (_set(["inputs", 0, "role"], "buffer"), "role"),
     (_dup_state_dict, "duplicate state_dict"),
     (_set(["format"], "x"), "format"),
-    (_set(["version"], 2), "version"),
+    (_set(["version"], 3), "version"),
     (_dup_name, "duplicate"),
     (_set(["nodes", 0, "args", 0], {"ref": "nope"}), "unknown ref"),
     (_ref_later, "unknown ref"),
@@ -87,7 +87,7 @@ def test_rejects(mutate, message):
 def test_reports_all_problems():
     ir = spiral_ir()
     ir["format"] = "x"
-    ir["version"] = 2
+    ir["version"] = 3
     with pytest.raises(IRError) as err:
         validate_ir(ir)
     assert len(err.value.problems) == 2

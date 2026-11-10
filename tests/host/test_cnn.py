@@ -1,0 +1,91 @@
+"""CNNs: graph version 2 (multi-output nodes) through the exporter, validator and M3, and the CNN models."""
+import copy
+
+import pytest
+import torch
+from torch import nn
+
+from host.exporter import ExportError, export, trace_step
+from host.interp import IRError, run_chunk, run_step, validate_ir
+from host.models import MODELS
+from host.models.cnn import cnn_zoo, mnist_cnn
+from host.models.mnist import mnist_mlp
+from host.models.spiral import make_spiral, spiral_loss, spiral_mlp
+
+NEW_CNN_OPS = {f"aten.{o}" for o in [
+    "convolution.default", "convolution_backward.default", "max_pool2d_with_indices.default",
+    "max_pool2d_with_indices_backward.default", "avg_pool2d.default", "avg_pool2d_backward.default", "cat.default",
+    "slice.Tensor", "expand.default", "mean.dim", "add.Tensor", "div.Scalar", "clamp.default",
+    "gt.Scalar", "ge.Scalar", "lt.Scalar", "bitwise_or.Tensor", "erf.default", "log1p.default", "sigmoid.default",
+    "elu.default", "gelu.default", "leaky_relu.default", "hardtanh.default"]}
+
+X, Y = torch.rand(8, 784, generator=torch.Generator().manual_seed(0)), torch.arange(8) % 10
+
+
+def cnn_ir():
+    return export(mnist_cnn(0), spiral_loss, X, Y)
+
+
+def test_mnist_cnn_exports_with_multi_output_nodes():
+    ir = cnn_ir().ir
+    assert ir["version"] == 2 and MODELS["mnist-cnn"][0] is mnist_cnn
+    assert not any("getitem" in n["op"] for n in ir["nodes"])
+    pools = [n for n in ir["nodes"] if n["op"] == "aten.max_pool2d_with_indices.default"]
+    assert len(pools) == 2 and all([o["dtype"] for o in n["outs"]] == ["float32", "int64"] for n in pools)
+    backs = [n for n in ir["nodes"] if n["op"] == "aten.convolution_backward.default"]
+    assert [n["outs"][0] is None for n in backs].count(True) == 1   # the first conv needs no input gradient
+    assert all("out" not in n for n in pools + backs)
+
+
+def test_m3_matches_the_traced_cnn_graph_exactly():
+    model = mnist_cnn(0)
+    res = export(model, spiral_loss, X, Y)
+    gm = trace_step(model, spiral_loss, X, Y, tracing_mode="real")
+    new_g, loss_g = gm(dict(res.weights), X, Y, torch.tensor(0.1))
+    new_m, loss_m = run_step(res.ir, res.weights, {"x": X, "y": Y}, {"lr": 0.1})
+    assert torch.equal(loss_m, loss_g)
+    assert all(torch.equal(new_m[k], new_g[k]) for k in res.weights)
+
+
+def test_cnn_trains_on_m3():
+    g = torch.Generator().manual_seed(1)
+    x = torch.rand(320, 784, generator=g)
+    y = (x[:, :392].sum(1) > x[:, 392:].sum(1)).long()
+    res = cnn_ir()
+    w, means = res.weights, []
+    for c in range(5):
+        w, losses = run_chunk(res.ir, w, {"x": x[c * 64:(c + 1) * 64], "y": y[c * 64:(c + 1) * 64]}, {"lr": 0.1})
+        means.append(sum(losses) / len(losses))
+    assert means[-1] < means[0], means
+
+
+def test_zoo_uses_exactly_the_supported_ops():
+    xs, ys = make_spiral()
+    base = set(export(spiral_mlp(), spiral_loss, xs[:8], ys[:8]).ir["ops"])
+    base |= set(export(mnist_mlp(), spiral_loss, X, Y).ir["ops"])
+    zoo = set(export(cnn_zoo(0), spiral_loss, X, Y).ir["ops"])
+    assert zoo == base | NEW_CNN_OPS, (sorted(zoo - base - NEW_CNN_OPS), sorted((base | NEW_CNN_OPS) - zoo))
+
+
+def test_silu_is_refused_with_a_clear_error():
+    m = nn.Sequential(nn.Unflatten(1, (1, 28, 28)), nn.Conv2d(1, 4, 3), nn.SiLU(), nn.Flatten(), nn.Linear(4 * 26 * 26, 10))
+    with pytest.raises(ExportError, match="in-place"):
+        export(m, spiral_loss, X, Y)
+
+
+def _multi(ir):
+    return next(n for n in ir["nodes"] if "outs" in n)
+
+
+@pytest.mark.parametrize("mutate, message", [
+    (lambda ir: _multi(ir)["outs"].__setitem__(0, copy.deepcopy(_multi(ir)["outs"][1])), "duplicate name"),
+    (lambda ir: _multi(ir).__setitem__("out", {"dtype": "float32", "shape": []}), "exactly one of out and outs"),
+    (lambda ir: _multi(ir).pop("outs"), "exactly one of out and outs"),
+    (lambda ir: ir["nodes"][-1]["args"].__setitem__(0, {"ref": _multi(ir)["name"]}), "unknown ref"),
+    (lambda ir: ir.__setitem__("version", 1), "unknown version"),
+])
+def test_validate_multi_output_rules(mutate, message):
+    ir = copy.deepcopy(cnn_ir().ir)
+    mutate(ir)
+    with pytest.raises(IRError, match=message):
+        validate_ir(ir)
