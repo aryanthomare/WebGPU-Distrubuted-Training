@@ -1,0 +1,30 @@
+# LAN run, MNIST digits with a small CNN (2 conv + max-pool layers): python -m host.serve configs/mnist-cnn-lan.toml
+name = "mnist-cnn-lan"
+seed = 0
+model = "mnist-cnn"
+
+[data]
+test_fraction = 0.2
+
+[train]
+batch_size = 8
+lr = 0.1
+strategy = "fedavg"
+
+[rounds]
+target_seconds = 2.0
+deadline_factor = 3.0   # deadline = deadline_factor * target_seconds
+min_devices = 2
+max_rounds = 60
+target_accuracy = 0.98  # 0 = off
+checkpoint_every = 10
+verify_every = 10      # full M3 check of one device (rotating) every K rounds; 0 = off
+verify_tolerance = 1e-4 # max |gpu - ref| / (1 + |ref|); quick checks run every round, full ones on join
+
+[timing_override]       # deterministic mode: size chunks from these instead of measured timings
+enabled = false
+fixed_s = 0.05
+per_sample_s = 0.001
+
+[server]
+port = 8443

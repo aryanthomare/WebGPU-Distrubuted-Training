@@ -10,8 +10,8 @@ and a thin M8 device agent (`device/agent/`). The PC hosts and the Mac trains as
 Also done: the M9 live dashboard (build step 5a), live verification against M3 (5b), restart from the
 dashboard (5c), the dashboard's live map (5d), the compact run log (5e) and server-side optimizers
 (`strategy = "fedopt"`), an MNIST MLP (`configs/mnist-lan.toml`; MNIST downloads once into `data/`), and gzip + chunk
-parts prefetched while training (protocol 2).
-Next: the MNIST CNN.
+parts prefetched while training (protocol 2), and CNNs (graph version 2; `configs/mnist-cnn-lan.toml`).
+Next: the mnist-cnn LAN run on the Mac and iPhone.
 Each step is planned in `docs/superpowers/plans/`, built test-first, reviewed, then tested on the Mac.
 Run: `python -m host.serve configs/spiral-lan.toml`, then open the printed join URL in Chrome on each device and
 the printed dashboard URL to watch, restart (New run / Continue) or stop. The host stays up between runs

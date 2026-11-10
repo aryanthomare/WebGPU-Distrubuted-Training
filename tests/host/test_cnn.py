@@ -89,3 +89,10 @@ def test_validate_multi_output_rules(mutate, message):
     mutate(ir)
     with pytest.raises(IRError, match=message):
         validate_ir(ir)
+
+
+def test_cnn_lan_config_loads():
+    from pathlib import Path
+    from host.experiments.config import load_config
+    cfg = load_config(Path(__file__).resolve().parents[2] / "configs" / "mnist-cnn-lan.toml")
+    assert (cfg.model, cfg.target_accuracy, cfg.name) == ("mnist-cnn", 0.98, "mnist-cnn-lan")

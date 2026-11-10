@@ -19,6 +19,9 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 - Plan for growing the op set: each new model's trace lists the ops it needs; missing ones become new kernels
   with torch-generated expected outputs. (First 21 ops: see spike results in assumptions.md.)
 - Measure later: at what model size does a laptop or phone run out of GPU memory?
+- **CNN kernels are direct** (one thread per output element, no tiling or shared memory). Convolution backward's
+  weight gradient loops over every sample and position per weight, so it gets slow as layers grow. Measure
+  GPU ms/step on the mnist-cnn LAN run; tiled kernels are sub-project 4.
 - Check once running: how much does Chrome slow a worker's WebGPU work when its tab is hidden? (Sizing absorbs it either way.)
 - Mac dev setup needs Node 20+ (brew node@20 is keg-only: add its bin to PATH), Google Chrome, and a `.venv` with torch 2.13.0 + numpy + aiohttp + cryptography + pytest (Homebrew Python refuses system pip installs, PEP 668).
 

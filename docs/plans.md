@@ -163,3 +163,7 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   GPU-vs-M3 fixture, chunks capped to one GPU buffer (256 MiB). Data still float32 (about 25 KB per step).
 - [x] Moving less data: gzip on bulk downloads when it helps, chunks in ≤ 2 MiB parts prefetched one ahead while
   training (protocol 2; replaces the 256 MiB chunk cap).
+- [x] CNNs: graph version 2 (multi-output nodes) and kernels for common CNN building blocks (convolution with
+  stride/padding/dilation/groups, max and average pooling, global average pooling, residual adds, concatenation,
+  9 activations), all checked on real traced nodes against M3 (a "CNN zoo" fixture). `mnist-cnn`
+  (`configs/mnist-cnn-lan.toml`) reached 98% in 4 simulated rounds.
