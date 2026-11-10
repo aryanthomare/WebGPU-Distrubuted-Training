@@ -93,3 +93,15 @@ def test_mnist_cnn_fixtures_regenerate(tmp_path):        # CNN: multi-output nod
         got_t, want_t = (decode_tensor_set((d / name).read_bytes()) for d in (tmp_path, fix))
         assert list(got_t) == list(want_t) and all(
             torch.allclose(got_t[k], want_t[k], rtol=1e-5, atol=1e-6) for k in got_t), name  # ARM vs x86 BLAS
+
+
+def test_cnn_zoo_fixtures_regenerate(tmp_path):          # every supported CNN building block in one graph
+    from host.models.cnn import cnn_zoo
+    fix = FIX.parent / "cnn_zoo"
+    make_mnist_fixtures(tmp_path, cnn_zoo)
+    assert sorted(f.name for f in tmp_path.iterdir()) == sorted(f.name for f in fix.iterdir())
+    assert (tmp_path / "graph.json").read_bytes() == (fix / "graph.json").read_bytes()
+    for name in ["after_chunk.wgts", "after_probe.wgts", "chunk.wgts", "probe.wgts", "weights.wgts"]:
+        got_t, want_t = (decode_tensor_set((d / name).read_bytes()) for d in (tmp_path, fix))
+        assert list(got_t) == list(want_t) and all(
+            torch.allclose(got_t[k], want_t[k], rtol=1e-5, atol=1e-6) for k in got_t), name  # ARM vs x86 BLAS

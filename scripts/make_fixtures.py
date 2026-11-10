@@ -11,7 +11,7 @@ import torch
 from host.encoding import encode_tensor_set
 from host.exporter import export
 from host.interp import run_chunk
-from host.models.cnn import mnist_cnn
+from host.models.cnn import cnn_zoo, mnist_cnn
 from host.models.mnist import mnist_mlp
 from host.models.spiral import make_spiral, spiral_loss, spiral_mlp
 
@@ -19,6 +19,7 @@ LR = 0.1
 OUT = Path(__file__).resolve().parents[1] / "fixtures" / "ir" / "spiral_mlp"
 MNIST_OUT = OUT.parent / "mnist_mlp"
 MNIST_CNN_OUT = OUT.parent / "mnist_cnn"
+ZOO_OUT = OUT.parent / "cnn_zoo"
 
 
 def make_spiral_fixtures(out_dir: Path) -> None:
@@ -77,4 +78,5 @@ if __name__ == "__main__":
     make_spiral_fixtures(OUT)
     make_mnist_fixtures(MNIST_OUT)
     make_mnist_fixtures(MNIST_CNN_OUT, mnist_cnn)
-    print(f"wrote {OUT}, {MNIST_OUT} and {MNIST_CNN_OUT}")
+    make_mnist_fixtures(ZOO_OUT, cnn_zoo)
+    print(f"wrote {OUT}, {MNIST_OUT}, {MNIST_CNN_OUT} and {ZOO_OUT}")

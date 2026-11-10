@@ -54,7 +54,19 @@ function logSoftmax(node, metaOf) {
   return { code: kernel([inMeta], node.out, body), refs: [x.ref], numel: numel(node.out.shape) };
 }
 
+/** mean(x, dims, keepdim=false): sum over dims, divided by the number of elements summed. */
+function mean(node, metaOf) {
+  const [x, dimsArg = [], keepdim = false, dtype = null] = node.args;
+  if (dtype !== null) throw new Error(`${node.name} (${node.op}): dtype is not supported`);
+  const shape = metaOf(x.ref).shape, rank = shape.length;
+  const dims = dimsArg.length ? dimsArg.map((d) => norm(d, rank)) : [...Array(rank).keys()];
+  const count = dims.reduce((a, d) => a * shape[d], 1);
+  const g = sum({ ...node, args: [x, dimsArg, keepdim] }, metaOf);
+  return { ...g, code: g.code.replace('  out[i] = acc;', `  out[i] = acc / f32(${count});`) };
+}
+
 export const REDUCE = {
   'aten.sum.dim_IntList': sum,
+  'aten.mean.dim': mean,
   'aten._log_softmax.default': logSoftmax,
 };

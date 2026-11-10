@@ -5,7 +5,29 @@ const isRef = (a) => a !== null && typeof a === 'object' && 'ref' in a;
 const outType = (node) => storageType(node.out.dtype);
 const firstRefType = (node, metaOf) => storageType(metaOf(node.args.find(isRef).ref).dtype);
 
-// op -> { kwargs: allowed kwargs, operands(node), castTo(node, metaOf, k), expr(exprs, node, metaOf) }
+// WGSL has no erf or log1p; these helpers are added to the kernels that use them
+const ERF = `fn erf_(x: f32) -> f32 {
+  let a = abs(x);
+  if (a < 0.5) { // Taylor series: accurate where the rational form below loses relative precision
+    let x2 = x * x;
+    return x * (1.1283791671 + x2 * (-0.3761263890 + x2 * (0.1128379167 + x2 * (-0.0268661706 + x2 * 0.0052239776))));
+  }
+  let t = 1.0 / (1.0 + 0.3275911 * a); // Abramowitz-Stegun 7.1.26, max error 1.5e-7
+  let y = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-a * a);
+  return sign(x) * y;
+}`;
+const LOG1P = `fn log1p_(x: f32) -> f32 {
+  if (abs(x) < 0.1) { // series: GPU log() is too coarse just above 1 (log1p(1e-7) came out 60% high)
+    return x * (1.0 - x * (0.5 - x * (0.33333333 - x * (0.25 - x * (0.2 - x * (0.16666667 - x * (0.14285714 - x * 0.125)))))));
+  }
+  return log(1.0 + x);
+}`;
+const cmp = (sym) => ({ castTo: (node, metaOf) => firstRefType(node, metaOf), expr: ([a, b]) => `select(0u, 1u, (${a}) ${sym} (${b}))` });
+// clamp-style bounds through select, so a NaN input stays NaN (WGSL min/max may drop it)
+const lower = (x, lo) => `select(${x}, ${lo}, (${x}) < (${lo}))`;
+const upper = (x, hi) => `select(${x}, ${hi}, (${x}) > (${hi}))`;
+
+// op -> { kwargs: allowed kwargs, operands(node), castTo(node, metaOf, k), expr(exprs, node, metaOf), helpers }
 const SPECS = {
   'aten.tanh.default': { expr: ([a]) => `tanh(clamp(${a}, -15.0, 15.0))` }, // clamp: some backends overflow exp inside tanh
   'aten.exp.default': { expr: ([a]) => `exp(${a})` },
@@ -19,6 +41,48 @@ const SPECS = {
     },
   },
   'aten.div.Tensor': { expr: ([a, b]) => `(${a}) / (${b})` },
+  'aten.div.Scalar': { expr: ([a, b]) => `(${a}) / (${b})` },
+  'aten.add.Tensor': {
+    kwargs: ['alpha'],
+    expr: ([a, b], node) => {
+      const alpha = node.kwargs.alpha ?? 1;
+      return alpha === 1 ? `(${a}) + (${b})` : `(${a}) + ${literal(alpha, outType(node))} * (${b})`;
+    },
+  },
+  'aten.gt.Scalar': cmp('>'),
+  'aten.ge.Scalar': cmp('>='),
+  'aten.lt.Scalar': cmp('<'),
+  'aten.bitwise_or.Tensor': { expr: ([a, b]) => `(${a}) | (${b})` },
+  'aten.clamp.default': {
+    operands: (node) => node.args.filter((a) => a !== null && a !== undefined),
+    expr: ([x, ...bounds], node) => {
+      const [, lo = null, hi = null] = node.args;
+      let r = x, k = 0;
+      if (lo !== null) r = lower(r, bounds[k++]);
+      if (hi !== null) r = upper(r, bounds[k++]);
+      return r;
+    },
+  },
+  'aten.hardtanh.default': { expr: ([x, lo = '-1.0', hi = '1.0']) => upper(lower(x, lo), hi) },
+  'aten.sigmoid.default': { expr: ([a]) => `1.0 / (1.0 + exp(-(${a})))` },
+  'aten.leaky_relu.default': { expr: ([a, slope = '0.01']) => `select(${a}, (${a}) * (${slope}), (${a}) < 0.0)` },
+  // torch: x > 0 ? scale * x : scale * alpha * (exp(x * input_scale) - 1)
+  'aten.elu.default': {
+    expr: ([a, alpha = '1.0', scale = '1.0', inScale = '1.0']) =>
+      `(${scale}) * select((${alpha}) * (exp((${a}) * (${inScale})) - 1.0), ${a}, (${a}) > 0.0)`,
+  },
+  'aten.gelu.default': {
+    kwargs: ['approximate'],
+    helpers: [ERF],
+    expr: ([a], node) => {
+      const approx = node.kwargs.approximate ?? 'none';
+      if (approx === 'tanh') return `0.5 * (${a}) * (1.0 + tanh(clamp(0.7978845608 * ((${a}) + 0.044715 * (${a}) * (${a}) * (${a})), -15.0, 15.0)))`;
+      if (approx !== 'none') throw new Error(`${node.name} (${node.op}): approximate=${approx} is not supported`);
+      return `0.5 * (${a}) * (1.0 + erf_((${a}) * 0.7071067812))`;
+    },
+  },
+  'aten.erf.default': { helpers: [ERF], expr: ([a]) => `erf_(${a})` },
+  'aten.log1p.default': { helpers: [LOG1P], expr: ([a]) => `log1p_(${a})` },
   // select, not max(): max(NaN, 0) may give 0 in WGSL, while torch's relu keeps NaN
   'aten.relu.default': { expr: ([a], node) => `select(${a}, ${literal(0, outType(node))}, (${a}) < ${literal(0, outType(node))})` },
   'aten.le.Scalar': {
@@ -66,7 +130,7 @@ function generate(node, metaOf) {
     }
   });
   const body = `  out[i] = ${spec.expr(exprs, node, metaOf)};`;
-  return { code: kernel(inMetas, node.out, body), refs, numel: numel(node.out.shape) };
+  return { code: [...(spec.helpers ?? []), kernel(inMetas, node.out, body)].join('\n'), refs, numel: numel(node.out.shape) };
 }
 
 export const ELEMENTWISE = Object.fromEntries(Object.keys(SPECS).map((op) => [op, generate]));

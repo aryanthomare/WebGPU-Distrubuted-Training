@@ -18,6 +18,8 @@ MNIST_FIX = ROOT / "fixtures" / "ir" / "mnist_mlp"
 MNIST_OUT = ROOT / "fixtures" / "kernels" / "mnist_probe"
 CNN_FIX = ROOT / "fixtures" / "ir" / "mnist_cnn"
 CNN_OUT = ROOT / "fixtures" / "kernels" / "mnist_cnn_probe"
+ZOO_FIX = ROOT / "fixtures" / "ir" / "cnn_zoo"
+ZOO_OUT = ROOT / "fixtures" / "kernels" / "cnn_zoo_probe"
 
 
 def make_kernel_cases(out_dir: Path, fix: Path = FIX) -> None:
@@ -36,4 +38,5 @@ if __name__ == "__main__":
     make_kernel_cases(OUT)
     make_kernel_cases(MNIST_OUT, MNIST_FIX)
     make_kernel_cases(CNN_OUT, CNN_FIX)
+    make_kernel_cases(ZOO_OUT, ZOO_FIX)
     print(f"wrote {OUT / 'env.wgts'} and {MNIST_OUT / 'env.wgts'}")

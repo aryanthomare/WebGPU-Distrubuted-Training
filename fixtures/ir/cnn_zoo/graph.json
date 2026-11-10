@@ -1,0 +1,4125 @@
+{
+ "format": "wgdt-ir",
+ "version": 2,
+ "torch_version": "2.13.0",
+ "batch_size": 8,
+ "inputs": [
+  {
+   "name": "params_1",
+   "dtype": "float32",
+   "shape": [
+    8,
+    1,
+    3,
+    3
+   ],
+   "role": "param",
+   "state_dict": "stem.weight"
+  },
+  {
+   "name": "params_2",
+   "dtype": "float32",
+   "shape": [
+    8,
+    1,
+    3,
+    3
+   ],
+   "role": "param",
+   "state_dict": "depthwise.weight"
+  },
+  {
+   "name": "params_3",
+   "dtype": "float32",
+   "shape": [
+    8
+   ],
+   "role": "param",
+   "state_dict": "depthwise.bias"
+  },
+  {
+   "name": "params_4",
+   "dtype": "float32",
+   "shape": [
+    8,
+    8,
+    3,
+    3
+   ],
+   "role": "param",
+   "state_dict": "res.weight"
+  },
+  {
+   "name": "params_5",
+   "dtype": "float32",
+   "shape": [
+    8
+   ],
+   "role": "param",
+   "state_dict": "res.bias"
+  },
+  {
+   "name": "params_6",
+   "dtype": "float32",
+   "shape": [
+    4,
+    8,
+    1,
+    1
+   ],
+   "role": "param",
+   "state_dict": "branch_a.weight"
+  },
+  {
+   "name": "params_7",
+   "dtype": "float32",
+   "shape": [
+    4
+   ],
+   "role": "param",
+   "state_dict": "branch_a.bias"
+  },
+  {
+   "name": "params_8",
+   "dtype": "float32",
+   "shape": [
+    4,
+    8,
+    3,
+    3
+   ],
+   "role": "param",
+   "state_dict": "branch_b.weight"
+  },
+  {
+   "name": "params_9",
+   "dtype": "float32",
+   "shape": [
+    4
+   ],
+   "role": "param",
+   "state_dict": "branch_b.bias"
+  },
+  {
+   "name": "params_10",
+   "dtype": "float32",
+   "shape": [
+    8,
+    8,
+    1,
+    1
+   ],
+   "role": "param",
+   "state_dict": "mix.weight"
+  },
+  {
+   "name": "params_11",
+   "dtype": "float32",
+   "shape": [
+    8
+   ],
+   "role": "param",
+   "state_dict": "mix.bias"
+  },
+  {
+   "name": "params_12",
+   "dtype": "float32",
+   "shape": [
+    10,
+    8
+   ],
+   "role": "param",
+   "state_dict": "head.weight"
+  },
+  {
+   "name": "params_13",
+   "dtype": "float32",
+   "shape": [
+    10
+   ],
+   "role": "param",
+   "state_dict": "head.bias"
+  },
+  {
+   "name": "x_1",
+   "dtype": "float32",
+   "shape": [
+    8,
+    784
+   ],
+   "role": "batch",
+   "batch_name": "x"
+  },
+  {
+   "name": "y_1",
+   "dtype": "int64",
+   "shape": [
+    8
+   ],
+   "role": "batch",
+   "batch_name": "y"
+  },
+  {
+   "name": "lr_1",
+   "dtype": "float32",
+   "shape": [],
+   "role": "hyper",
+   "hyper_name": "lr"
+  }
+ ],
+ "nodes": [
+  {
+   "name": "view",
+   "op": "aten.view.default",
+   "args": [
+    {
+     "ref": "x_1"
+    },
+    [
+     -1,
+     1,
+     28,
+     28
+    ]
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     1,
+     28,
+     28
+    ]
+   }
+  },
+  {
+   "name": "convolution",
+   "op": "aten.convolution.default",
+   "args": [
+    {
+     "ref": "view"
+    },
+    {
+     "ref": "params_1"
+    },
+    null,
+    [
+     2,
+     2
+    ],
+    [
+     1,
+     1
+    ],
+    [
+     1,
+     1
+    ],
+    false,
+    [
+     0,
+     0
+    ],
+    1
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "leaky_relu",
+   "op": "aten.leaky_relu.default",
+   "args": [
+    {
+     "ref": "convolution"
+    },
+    0.1
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "convolution_1",
+   "op": "aten.convolution.default",
+   "args": [
+    {
+     "ref": "leaky_relu"
+    },
+    {
+     "ref": "params_2"
+    },
+    {
+     "ref": "params_3"
+    },
+    [
+     1,
+     1
+    ],
+    [
+     2,
+     2
+    ],
+    [
+     2,
+     2
+    ],
+    false,
+    [
+     0,
+     0
+    ],
+    8
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "elu",
+   "op": "aten.elu.default",
+   "args": [
+    {
+     "ref": "convolution_1"
+    },
+    1.0
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "convolution_2",
+   "op": "aten.convolution.default",
+   "args": [
+    {
+     "ref": "elu"
+    },
+    {
+     "ref": "params_4"
+    },
+    {
+     "ref": "params_5"
+    },
+    [
+     1,
+     1
+    ],
+    [
+     1,
+     1
+    ],
+    [
+     1,
+     1
+    ],
+    false,
+    [
+     0,
+     0
+    ],
+    1
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "add",
+   "op": "aten.add.Tensor",
+   "args": [
+    {
+     "ref": "elu"
+    },
+    {
+     "ref": "convolution_2"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "gelu",
+   "op": "aten.gelu.default",
+   "args": [
+    {
+     "ref": "add"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "max_pool2d_with_indices",
+   "op": "aten.max_pool2d_with_indices.default",
+   "args": [
+    {
+     "ref": "gelu"
+    },
+    [
+     3,
+     3
+    ],
+    [
+     2,
+     2
+    ],
+    [
+     1,
+     1
+    ]
+   ],
+   "kwargs": {},
+   "outs": [
+    {
+     "name": "getitem",
+     "dtype": "float32",
+     "shape": [
+      8,
+      8,
+      7,
+      7
+     ]
+    },
+    {
+     "name": "getitem_1",
+     "dtype": "int64",
+     "shape": [
+      8,
+      8,
+      7,
+      7
+     ]
+    }
+   ]
+  },
+  {
+   "name": "tanh",
+   "op": "aten.tanh.default",
+   "args": [
+    {
+     "ref": "getitem"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     7,
+     7
+    ]
+   }
+  },
+  {
+   "name": "convolution_3",
+   "op": "aten.convolution.default",
+   "args": [
+    {
+     "ref": "tanh"
+    },
+    {
+     "ref": "params_6"
+    },
+    {
+     "ref": "params_7"
+    },
+    [
+     1,
+     1
+    ],
+    [
+     0,
+     0
+    ],
+    [
+     1,
+     1
+    ],
+    false,
+    [
+     0,
+     0
+    ],
+    1
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     4,
+     7,
+     7
+    ]
+   }
+  },
+  {
+   "name": "sigmoid",
+   "op": "aten.sigmoid.default",
+   "args": [
+    {
+     "ref": "convolution_3"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     4,
+     7,
+     7
+    ]
+   }
+  },
+  {
+   "name": "convolution_4",
+   "op": "aten.convolution.default",
+   "args": [
+    {
+     "ref": "tanh"
+    },
+    {
+     "ref": "params_8"
+    },
+    {
+     "ref": "params_9"
+    },
+    [
+     1,
+     1
+    ],
+    [
+     1,
+     1
+    ],
+    [
+     1,
+     1
+    ],
+    false,
+    [
+     0,
+     0
+    ],
+    1
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     4,
+     7,
+     7
+    ]
+   }
+  },
+  {
+   "name": "add_1",
+   "op": "aten.add.Tensor",
+   "args": [
+    {
+     "ref": "convolution_4"
+    },
+    3
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     4,
+     7,
+     7
+    ]
+   }
+  },
+  {
+   "name": "clamp",
+   "op": "aten.clamp.default",
+   "args": [
+    {
+     "ref": "add_1"
+    },
+    0
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     4,
+     7,
+     7
+    ]
+   }
+  },
+  {
+   "name": "clamp_1",
+   "op": "aten.clamp.default",
+   "args": [
+    {
+     "ref": "clamp"
+    },
+    null,
+    6
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     4,
+     7,
+     7
+    ]
+   }
+  },
+  {
+   "name": "mul",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "convolution_4"
+    },
+    {
+     "ref": "clamp_1"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     4,
+     7,
+     7
+    ]
+   }
+  },
+  {
+   "name": "div",
+   "op": "aten.div.Tensor",
+   "args": [
+    {
+     "ref": "mul"
+    },
+    6
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     4,
+     7,
+     7
+    ]
+   }
+  },
+  {
+   "name": "cat",
+   "op": "aten.cat.default",
+   "args": [
+    [
+     {
+      "ref": "sigmoid"
+     },
+     {
+      "ref": "div"
+     }
+    ],
+    1
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     7,
+     7
+    ]
+   }
+  },
+  {
+   "name": "avg_pool2d",
+   "op": "aten.avg_pool2d.default",
+   "args": [
+    {
+     "ref": "cat"
+    },
+    [
+     2,
+     2
+    ],
+    [
+     2,
+     2
+    ],
+    [
+     1,
+     1
+    ],
+    false,
+    false
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     4,
+     4
+    ]
+   }
+  },
+  {
+   "name": "hardtanh",
+   "op": "aten.hardtanh.default",
+   "args": [
+    {
+     "ref": "avg_pool2d"
+    },
+    0,
+    6
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     4,
+     4
+    ]
+   }
+  },
+  {
+   "name": "convolution_5",
+   "op": "aten.convolution.default",
+   "args": [
+    {
+     "ref": "hardtanh"
+    },
+    {
+     "ref": "params_10"
+    },
+    {
+     "ref": "params_11"
+    },
+    [
+     1,
+     1
+    ],
+    [
+     0,
+     0
+    ],
+    [
+     1,
+     1
+    ],
+    false,
+    [
+     0,
+     0
+    ],
+    1
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     4,
+     4
+    ]
+   }
+  },
+  {
+   "name": "exp",
+   "op": "aten.exp.default",
+   "args": [
+    {
+     "ref": "convolution_5"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     4,
+     4
+    ]
+   }
+  },
+  {
+   "name": "log1p",
+   "op": "aten.log1p.default",
+   "args": [
+    {
+     "ref": "exp"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     4,
+     4
+    ]
+   }
+  },
+  {
+   "name": "gt",
+   "op": "aten.gt.Scalar",
+   "args": [
+    {
+     "ref": "convolution_5"
+    },
+    20
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "bool",
+    "shape": [
+     8,
+     8,
+     4,
+     4
+    ]
+   }
+  },
+  {
+   "name": "where",
+   "op": "aten.where.self",
+   "args": [
+    {
+     "ref": "gt"
+    },
+    {
+     "ref": "convolution_5"
+    },
+    {
+     "ref": "log1p"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     4,
+     4
+    ]
+   }
+  },
+  {
+   "name": "relu",
+   "op": "aten.relu.default",
+   "args": [
+    {
+     "ref": "where"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     4,
+     4
+    ]
+   }
+  },
+  {
+   "name": "mean",
+   "op": "aten.mean.dim",
+   "args": [
+    {
+     "ref": "relu"
+    },
+    [
+     -1,
+     -2
+    ],
+    true
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "name": "view_1",
+   "op": "aten.view.default",
+   "args": [
+    {
+     "ref": "mean"
+    },
+    [
+     8,
+     8
+    ]
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8
+    ]
+   }
+  },
+  {
+   "name": "permute",
+   "op": "aten.permute.default",
+   "args": [
+    {
+     "ref": "params_12"
+    },
+    [
+     1,
+     0
+    ]
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     10
+    ]
+   }
+  },
+  {
+   "name": "addmm",
+   "op": "aten.addmm.default",
+   "args": [
+    {
+     "ref": "params_13"
+    },
+    {
+     "ref": "view_1"
+    },
+    {
+     "ref": "permute"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     10
+    ]
+   }
+  },
+  {
+   "name": "_log_softmax",
+   "op": "aten._log_softmax.default",
+   "args": [
+    {
+     "ref": "addmm"
+    },
+    1,
+    false
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     10
+    ]
+   }
+  },
+  {
+   "name": "ne",
+   "op": "aten.ne.Scalar",
+   "args": [
+    {
+     "ref": "y_1"
+    },
+    -100
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "bool",
+    "shape": [
+     8
+    ]
+   }
+  },
+  {
+   "name": "scalar_tensor",
+   "op": "aten.scalar_tensor.default",
+   "args": [
+    0
+   ],
+   "kwargs": {
+    "dtype": {
+     "dtype": "int64"
+    }
+   },
+   "out": {
+    "dtype": "int64",
+    "shape": []
+   }
+  },
+  {
+   "name": "where_1",
+   "op": "aten.where.self",
+   "args": [
+    {
+     "ref": "ne"
+    },
+    {
+     "ref": "y_1"
+    },
+    {
+     "ref": "scalar_tensor"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "int64",
+    "shape": [
+     8
+    ]
+   }
+  },
+  {
+   "name": "unsqueeze",
+   "op": "aten.unsqueeze.default",
+   "args": [
+    {
+     "ref": "where_1"
+    },
+    1
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "int64",
+    "shape": [
+     8,
+     1
+    ]
+   }
+  },
+  {
+   "name": "gather",
+   "op": "aten.gather.default",
+   "args": [
+    {
+     "ref": "_log_softmax"
+    },
+    1,
+    {
+     "ref": "unsqueeze"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     1
+    ]
+   }
+  },
+  {
+   "name": "squeeze",
+   "op": "aten.squeeze.dims",
+   "args": [
+    {
+     "ref": "gather"
+    },
+    [
+     1
+    ]
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8
+    ]
+   }
+  },
+  {
+   "name": "neg",
+   "op": "aten.neg.default",
+   "args": [
+    {
+     "ref": "squeeze"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8
+    ]
+   }
+  },
+  {
+   "name": "ne_1",
+   "op": "aten.ne.Scalar",
+   "args": [
+    {
+     "ref": "y_1"
+    },
+    -100
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "bool",
+    "shape": [
+     8
+    ]
+   }
+  },
+  {
+   "name": "scalar_tensor_1",
+   "op": "aten.scalar_tensor.default",
+   "args": [
+    0
+   ],
+   "kwargs": {
+    "dtype": {
+     "dtype": "float32"
+    }
+   },
+   "out": {
+    "dtype": "float32",
+    "shape": []
+   }
+  },
+  {
+   "name": "where_2",
+   "op": "aten.where.self",
+   "args": [
+    {
+     "ref": "ne_1"
+    },
+    {
+     "ref": "neg"
+    },
+    {
+     "ref": "scalar_tensor_1"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8
+    ]
+   }
+  },
+  {
+   "name": "ne_2",
+   "op": "aten.ne.Scalar",
+   "args": [
+    {
+     "ref": "y_1"
+    },
+    -100
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "bool",
+    "shape": [
+     8
+    ]
+   }
+  },
+  {
+   "name": "sum_1",
+   "op": "aten.sum.dim_IntList",
+   "args": [
+    {
+     "ref": "ne_2"
+    },
+    []
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "int64",
+    "shape": []
+   }
+  },
+  {
+   "name": "_to_copy",
+   "op": "aten._to_copy.default",
+   "args": [
+    {
+     "ref": "sum_1"
+    }
+   ],
+   "kwargs": {
+    "dtype": {
+     "dtype": "float32"
+    }
+   },
+   "out": {
+    "dtype": "float32",
+    "shape": []
+   }
+  },
+  {
+   "name": "sum_2",
+   "op": "aten.sum.dim_IntList",
+   "args": [
+    {
+     "ref": "where_2"
+    },
+    []
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": []
+   }
+  },
+  {
+   "name": "div_1",
+   "op": "aten.div.Tensor",
+   "args": [
+    {
+     "ref": "sum_2"
+    },
+    {
+     "ref": "_to_copy"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": []
+   }
+  },
+  {
+   "name": "full_like",
+   "op": "aten.full_like.default",
+   "args": [
+    {
+     "ref": "div_1"
+    },
+    1
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": []
+   }
+  },
+  {
+   "name": "div_2",
+   "op": "aten.div.Tensor",
+   "args": [
+    {
+     "ref": "full_like"
+    },
+    {
+     "ref": "_to_copy"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": []
+   }
+  },
+  {
+   "name": "unsqueeze_1",
+   "op": "aten.unsqueeze.default",
+   "args": [
+    {
+     "ref": "y_1"
+    },
+    1
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "int64",
+    "shape": [
+     8,
+     1
+    ]
+   }
+  },
+  {
+   "name": "ne_3",
+   "op": "aten.ne.Scalar",
+   "args": [
+    {
+     "ref": "unsqueeze_1"
+    },
+    -100
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "bool",
+    "shape": [
+     8,
+     1
+    ]
+   }
+  },
+  {
+   "name": "scalar_tensor_2",
+   "op": "aten.scalar_tensor.default",
+   "args": [
+    0
+   ],
+   "kwargs": {
+    "dtype": {
+     "dtype": "int64"
+    }
+   },
+   "out": {
+    "dtype": "int64",
+    "shape": []
+   }
+  },
+  {
+   "name": "where_3",
+   "op": "aten.where.self",
+   "args": [
+    {
+     "ref": "ne_3"
+    },
+    {
+     "ref": "unsqueeze_1"
+    },
+    {
+     "ref": "scalar_tensor_2"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "int64",
+    "shape": [
+     8,
+     1
+    ]
+   }
+  },
+  {
+   "name": "full_like_1",
+   "op": "aten.full_like.default",
+   "args": [
+    {
+     "ref": "_log_softmax"
+    },
+    0
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     10
+    ]
+   }
+  },
+  {
+   "name": "scatter",
+   "op": "aten.scatter.value",
+   "args": [
+    {
+     "ref": "full_like_1"
+    },
+    1,
+    {
+     "ref": "where_3"
+    },
+    -1.0
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     10
+    ]
+   }
+  },
+  {
+   "name": "ne_4",
+   "op": "aten.ne.Scalar",
+   "args": [
+    {
+     "ref": "unsqueeze_1"
+    },
+    -100
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "bool",
+    "shape": [
+     8,
+     1
+    ]
+   }
+  },
+  {
+   "name": "scalar_tensor_3",
+   "op": "aten.scalar_tensor.default",
+   "args": [
+    0
+   ],
+   "kwargs": {
+    "dtype": {
+     "dtype": "float32"
+    }
+   },
+   "out": {
+    "dtype": "float32",
+    "shape": []
+   }
+  },
+  {
+   "name": "where_4",
+   "op": "aten.where.self",
+   "args": [
+    {
+     "ref": "ne_4"
+    },
+    {
+     "ref": "div_2"
+    },
+    {
+     "ref": "scalar_tensor_3"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     1
+    ]
+   }
+  },
+  {
+   "name": "mul_1",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "scatter"
+    },
+    {
+     "ref": "where_4"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     10
+    ]
+   }
+  },
+  {
+   "name": "exp_1",
+   "op": "aten.exp.default",
+   "args": [
+    {
+     "ref": "_log_softmax"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     10
+    ]
+   }
+  },
+  {
+   "name": "sum_3",
+   "op": "aten.sum.dim_IntList",
+   "args": [
+    {
+     "ref": "mul_1"
+    },
+    [
+     1
+    ],
+    true
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     1
+    ]
+   }
+  },
+  {
+   "name": "mul_2",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "exp_1"
+    },
+    {
+     "ref": "sum_3"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     10
+    ]
+   }
+  },
+  {
+   "name": "sub",
+   "op": "aten.sub.Tensor",
+   "args": [
+    {
+     "ref": "mul_1"
+    },
+    {
+     "ref": "mul_2"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     10
+    ]
+   }
+  },
+  {
+   "name": "permute_1",
+   "op": "aten.permute.default",
+   "args": [
+    {
+     "ref": "permute"
+    },
+    [
+     1,
+     0
+    ]
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     10,
+     8
+    ]
+   }
+  },
+  {
+   "name": "mm",
+   "op": "aten.mm.default",
+   "args": [
+    {
+     "ref": "sub"
+    },
+    {
+     "ref": "permute_1"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8
+    ]
+   }
+  },
+  {
+   "name": "permute_2",
+   "op": "aten.permute.default",
+   "args": [
+    {
+     "ref": "sub"
+    },
+    [
+     1,
+     0
+    ]
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     10,
+     8
+    ]
+   }
+  },
+  {
+   "name": "mm_1",
+   "op": "aten.mm.default",
+   "args": [
+    {
+     "ref": "permute_2"
+    },
+    {
+     "ref": "view_1"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     10,
+     8
+    ]
+   }
+  },
+  {
+   "name": "permute_3",
+   "op": "aten.permute.default",
+   "args": [
+    {
+     "ref": "mm_1"
+    },
+    [
+     1,
+     0
+    ]
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     10
+    ]
+   }
+  },
+  {
+   "name": "sum_4",
+   "op": "aten.sum.dim_IntList",
+   "args": [
+    {
+     "ref": "sub"
+    },
+    [
+     0
+    ],
+    true
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     1,
+     10
+    ]
+   }
+  },
+  {
+   "name": "view_2",
+   "op": "aten.view.default",
+   "args": [
+    {
+     "ref": "sum_4"
+    },
+    [
+     10
+    ]
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     10
+    ]
+   }
+  },
+  {
+   "name": "permute_4",
+   "op": "aten.permute.default",
+   "args": [
+    {
+     "ref": "permute_3"
+    },
+    [
+     1,
+     0
+    ]
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     10,
+     8
+    ]
+   }
+  },
+  {
+   "name": "view_3",
+   "op": "aten.view.default",
+   "args": [
+    {
+     "ref": "mm"
+    },
+    [
+     8,
+     8,
+     1,
+     1
+    ]
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "name": "expand",
+   "op": "aten.expand.default",
+   "args": [
+    {
+     "ref": "view_3"
+    },
+    [
+     8,
+     8,
+     4,
+     4
+    ]
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     4,
+     4
+    ]
+   }
+  },
+  {
+   "name": "div_3",
+   "op": "aten.div.Scalar",
+   "args": [
+    {
+     "ref": "expand"
+    },
+    16
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     4,
+     4
+    ]
+   }
+  },
+  {
+   "name": "le",
+   "op": "aten.le.Scalar",
+   "args": [
+    {
+     "ref": "relu"
+    },
+    0
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "bool",
+    "shape": [
+     8,
+     8,
+     4,
+     4
+    ]
+   }
+  },
+  {
+   "name": "scalar_tensor_4",
+   "op": "aten.scalar_tensor.default",
+   "args": [
+    0
+   ],
+   "kwargs": {
+    "dtype": {
+     "dtype": "float32"
+    }
+   },
+   "out": {
+    "dtype": "float32",
+    "shape": []
+   }
+  },
+  {
+   "name": "where_5",
+   "op": "aten.where.self",
+   "args": [
+    {
+     "ref": "le"
+    },
+    {
+     "ref": "scalar_tensor_4"
+    },
+    {
+     "ref": "div_3"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     4,
+     4
+    ]
+   }
+  },
+  {
+   "name": "mul_3",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "convolution_5"
+    },
+    1
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     4,
+     4
+    ]
+   }
+  },
+  {
+   "name": "exp_2",
+   "op": "aten.exp.default",
+   "args": [
+    {
+     "ref": "mul_3"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     4,
+     4
+    ]
+   }
+  },
+  {
+   "name": "mul_4",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "convolution_5"
+    },
+    1
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     4,
+     4
+    ]
+   }
+  },
+  {
+   "name": "gt_1",
+   "op": "aten.gt.Scalar",
+   "args": [
+    {
+     "ref": "mul_4"
+    },
+    20
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "bool",
+    "shape": [
+     8,
+     8,
+     4,
+     4
+    ]
+   }
+  },
+  {
+   "name": "mul_5",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "where_5"
+    },
+    {
+     "ref": "exp_2"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     4,
+     4
+    ]
+   }
+  },
+  {
+   "name": "add_2",
+   "op": "aten.add.Tensor",
+   "args": [
+    {
+     "ref": "exp_2"
+    },
+    1.0
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     4,
+     4
+    ]
+   }
+  },
+  {
+   "name": "div_4",
+   "op": "aten.div.Tensor",
+   "args": [
+    {
+     "ref": "mul_5"
+    },
+    {
+     "ref": "add_2"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     4,
+     4
+    ]
+   }
+  },
+  {
+   "name": "where_6",
+   "op": "aten.where.self",
+   "args": [
+    {
+     "ref": "gt_1"
+    },
+    {
+     "ref": "where_5"
+    },
+    {
+     "ref": "div_4"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     4,
+     4
+    ]
+   }
+  },
+  {
+   "name": "convolution_backward",
+   "op": "aten.convolution_backward.default",
+   "args": [
+    {
+     "ref": "where_6"
+    },
+    {
+     "ref": "hardtanh"
+    },
+    {
+     "ref": "params_10"
+    },
+    [
+     8
+    ],
+    [
+     1,
+     1
+    ],
+    [
+     0,
+     0
+    ],
+    [
+     1,
+     1
+    ],
+    false,
+    [
+     0,
+     0
+    ],
+    1,
+    [
+     true,
+     true,
+     true
+    ]
+   ],
+   "kwargs": {},
+   "outs": [
+    {
+     "name": "getitem_2",
+     "dtype": "float32",
+     "shape": [
+      8,
+      8,
+      4,
+      4
+     ]
+    },
+    {
+     "name": "getitem_3",
+     "dtype": "float32",
+     "shape": [
+      8,
+      8,
+      1,
+      1
+     ]
+    },
+    {
+     "name": "getitem_4",
+     "dtype": "float32",
+     "shape": [
+      8
+     ]
+    }
+   ]
+  },
+  {
+   "name": "le_1",
+   "op": "aten.le.Scalar",
+   "args": [
+    {
+     "ref": "avg_pool2d"
+    },
+    0
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "bool",
+    "shape": [
+     8,
+     8,
+     4,
+     4
+    ]
+   }
+  },
+  {
+   "name": "ge",
+   "op": "aten.ge.Scalar",
+   "args": [
+    {
+     "ref": "avg_pool2d"
+    },
+    6
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "bool",
+    "shape": [
+     8,
+     8,
+     4,
+     4
+    ]
+   }
+  },
+  {
+   "name": "bitwise_or",
+   "op": "aten.bitwise_or.Tensor",
+   "args": [
+    {
+     "ref": "le_1"
+    },
+    {
+     "ref": "ge"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "bool",
+    "shape": [
+     8,
+     8,
+     4,
+     4
+    ]
+   }
+  },
+  {
+   "name": "scalar_tensor_5",
+   "op": "aten.scalar_tensor.default",
+   "args": [
+    0.0
+   ],
+   "kwargs": {
+    "dtype": {
+     "dtype": "float32"
+    }
+   },
+   "out": {
+    "dtype": "float32",
+    "shape": []
+   }
+  },
+  {
+   "name": "where_7",
+   "op": "aten.where.self",
+   "args": [
+    {
+     "ref": "bitwise_or"
+    },
+    {
+     "ref": "scalar_tensor_5"
+    },
+    {
+     "ref": "getitem_2"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     4,
+     4
+    ]
+   }
+  },
+  {
+   "name": "avg_pool2d_backward",
+   "op": "aten.avg_pool2d_backward.default",
+   "args": [
+    {
+     "ref": "where_7"
+    },
+    {
+     "ref": "cat"
+    },
+    [
+     2,
+     2
+    ],
+    [
+     2,
+     2
+    ],
+    [
+     1,
+     1
+    ],
+    false,
+    false,
+    null
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     7,
+     7
+    ]
+   }
+  },
+  {
+   "name": "slice_1",
+   "op": "aten.slice.Tensor",
+   "args": [
+    {
+     "ref": "avg_pool2d_backward"
+    },
+    1,
+    0,
+    4
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     4,
+     7,
+     7
+    ]
+   }
+  },
+  {
+   "name": "slice_2",
+   "op": "aten.slice.Tensor",
+   "args": [
+    {
+     "ref": "avg_pool2d_backward"
+    },
+    1,
+    4,
+    8
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     4,
+     7,
+     7
+    ]
+   }
+  },
+  {
+   "name": "le_2",
+   "op": "aten.le.Scalar",
+   "args": [
+    {
+     "ref": "convolution_4"
+    },
+    -3
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "bool",
+    "shape": [
+     8,
+     4,
+     7,
+     7
+    ]
+   }
+  },
+  {
+   "name": "lt",
+   "op": "aten.lt.Scalar",
+   "args": [
+    {
+     "ref": "convolution_4"
+    },
+    3
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "bool",
+    "shape": [
+     8,
+     4,
+     7,
+     7
+    ]
+   }
+  },
+  {
+   "name": "div_5",
+   "op": "aten.div.Tensor",
+   "args": [
+    {
+     "ref": "convolution_4"
+    },
+    3
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     4,
+     7,
+     7
+    ]
+   }
+  },
+  {
+   "name": "add_3",
+   "op": "aten.add.Tensor",
+   "args": [
+    {
+     "ref": "div_5"
+    },
+    0.5
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     4,
+     7,
+     7
+    ]
+   }
+  },
+  {
+   "name": "mul_6",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "slice_2"
+    },
+    {
+     "ref": "add_3"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     4,
+     7,
+     7
+    ]
+   }
+  },
+  {
+   "name": "where_8",
+   "op": "aten.where.self",
+   "args": [
+    {
+     "ref": "lt"
+    },
+    {
+     "ref": "mul_6"
+    },
+    {
+     "ref": "slice_2"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     4,
+     7,
+     7
+    ]
+   }
+  },
+  {
+   "name": "scalar_tensor_6",
+   "op": "aten.scalar_tensor.default",
+   "args": [
+    0.0
+   ],
+   "kwargs": {
+    "dtype": {
+     "dtype": "float32"
+    }
+   },
+   "out": {
+    "dtype": "float32",
+    "shape": []
+   }
+  },
+  {
+   "name": "where_9",
+   "op": "aten.where.self",
+   "args": [
+    {
+     "ref": "le_2"
+    },
+    {
+     "ref": "scalar_tensor_6"
+    },
+    {
+     "ref": "where_8"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     4,
+     7,
+     7
+    ]
+   }
+  },
+  {
+   "name": "convolution_backward_1",
+   "op": "aten.convolution_backward.default",
+   "args": [
+    {
+     "ref": "where_9"
+    },
+    {
+     "ref": "tanh"
+    },
+    {
+     "ref": "params_8"
+    },
+    [
+     4
+    ],
+    [
+     1,
+     1
+    ],
+    [
+     1,
+     1
+    ],
+    [
+     1,
+     1
+    ],
+    false,
+    [
+     0,
+     0
+    ],
+    1,
+    [
+     true,
+     true,
+     true
+    ]
+   ],
+   "kwargs": {},
+   "outs": [
+    {
+     "name": "getitem_5",
+     "dtype": "float32",
+     "shape": [
+      8,
+      8,
+      7,
+      7
+     ]
+    },
+    {
+     "name": "getitem_6",
+     "dtype": "float32",
+     "shape": [
+      4,
+      8,
+      3,
+      3
+     ]
+    },
+    {
+     "name": "getitem_7",
+     "dtype": "float32",
+     "shape": [
+      4
+     ]
+    }
+   ]
+  },
+  {
+   "name": "sub_1",
+   "op": "aten.sub.Tensor",
+   "args": [
+    1,
+    {
+     "ref": "sigmoid"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     4,
+     7,
+     7
+    ]
+   }
+  },
+  {
+   "name": "mul_7",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "sigmoid"
+    },
+    {
+     "ref": "sub_1"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     4,
+     7,
+     7
+    ]
+   }
+  },
+  {
+   "name": "mul_8",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "slice_1"
+    },
+    {
+     "ref": "mul_7"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     4,
+     7,
+     7
+    ]
+   }
+  },
+  {
+   "name": "convolution_backward_2",
+   "op": "aten.convolution_backward.default",
+   "args": [
+    {
+     "ref": "mul_8"
+    },
+    {
+     "ref": "tanh"
+    },
+    {
+     "ref": "params_6"
+    },
+    [
+     4
+    ],
+    [
+     1,
+     1
+    ],
+    [
+     0,
+     0
+    ],
+    [
+     1,
+     1
+    ],
+    false,
+    [
+     0,
+     0
+    ],
+    1,
+    [
+     true,
+     true,
+     true
+    ]
+   ],
+   "kwargs": {},
+   "outs": [
+    {
+     "name": "getitem_8",
+     "dtype": "float32",
+     "shape": [
+      8,
+      8,
+      7,
+      7
+     ]
+    },
+    {
+     "name": "getitem_9",
+     "dtype": "float32",
+     "shape": [
+      4,
+      8,
+      1,
+      1
+     ]
+    },
+    {
+     "name": "getitem_10",
+     "dtype": "float32",
+     "shape": [
+      4
+     ]
+    }
+   ]
+  },
+  {
+   "name": "add_4",
+   "op": "aten.add.Tensor",
+   "args": [
+    {
+     "ref": "getitem_5"
+    },
+    {
+     "ref": "getitem_8"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     7,
+     7
+    ]
+   }
+  },
+  {
+   "name": "mul_9",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "tanh"
+    },
+    {
+     "ref": "tanh"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     7,
+     7
+    ]
+   }
+  },
+  {
+   "name": "sub_2",
+   "op": "aten.sub.Tensor",
+   "args": [
+    1,
+    {
+     "ref": "mul_9"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     7,
+     7
+    ]
+   }
+  },
+  {
+   "name": "mul_10",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "add_4"
+    },
+    {
+     "ref": "sub_2"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     7,
+     7
+    ]
+   }
+  },
+  {
+   "name": "max_pool2d_with_indices_backward",
+   "op": "aten.max_pool2d_with_indices_backward.default",
+   "args": [
+    {
+     "ref": "mul_10"
+    },
+    {
+     "ref": "gelu"
+    },
+    [
+     3,
+     3
+    ],
+    [
+     2,
+     2
+    ],
+    [
+     1,
+     1
+    ],
+    [
+     1,
+     1
+    ],
+    false,
+    {
+     "ref": "getitem_1"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "mul_11",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "add"
+    },
+    0.7071067811865476
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "erf",
+   "op": "aten.erf.default",
+   "args": [
+    {
+     "ref": "mul_11"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "add_5",
+   "op": "aten.add.Tensor",
+   "args": [
+    {
+     "ref": "erf"
+    },
+    1
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "mul_12",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "add_5"
+    },
+    0.5
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "mul_13",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "add"
+    },
+    {
+     "ref": "add"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "mul_14",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "mul_13"
+    },
+    -0.5
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "exp_3",
+   "op": "aten.exp.default",
+   "args": [
+    {
+     "ref": "mul_14"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "mul_15",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "exp_3"
+    },
+    0.3989422804014327
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "mul_16",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "add"
+    },
+    {
+     "ref": "mul_15"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "add_6",
+   "op": "aten.add.Tensor",
+   "args": [
+    {
+     "ref": "mul_12"
+    },
+    {
+     "ref": "mul_16"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "mul_17",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "max_pool2d_with_indices_backward"
+    },
+    {
+     "ref": "add_6"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "convolution_backward_3",
+   "op": "aten.convolution_backward.default",
+   "args": [
+    {
+     "ref": "mul_17"
+    },
+    {
+     "ref": "elu"
+    },
+    {
+     "ref": "params_4"
+    },
+    [
+     8
+    ],
+    [
+     1,
+     1
+    ],
+    [
+     1,
+     1
+    ],
+    [
+     1,
+     1
+    ],
+    false,
+    [
+     0,
+     0
+    ],
+    1,
+    [
+     true,
+     true,
+     true
+    ]
+   ],
+   "kwargs": {},
+   "outs": [
+    {
+     "name": "getitem_11",
+     "dtype": "float32",
+     "shape": [
+      8,
+      8,
+      14,
+      14
+     ]
+    },
+    {
+     "name": "getitem_12",
+     "dtype": "float32",
+     "shape": [
+      8,
+      8,
+      3,
+      3
+     ]
+    },
+    {
+     "name": "getitem_13",
+     "dtype": "float32",
+     "shape": [
+      8
+     ]
+    }
+   ]
+  },
+  {
+   "name": "add_7",
+   "op": "aten.add.Tensor",
+   "args": [
+    {
+     "ref": "mul_17"
+    },
+    {
+     "ref": "getitem_11"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "le_3",
+   "op": "aten.le.Scalar",
+   "args": [
+    {
+     "ref": "convolution_1"
+    },
+    0
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "bool",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "mul_18",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "add_7"
+    },
+    1
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "mul_19",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "mul_18"
+    },
+    1.0
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "mul_20",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "convolution_1"
+    },
+    1
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "exp_4",
+   "op": "aten.exp.default",
+   "args": [
+    {
+     "ref": "mul_20"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "mul_21",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "mul_19"
+    },
+    {
+     "ref": "exp_4"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "mul_22",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "add_7"
+    },
+    1
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "where_10",
+   "op": "aten.where.self",
+   "args": [
+    {
+     "ref": "le_3"
+    },
+    {
+     "ref": "mul_21"
+    },
+    {
+     "ref": "mul_22"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "convolution_backward_4",
+   "op": "aten.convolution_backward.default",
+   "args": [
+    {
+     "ref": "where_10"
+    },
+    {
+     "ref": "leaky_relu"
+    },
+    {
+     "ref": "params_2"
+    },
+    [
+     8
+    ],
+    [
+     1,
+     1
+    ],
+    [
+     2,
+     2
+    ],
+    [
+     2,
+     2
+    ],
+    false,
+    [
+     0,
+     0
+    ],
+    8,
+    [
+     true,
+     true,
+     true
+    ]
+   ],
+   "kwargs": {},
+   "outs": [
+    {
+     "name": "getitem_14",
+     "dtype": "float32",
+     "shape": [
+      8,
+      8,
+      14,
+      14
+     ]
+    },
+    {
+     "name": "getitem_15",
+     "dtype": "float32",
+     "shape": [
+      8,
+      1,
+      3,
+      3
+     ]
+    },
+    {
+     "name": "getitem_16",
+     "dtype": "float32",
+     "shape": [
+      8
+     ]
+    }
+   ]
+  },
+  {
+   "name": "gt_2",
+   "op": "aten.gt.Scalar",
+   "args": [
+    {
+     "ref": "convolution"
+    },
+    0
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "bool",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "mul_23",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "getitem_14"
+    },
+    0.1
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "where_11",
+   "op": "aten.where.self",
+   "args": [
+    {
+     "ref": "gt_2"
+    },
+    {
+     "ref": "getitem_14"
+    },
+    {
+     "ref": "mul_23"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     14,
+     14
+    ]
+   }
+  },
+  {
+   "name": "convolution_backward_5",
+   "op": "aten.convolution_backward.default",
+   "args": [
+    {
+     "ref": "where_11"
+    },
+    {
+     "ref": "view"
+    },
+    {
+     "ref": "params_1"
+    },
+    [
+     0
+    ],
+    [
+     2,
+     2
+    ],
+    [
+     1,
+     1
+    ],
+    [
+     1,
+     1
+    ],
+    false,
+    [
+     0,
+     0
+    ],
+    1,
+    [
+     false,
+     true,
+     false
+    ]
+   ],
+   "kwargs": {},
+   "outs": [
+    null,
+    {
+     "name": "getitem_18",
+     "dtype": "float32",
+     "shape": [
+      8,
+      1,
+      3,
+      3
+     ]
+    },
+    null
+   ]
+  },
+  {
+   "name": "mul_24",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "lr_1"
+    },
+    {
+     "ref": "getitem_18"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     1,
+     3,
+     3
+    ]
+   }
+  },
+  {
+   "name": "sub_3",
+   "op": "aten.sub.Tensor",
+   "args": [
+    {
+     "ref": "params_1"
+    },
+    {
+     "ref": "mul_24"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     1,
+     3,
+     3
+    ]
+   }
+  },
+  {
+   "name": "mul_25",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "lr_1"
+    },
+    {
+     "ref": "getitem_15"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     1,
+     3,
+     3
+    ]
+   }
+  },
+  {
+   "name": "sub_4",
+   "op": "aten.sub.Tensor",
+   "args": [
+    {
+     "ref": "params_2"
+    },
+    {
+     "ref": "mul_25"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     1,
+     3,
+     3
+    ]
+   }
+  },
+  {
+   "name": "mul_26",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "lr_1"
+    },
+    {
+     "ref": "getitem_16"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8
+    ]
+   }
+  },
+  {
+   "name": "sub_5",
+   "op": "aten.sub.Tensor",
+   "args": [
+    {
+     "ref": "params_3"
+    },
+    {
+     "ref": "mul_26"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8
+    ]
+   }
+  },
+  {
+   "name": "mul_27",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "lr_1"
+    },
+    {
+     "ref": "getitem_12"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     3,
+     3
+    ]
+   }
+  },
+  {
+   "name": "sub_6",
+   "op": "aten.sub.Tensor",
+   "args": [
+    {
+     "ref": "params_4"
+    },
+    {
+     "ref": "mul_27"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     3,
+     3
+    ]
+   }
+  },
+  {
+   "name": "mul_28",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "lr_1"
+    },
+    {
+     "ref": "getitem_13"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8
+    ]
+   }
+  },
+  {
+   "name": "sub_7",
+   "op": "aten.sub.Tensor",
+   "args": [
+    {
+     "ref": "params_5"
+    },
+    {
+     "ref": "mul_28"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8
+    ]
+   }
+  },
+  {
+   "name": "mul_29",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "lr_1"
+    },
+    {
+     "ref": "getitem_9"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     4,
+     8,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "name": "sub_8",
+   "op": "aten.sub.Tensor",
+   "args": [
+    {
+     "ref": "params_6"
+    },
+    {
+     "ref": "mul_29"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     4,
+     8,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "name": "mul_30",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "lr_1"
+    },
+    {
+     "ref": "getitem_10"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     4
+    ]
+   }
+  },
+  {
+   "name": "sub_9",
+   "op": "aten.sub.Tensor",
+   "args": [
+    {
+     "ref": "params_7"
+    },
+    {
+     "ref": "mul_30"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     4
+    ]
+   }
+  },
+  {
+   "name": "mul_31",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "lr_1"
+    },
+    {
+     "ref": "getitem_6"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     4,
+     8,
+     3,
+     3
+    ]
+   }
+  },
+  {
+   "name": "sub_10",
+   "op": "aten.sub.Tensor",
+   "args": [
+    {
+     "ref": "params_8"
+    },
+    {
+     "ref": "mul_31"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     4,
+     8,
+     3,
+     3
+    ]
+   }
+  },
+  {
+   "name": "mul_32",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "lr_1"
+    },
+    {
+     "ref": "getitem_7"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     4
+    ]
+   }
+  },
+  {
+   "name": "sub_11",
+   "op": "aten.sub.Tensor",
+   "args": [
+    {
+     "ref": "params_9"
+    },
+    {
+     "ref": "mul_32"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     4
+    ]
+   }
+  },
+  {
+   "name": "mul_33",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "lr_1"
+    },
+    {
+     "ref": "getitem_3"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "name": "sub_12",
+   "op": "aten.sub.Tensor",
+   "args": [
+    {
+     "ref": "params_10"
+    },
+    {
+     "ref": "mul_33"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8,
+     8,
+     1,
+     1
+    ]
+   }
+  },
+  {
+   "name": "mul_34",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "lr_1"
+    },
+    {
+     "ref": "getitem_4"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8
+    ]
+   }
+  },
+  {
+   "name": "sub_13",
+   "op": "aten.sub.Tensor",
+   "args": [
+    {
+     "ref": "params_11"
+    },
+    {
+     "ref": "mul_34"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     8
+    ]
+   }
+  },
+  {
+   "name": "mul_35",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "lr_1"
+    },
+    {
+     "ref": "permute_4"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     10,
+     8
+    ]
+   }
+  },
+  {
+   "name": "sub_14",
+   "op": "aten.sub.Tensor",
+   "args": [
+    {
+     "ref": "params_12"
+    },
+    {
+     "ref": "mul_35"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     10,
+     8
+    ]
+   }
+  },
+  {
+   "name": "mul_36",
+   "op": "aten.mul.Tensor",
+   "args": [
+    {
+     "ref": "lr_1"
+    },
+    {
+     "ref": "view_2"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     10
+    ]
+   }
+  },
+  {
+   "name": "sub_15",
+   "op": "aten.sub.Tensor",
+   "args": [
+    {
+     "ref": "params_13"
+    },
+    {
+     "ref": "mul_36"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     10
+    ]
+   }
+  }
+ ],
+ "outputs": [
+  {
+   "ref": "sub_3",
+   "role": "param",
+   "replaces": "params_1"
+  },
+  {
+   "ref": "sub_4",
+   "role": "param",
+   "replaces": "params_2"
+  },
+  {
+   "ref": "sub_5",
+   "role": "param",
+   "replaces": "params_3"
+  },
+  {
+   "ref": "sub_6",
+   "role": "param",
+   "replaces": "params_4"
+  },
+  {
+   "ref": "sub_7",
+   "role": "param",
+   "replaces": "params_5"
+  },
+  {
+   "ref": "sub_8",
+   "role": "param",
+   "replaces": "params_6"
+  },
+  {
+   "ref": "sub_9",
+   "role": "param",
+   "replaces": "params_7"
+  },
+  {
+   "ref": "sub_10",
+   "role": "param",
+   "replaces": "params_8"
+  },
+  {
+   "ref": "sub_11",
+   "role": "param",
+   "replaces": "params_9"
+  },
+  {
+   "ref": "sub_12",
+   "role": "param",
+   "replaces": "params_10"
+  },
+  {
+   "ref": "sub_13",
+   "role": "param",
+   "replaces": "params_11"
+  },
+  {
+   "ref": "sub_14",
+   "role": "param",
+   "replaces": "params_12"
+  },
+  {
+   "ref": "sub_15",
+   "role": "param",
+   "replaces": "params_13"
+  },
+  {
+   "ref": "div_1",
+   "role": "loss"
+  }
+ ],
+ "ops": [
+  "aten._log_softmax.default",
+  "aten._to_copy.default",
+  "aten.add.Tensor",
+  "aten.addmm.default",
+  "aten.avg_pool2d.default",
+  "aten.avg_pool2d_backward.default",
+  "aten.bitwise_or.Tensor",
+  "aten.cat.default",
+  "aten.clamp.default",
+  "aten.convolution.default",
+  "aten.convolution_backward.default",
+  "aten.div.Scalar",
+  "aten.div.Tensor",
+  "aten.elu.default",
+  "aten.erf.default",
+  "aten.exp.default",
+  "aten.expand.default",
+  "aten.full_like.default",
+  "aten.gather.default",
+  "aten.ge.Scalar",
+  "aten.gelu.default",
+  "aten.gt.Scalar",
+  "aten.hardtanh.default",
+  "aten.le.Scalar",
+  "aten.leaky_relu.default",
+  "aten.log1p.default",
+  "aten.lt.Scalar",
+  "aten.max_pool2d_with_indices.default",
+  "aten.max_pool2d_with_indices_backward.default",
+  "aten.mean.dim",
+  "aten.mm.default",
+  "aten.mul.Tensor",
+  "aten.ne.Scalar",
+  "aten.neg.default",
+  "aten.permute.default",
+  "aten.relu.default",
+  "aten.scalar_tensor.default",
+  "aten.scatter.value",
+  "aten.sigmoid.default",
+  "aten.slice.Tensor",
+  "aten.squeeze.dims",
+  "aten.sub.Tensor",
+  "aten.sum.dim_IntList",
+  "aten.tanh.default",
+  "aten.unsqueeze.default",
+  "aten.view.default",
+  "aten.where.self"
+ ]
+}

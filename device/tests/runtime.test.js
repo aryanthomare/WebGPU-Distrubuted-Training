@@ -99,3 +99,9 @@ test('mnist-cnn: probe then chunk in parts match M3', async () => {
 test('a version-1 graph is refused', async () => {
   assert.match(await inPage('graphHeaderError', { version: 1 }), /version 1 is not supported/);
 });
+
+test('cnn zoo: probe then chunk in parts match M3', async () => {
+  const r = await inPage('runtimeScenario', 'probe+parts', 'cnn_zoo');
+  assert.deepEqual(r.steps, [1, 2, 3]);
+  assert.deepEqual(r.mismatches, []);
+});

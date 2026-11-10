@@ -173,3 +173,36 @@ test('transposed convolution and pooling ceil_mode are refused', async () => {
     [{ name: 'v', dtype: 'float32', shape: [1, 1, 2, 2] }, { name: 'i', dtype: 'int64', shape: [1, 1, 2, 2] }], x),
   /ceil_mode/);
 });
+
+// the CNN zoo: one graph using every supported CNN building block (docs/assumptions.md, "CNNs")
+const CNN_OPS = ['convolution.default', 'convolution_backward.default', 'max_pool2d_with_indices.default',
+  'max_pool2d_with_indices_backward.default', 'avg_pool2d.default', 'avg_pool2d_backward.default', 'cat.default',
+  'slice.Tensor', 'expand.default', 'mean.dim', 'add.Tensor', 'div.Scalar', 'clamp.default', 'gt.Scalar',
+  'ge.Scalar', 'lt.Scalar', 'bitwise_or.Tensor', 'erf.default', 'log1p.default', 'sigmoid.default', 'elu.default',
+  'gelu.default', 'leaky_relu.default', 'hardtanh.default'].map((o) => `aten.${o}`);
+
+test('cnn zoo: every op has a kernel and all values match M3', async () => {
+  const ops = await inPage('graphOps', 'cnn_zoo');
+  assert.deepEqual(CNN_OPS.filter((op) => !ops.includes(op)), []);
+  assert.deepEqual(ops.filter((op) => !(op in KERNELS)), []);
+  assert.ok(await testOps(ops, 'cnn_zoo') > 100);
+});
+
+test('erf and log1p are accurate where WGSL has no built-in', async () => {
+  const xs = [-3, -0.5, 0, 0.5, 1, 2];
+  const erf = await inPage('runSynthetic', 'aten.erf.default', [ref('x')], { dtype: 'float32', shape: [6] },
+    { x: t('float32', [6], xs) });
+  [-0.9999779095, -0.5204998778, 0, 0.5204998778, 0.8427007929, 0.9953222650]
+    .forEach((want, k) => assert.ok(Math.abs(erf.data[k] - want) <= 2e-7, `erf(${xs[k]}) = ${erf.data[k]}`));
+  const ls = [1e-7, 1e-3, 1, -0.5];
+  const l1p = await inPage('runSynthetic', 'aten.log1p.default', [ref('x')], { dtype: 'float32', shape: [4] },
+    { x: t('float32', [4], ls) });
+  [9.9999995e-8, 9.995003e-4, 0.6931472, -0.6931472]
+    .forEach((want, k) => assert.ok(Math.abs(l1p.data[k] - want) <= 1e-6 * Math.abs(want), `log1p(${ls[k]}) = ${l1p.data[k]}`));
+});
+
+test('cat refuses more than 7 inputs', async () => {
+  const ins = Object.fromEntries([...Array(8).keys()].map((k) => [`a${k}`, t('float32', [1], [k])]));
+  await assert.rejects(inPage('runSynthetic', 'aten.cat.default', [Object.keys(ins).map(ref), 0],
+    { dtype: 'float32', shape: [8] }, ins), /at most 7/);
+});
