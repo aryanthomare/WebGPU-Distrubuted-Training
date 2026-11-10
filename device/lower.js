@@ -1,7 +1,8 @@
 // Graph lowering (performance sub-project): rewrite a graph's node list when it loads, before kernels are generated.
 // Pure logic, no GPU. The graph on the wire (spec/ir.md) doesn't change; this is how the runtime chooses to run it.
-//  - a 2-D transpose of a 2-D transpose is its source;
-//  - a matmul whose operand is a 2-D transpose reads the source in place ({ ref, t: true }, see kernels/matrix.js);
+//  - a transpose (a permute that swaps the last two dims) of a transpose is its source; so is a clone or an alias;
+//  - a matmul (mm, addmm, bmm) whose operand is a transpose reads the source in place ({ ref, t: true }, see
+//    kernels/matrix.js);
 //  - nodes whose values nothing reads any more are dropped;
 //  - an element-wise node with one reader, itself element-wise and of the same shape, is computed inside that
 //    reader's kernel ({ fused: node } as the operand, see kernels/elementwise.js).
@@ -9,13 +10,15 @@ import { ELEMENTWISE } from './kernels/elementwise.js';
 
 const isRef = (a) => a !== null && typeof a === 'object' && 'ref' in a;
 const MAX_LEAVES = 7; // a kernel has 8 storage buffers: 7 inputs and the output
-const MATMUL = { 'aten.mm.default': [0, 1], 'aten.addmm.default': [1, 2] }; // op -> positions of the matrix operands
+// op -> positions of the matrix operands
+const MATMUL = { 'aten.mm.default': [0, 1], 'aten.addmm.default': [1, 2], 'aten.bmm.default': [0, 1] };
+const COPIES = new Set(['aten.clone.default', 'aten.alias.default']); // same values: graph values are always packed
 
-/** permute(x, [1, 0]) of a 2-D x */
+/** permute(x, [0, ..., r-1, r-2]): swaps the last two dims and nothing else */
 function isTranspose(node) {
   if (node.op !== 'aten.permute.default') return false;
-  const dims = node.args[1];
-  return dims.length === 2 && (dims[0] + 2) % 2 === 1 && (dims[1] + 2) % 2 === 0;
+  const r = node.args[1].length, dims = node.args[1].map((d) => (d + r) % r);
+  return r >= 2 && dims.every((d, k) => d === (k === r - 2 ? r - 1 : k === r - 1 ? r - 2 : k));
 }
 
 /** `value` (args, a nested list, a ref...) with every ref passed through `fn`. */
@@ -74,6 +77,7 @@ export function lower(ir, { fuse = true } = {}) {
       const src = made.get(node.args[0].ref);
       if (src && isTranspose(src) && !outputs.has(node.name)) alias.set(node.name, src.args[0].ref);
     }
+    if (COPIES.has(node.op) && !node.kwargs?.memory_format && !outputs.has(node.name)) alias.set(node.name, node.args[0].ref);
     if (node.op in MATMUL) {
       const args = [...node.args];
       for (const p of MATMUL[node.op]) {

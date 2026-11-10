@@ -5,11 +5,12 @@ import { getDevice } from '../gpu.js';
 import { loadGraph } from '../runtime.js';
 
 const numelOf = (shape) => shape.reduce((a, b) => a * b, 1);
-const MATMUL = { 'aten.mm.default': 0, 'aten.addmm.default': 1 }; // op -> position of the first matrix operand
+const MATMUL = { 'aten.mm.default': 0, 'aten.addmm.default': 1, 'aten.bmm.default': 0 }; // op -> position of the first matrix operand
 
-function randomTensor(dtype, shape, classes) {
+function randomTensor(dtype, shape, classes, fill = null) {
   const data = new DTYPES[dtype][1](numelOf(shape));
-  if (dtype === 'float32') for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * 0.02;
+  if (fill !== null) data.fill(fill);
+  else if (dtype === 'float32') for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * 0.02;
   else for (let i = 0; i < data.length; i++) data[i] = Math.floor(Math.random() * classes);
   return { dtype, shape, data };
 }
@@ -26,7 +27,9 @@ export async function bench({ graph, steps = 4, perKernel = true, topN = 12, opt
   const loadMs = performance.now() - t0;
   try {
     const classes = ir.nodes.find((n) => n.op === 'aten._log_softmax.default')?.out.shape.at(-1) ?? 2;
-    rt.setWeights(new Map(rt.params.map((p) => [p.state_dict, randomTensor(p.dtype, p.shape)])));
+    // constants (masks) are ones: speed doesn't depend on them
+    rt.setWeights(new Map([...rt.params.map((p) => [p.state_dict, randomTensor(p.dtype, p.shape)]),
+      ...rt.consts.map((c) => [c.state_dict, randomTensor(c.dtype, c.shape, 0, 1)])]));
     const chunk = (n) => new Map(rt.batchInputs.map((i) => [i.batch_name,
       randomTensor(i.dtype, [n * ir.batch_size, ...i.shape.slice(1)], classes)]));
     const hyper = Object.fromEntries(rt.hyperInputs.map((h) => [h.hyper_name, 0.01]));
@@ -34,12 +37,12 @@ export async function bench({ graph, steps = 4, perKernel = true, topN = 12, opt
     const r = await rt.runChunk(chunk(steps), hyper);
     const stepMs = r.gpuMs / r.steps;
 
-    // 2*M*K*N per matmul; everything else counts no operations but its time counts
+    // 2*M*K*N per matmul (times B for bmm); everything else counts no operations but its time counts
     let flops = 0;
     for (const n of ir.nodes) {
       if (!(n.op in MATMUL)) continue;
-      const a = rt.metas.get(n.args[MATMUL[n.op]].ref).shape;
-      flops += 2 * a[0] * a[1] * n.out.shape[1];
+      const k = rt.metas.get(n.args[MATMUL[n.op]].ref).shape.at(-1);
+      flops += 2 * numelOf(n.out.shape) * k;
     }
 
     const top = [];

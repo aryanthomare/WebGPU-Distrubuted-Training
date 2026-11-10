@@ -109,3 +109,14 @@ test('a fused kernel stops growing at 7 input buffers', () => {
   assert.ok(lowered.length > 1 && lowered.length < nodes.length, `${lowered.length} kernels`);
   for (const n of lowered) assert.ok(leaves(n).size <= 7, `${n.name} reads ${leaves(n).size} buffers`);
 });
+
+test('transformers: clones and aliases are gone, and a bmm reads a transposed operand in place', () => {
+  for (const name of ['gpt_tiny', 'gpt_tiny_adamw', 'gpt_tiny_muon', 'transformer_zoo']) {
+    const ir = load(name);
+    const nodes = lower(ir, { fuse: false });
+    const outputs = new Set(ir.outputs.map((o) => o.ref));
+    const left = nodes.filter((n) => ['aten.clone.default', 'aten.alias.default'].includes(n.op) && !outputs.has(n.name));
+    assert.deepEqual(left.map((n) => n.name), [], name);
+    assert.ok(nodes.some((n) => n.op === 'aten.bmm.default' && n.args.some((a) => a.t)), `${name}: no bmm reads in place`);
+  }
+});

@@ -61,6 +61,9 @@ const fixtures = {};
 const IMAGE_SETS = ['weights', 'probe', 'chunk', 'after_probe', 'after_chunk'];
 const SETS = { spiral_mlp: ['weights', 'probe', 'chunk', 'epoch', 'after_probe', 'after_chunk', 'after_epoch'],
   mnist_mlp: IMAGE_SETS, mnist_cnn: IMAGE_SETS, cnn_zoo: IMAGE_SETS, bench_mlp: IMAGE_SETS };
+for (const name of ['gpt_tiny', 'gpt_tiny_adamw', 'gpt_tiny_muon', 'transformer_zoo']) SETS[name] = [...IMAGE_SETS, 'consts'];
+/** What setWeights takes: the weights, plus the graph's constants (model buffers) when it has any. */
+const weightsSet = (sets) => (sets.consts ? new Map([...sets.weights, ...sets.consts]) : sets.weights);
 
 /** Graph, every tensor set and expected.json of fixtures/ir/<fixture>_mlp. */
 export function loadSpiralFixture(fixture = 'spiral_mlp') {
@@ -102,7 +105,7 @@ export async function runtimeScenario(name, fixture = 'spiral_mlp') {
   const lr = { lr: expected.lr };
   const mismatches = [], steps = [], gpuMs = [];
   try {
-    rt.setWeights(sets.weights);
+    rt.setWeights(weightsSet(sets));
     const run = async (chunk, hyper = lr) => {
       const r = await rt.runChunk(chunk, hyper);
       steps.push(r.steps);
@@ -129,6 +132,14 @@ export async function runtimeScenario(name, fixture = 'spiral_mlp') {
       const losses = [...await run(sets.probe), ...await run(part(0, cut)), ...await run(part(cut, rowsN))];
       verifyClose(losses, [expected.probe_loss, ...expected.chunk_losses], 'probe+parts losses', mismatches);
       verifyWeights(await rt.readWeights(), sets.after_chunk, 'after_chunk', mismatches);
+    } else if (name === 'reset') { // setWeights again: optimizer state starts from zero, so the round repeats exactly
+      const first = [...await run(sets.probe), ...await run(sets.chunk)];
+      rt.setWeights(weightsSet(sets));
+      const again = [...await run(sets.probe), ...await run(sets.chunk)];
+      if (JSON.stringify(first) !== JSON.stringify(again)) mismatches.push(`second round ${again} != first ${first}`);
+      verifyClose(first, [expected.probe_loss, ...expected.chunk_losses], 'losses', mismatches);
+      const keys = [...(await rt.readWeights()).keys()];
+      if (JSON.stringify(keys) !== JSON.stringify([...sets.weights.keys()])) mismatches.push(`readWeights keys ${keys}`);
     } else if (name === 'epoch') {
       verifyClose(await run(sets.epoch), expected.epoch_losses, 'epoch losses', mismatches);
       verifyWeights(await rt.readWeights(), sets.after_epoch, 'after_epoch', mismatches);

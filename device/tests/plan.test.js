@@ -4,6 +4,7 @@ import { readdirSync } from 'node:fs';
 import { test } from 'node:test';
 
 import { generateNode } from '../gpu.js';
+import { lower } from '../lower.js';
 import { checkSizes, planBuffers } from '../plan.js';
 import { fixture } from './helpers.js';
 
@@ -57,12 +58,14 @@ for (const name of readdirSync(new URL('../../fixtures/ir/', import.meta.url))) 
     const metas = new Map(ir.inputs.map((i) => [i.name, i]));
     for (const n of ir.nodes) for (const o of n.outs ? n.outs.filter(Boolean) : [{ name: n.name, ...n.out }]) metas.set(o.name, o);
     const bytesOf = (v) => Math.max(4, 4 * metas.get(v).shape.reduce((a, b) => a * b, 1));
-    const parts = ir.nodes.flatMap((n) => generateNode(n, (r) => metas.get(r))).filter((p) => p.numel > 0);
+    // the nodes the runtime actually runs: transposes read in place and fused leaves change lifetimes
+    const parts = lower(ir).flatMap((n) => generateNode(n, (r) => metas.get(r))).filter((p) => p.numel > 0);
     const pinned = new Set([...ir.inputs.map((i) => i.name), ...ir.outputs.map((o) => o.ref)]);
     const plan = planBuffers(parts, bytesOf, pinned);
     assertSafe(parts, plan, pinned);
     const planned = plan.slotBytes.reduce((a, b) => a + b, 0);
     const all = parts.filter((p) => !pinned.has(p.out)).reduce((a, p) => a + bytesOf(p.out), 0);
+    if (all === 0) return; // everything pinned: nothing to share
     assert.ok(planned < all, `planned ${planned} of ${all}`);
   });
 }

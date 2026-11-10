@@ -12,6 +12,8 @@ import { checkSizes, planBuffers } from './plan.js';
 const BYTES = 4; // every GPU storage type here (f32, i32, u32) is 4 bytes
 // Steps per submit: keeps each command buffer short, well under the OS GPU watchdog (~2 s on Windows).
 const STEPS_PER_SUBMIT = 64;
+/** Steps per command buffer: fewer for big graphs, so one submit stays short (about 8,192 kernels at most). */
+export const stepsPerSubmit = (kernelsPerStep) => Math.min(STEPS_PER_SUBMIT, Math.max(1, Math.floor(8192 / kernelsPerStep)));
 const numelOf = (shape) => shape.reduce((a, b) => a * b, 1);
 
 /**
@@ -20,7 +22,9 @@ const numelOf = (shape) => shape.reduce((a, b) => a * b, 1);
  */
 export async function loadGraph(device, ir, options = {}) {
   if (ir.format !== 'wgdt-ir') throw new Error(`graph format ${JSON.stringify(ir.format)} is not "wgdt-ir"`);
-  if (ir.version !== 2) throw new Error(`graph version ${ir.version} is not supported (this runtime reads version 2)`);
+  if (ir.version !== 2 && ir.version !== 3) {
+    throw new Error(`graph version ${ir.version} is not supported (this runtime reads versions 2 and 3)`);
+  }
   const missing = ir.ops.filter((op) => !(op in KERNELS));
   if (missing.length) throw new Error(`unsupported ops: ${missing.join(', ')}`);
   return Runtime.create(device, ir, options);
@@ -46,8 +50,16 @@ export class Runtime {
     this.params = ir.inputs.filter((i) => i.role === 'param');
     this.batchInputs = ir.inputs.filter((i) => i.role === 'batch');
     this.hyperInputs = ir.inputs.filter((i) => i.role === 'hyper');
-    const outputOf = Object.fromEntries(ir.outputs.filter((o) => o.role === 'param').map((o) => [o.replaces, o.ref]));
+    this.consts = ir.inputs.filter((i) => i.role === 'const'); // model buffers: set with the weights, never trained
+    this.stateInputs = ir.inputs.filter((i) => i.role === 'state'); // optimizer state: zeros whenever weights are set
+    const outputOf = Object.fromEntries(ir.outputs.filter((o) => o.role === 'param' || o.role === 'state').map((o) => [o.replaces, o.ref]));
     this.paramOutputs = this.params.map((p) => outputOf[p.name]);
+    this.stateOutputs = this.stateInputs.map((s) => outputOf[s.name]);
+    const stateNames = new Set(this.stateInputs.map((s) => s.name));
+    this.stateInputs.forEach((s, k) => {
+      const ref = this.stateOutputs[k];
+      if (ref !== s.name && stateNames.has(ref)) throw new Error(`state output for ${s.state_name} refers to another state input (${ref}); not supported`);
+    });
     // in-order copy-back would read a param another copy already overwrote
     const paramNames = new Set(this.params.map((p) => p.name));
     this.params.forEach((p, k) => {
@@ -122,22 +134,31 @@ export class Runtime {
     }
   }
 
-  /** Upload weights (Map<state_dict name, Tensor>) into the param buffers, after checking them against the graph. */
+  /**
+   * Upload weights (Map<state_dict name, Tensor>: the params, plus the graph's constants) after checking them
+   * against the graph, and reset the optimizer state to zeros (spec/ir.md: state starts at zero when weights are set).
+   */
   setWeights(weights) {
     this.#checkAlive();
-    const expected = this.params.map((p) => p.state_dict);
+    const loaded = [...this.params, ...this.consts];
+    const expected = loaded.map((p) => p.state_dict);
     const missing = expected.filter((k) => !weights.has(k));
     if (missing.length) throw new Error(`weights: missing ${missing.join(', ')}`);
     const extra = [...weights.keys()].filter((k) => !expected.includes(k));
     if (extra.length) throw new Error(`weights: unexpected ${extra.join(', ')}`);
-    for (const p of this.params) {
+    for (const p of loaded) {
       const t = weights.get(p.state_dict);
       if (t.dtype !== p.dtype) throw new Error(`weight ${p.state_dict}: dtype ${t.dtype} does not match the graph (${p.dtype})`);
       if (JSON.stringify(t.shape) !== JSON.stringify(p.shape)) {
         throw new Error(`weight ${p.state_dict}: shape ${JSON.stringify(t.shape)} does not match the graph ${JSON.stringify(p.shape)}`);
       }
     }
-    for (const p of this.params) {
+    if (this.stateInputs.length) {
+      const enc = this.device.createCommandEncoder();
+      for (const s of this.stateInputs) enc.clearBuffer(this.buffers.get(s.name));
+      this.device.queue.submit([enc.finish()]);
+    }
+    for (const p of loaded) {
       const t = weights.get(p.state_dict);
       this.device.queue.writeBuffer(this.buffers.get(p.name), 0, t.data.buffer, t.data.byteOffset, t.data.byteLength);
     }
@@ -151,7 +172,7 @@ export class Runtime {
     }
   }
 
-  /** Encode one training step: all nodes, then save the loss and feed the new params back. */
+  /** Encode one training step: all nodes, then save the loss and feed the new params and state back. */
   #encodeStep(enc, i, lossesBuf) {
     const pass = enc.beginComputePass();
     for (const s of this.steps) {
@@ -164,6 +185,10 @@ export class Runtime {
     this.params.forEach((p, k) => {
       if (this.paramOutputs[k] === p.name) return; // param passed through unchanged (frozen): nothing to copy
       enc.copyBufferToBuffer(this.buffers.get(this.paramOutputs[k]), 0, this.buffers.get(p.name), 0, numelOf(p.shape) * BYTES);
+    });
+    this.stateInputs.forEach((s, k) => {
+      if (this.stateOutputs[k] === s.name || numelOf(s.shape) === 0) return;
+      enc.copyBufferToBuffer(this.buffers.get(this.stateOutputs[k]), 0, this.buffers.get(s.name), 0, numelOf(s.shape) * BYTES);
     });
   }
 
@@ -186,9 +211,10 @@ export class Runtime {
         lossesBuf = this.device.createBuffer({ size: steps * BYTES, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
         this.#writeHyper(hyper);
         t0 = performance.now();
-        for (let start = 0; start < steps; start += STEPS_PER_SUBMIT) {
+        const group = stepsPerSubmit(this.steps.length);
+        for (let start = 0; start < steps; start += group) {
           const enc = this.device.createCommandEncoder();
-          for (let i = start; i < Math.min(start + STEPS_PER_SUBMIT, steps); i++) {
+          for (let i = start; i < Math.min(start + group, steps); i++) {
             for (const inp of this.batchInputs) {
               const size = up.rowBytes.get(inp.batch_name) * b;
               enc.copyBufferToBuffer(up.buffers.get(inp.batch_name), i * size, this.buffers.get(inp.name), 0, size);
