@@ -41,20 +41,28 @@ function upload(device, t) {
 }
 
 /**
- * Generate and compile one node's kernels: one part per value it writes (a single-output node has one; a multi-output
- * node, graph version 2, one per non-null output). Shapes are baked in, so the pipelines are reusable for every step.
- * @returns Promise<Array<{ pipeline: GPUComputePipeline|null, refs: string[], numel: number, code: string, out: string,
- *   workgroups: number[] }>> (`out` is the value name the part writes; pipeline null when numel is 0; `workgroups`
- *   is the dispatch size, a generator's own or `dispatch(numel)`)
+ * Generate one node's kernels (no GPU): one part per value it writes (a single-output node has one; a multi-output
+ * node, graph version 2, one per non-null output).
+ * @returns Array<{ code, refs: string[], numel, out: value name, workgroups: number[] }>
  */
-export async function compileNode(device, node, metaOf) {
+export function generateNode(node, metaOf) {
   const gen = KERNELS[node.op];
   if (!gen) throw new Error(`no kernel for ${node.op}`);
   const generated = gen(node, metaOf);
   const parts = Array.isArray(generated) ? generated.map((g) => ({ ...g, out: node.outs[g.out].name }))
     : [{ ...generated, out: node.name }];
+  return parts.map((p) => ({ ...p, workgroups: p.workgroups ?? dispatch(p.numel) }));
+}
+
+/**
+ * Generate and compile one node's kernels. Shapes are baked in, so the pipelines are reusable for every step.
+ * @returns Promise<Array<{ pipeline: GPUComputePipeline|null, refs: string[], numel: number, code: string, out: string,
+ *   workgroups: number[] }>> (`out` is the value name the part writes; pipeline null when numel is 0; `workgroups`
+ *   is the dispatch size, a generator's own or `dispatch(numel)`)
+ */
+export async function compileNode(device, node, metaOf) {
   const compiled = [];
-  for (const { code, refs, numel, out, workgroups = dispatch(numel) } of parts) {
+  for (const { code, refs, numel, out, workgroups } of generateNode(node, metaOf)) {
     if (numel === 0) { compiled.push({ pipeline: null, refs, numel, code, out, workgroups }); continue; }
     let pipeline, err;
     device.pushErrorScope('validation');

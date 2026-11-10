@@ -1,10 +1,12 @@
 // M5 runtime: run a whole training graph on the GPU (spec/ir.md, "Running a graph").
-// Compile every node once, keep one persistent GPU buffer per graph value, keep weights on the GPU between chunks.
+// Compile every node once, plan GPU buffers so values that are never needed together share one (plan.js), keep
+// weights on the GPU between chunks.
 // No DOM access: M8 runs this in a web worker.
 import { uploadChunk } from './data.js';
 import { DTYPES } from './encoding.js';
-import { compileNode } from './gpu.js';
+import { compileNode, generateNode } from './gpu.js';
 import { KERNELS } from './kernels/index.js';
+import { checkSizes, planBuffers } from './plan.js';
 
 const BYTES = 4; // every GPU storage type here (f32, i32, u32) is 4 bytes
 // Steps per submit: keeps each command buffer short, well under the OS GPU watchdog (~2 s on Windows).
@@ -88,11 +90,21 @@ export class Runtime {
   }
 
   async #build() {
+    checkSizes(this.metas, this.device.limits);
     const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
-    for (const [name, meta] of this.metas) {
-      this.buffers.set(name, this.device.createBuffer({ size: Math.max(BYTES, numelOf(meta.shape) * BYTES), usage }));
-    }
     const metaOf = (r) => this.metas.get(r);
+    const bytesOf = (name) => Math.max(BYTES, numelOf(metaOf(name).shape) * BYTES);
+    const create = (size) => { this.plannedBytes += size; return this.device.createBuffer({ size, usage }); };
+    // inputs, graph outputs and empty values keep a buffer of their own; every other value takes a planned slot
+    const parts = this.ir.nodes.flatMap((node) => generateNode(node, metaOf));
+    const pinned = new Set([...this.ir.inputs.map((i) => i.name), ...this.ir.outputs.map((o) => o.ref),
+      ...parts.filter((p) => p.numel === 0).map((p) => p.out)]);
+    const plan = planBuffers(parts.filter((p) => p.numel > 0), bytesOf, pinned);
+    this.plannedBytes = 0; // GPU memory actually allocated; valueBytes is what one buffer per value would take
+    this.valueBytes = [...pinned, ...plan.slotOf.keys()].reduce((a, name) => a + bytesOf(name), 0);
+    const slots = plan.slotBytes.map(create);
+    for (const name of pinned) this.buffers.set(name, create(bytesOf(name)));
+    for (const [name, slot] of plan.slotOf) this.buffers.set(name, slots[slot]);
     for (const node of this.ir.nodes) {
       for (const { pipeline, refs, numel, out, workgroups } of await compileNode(this.device, node, metaOf)) {
         if (numel === 0) continue;
