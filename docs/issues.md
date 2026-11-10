@@ -19,9 +19,15 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 - Plan for growing the op set: each new model's trace lists the ops it needs; missing ones become new kernels
   with torch-generated expected outputs. (First 21 ops: see spike results in assumptions.md.)
 - Measure later: at what model size does a laptop or phone run out of GPU memory?
-- **CNN kernels are direct** (one thread per output element, no tiling or shared memory). Convolution backward's
-  weight gradient loops over every sample and position per weight, so it gets slow as layers grow. Measure
-  GPU ms/step on the mnist-cnn LAN run; tiled kernels are sub-project 4.
+- **Convolution kernels are still direct** (one thread per output element; matmul is tiled since 2026-11-10).
+  Convolution backward's weight gradient loops over every sample and position per weight. LeNet-5 on the RTX 5080
+  gains only 1.4x from batch 8 to 64 because of it (docs/benchmarks.md). Tile it when a CNN's speed matters.
+- **The performance target is unconfirmed:** ≥ 400 GFLOP/s on the Apple M4 for `bench_mlp`. Only the RTX 5080 has
+  been measured (6,811 GFLOP/s). Run `npm run bench` on the Mac. Also unmeasured: whether the tiled matmul's
+  64x64 tile suits the M4, the Intel GPUs and the iPhone (the constants are at the top of `device/kernels/matrix.js`).
+- **Long steps and the Windows GPU watchdog.** The runtime still submits 64 steps per command buffer. With a
+  benchmark-sized step (32 ms on the RTX 5080, more on slower GPUs) that is seconds of work per submit; no device
+  loss was seen, but it is untested on slow GPUs. If one appears, submit fewer steps at a time for big graphs.
 - Check once running: how much does Chrome slow a worker's WebGPU work when its tab is hidden? (Sizing absorbs it either way.)
 - Mac dev setup needs Node 20+ (brew node@20 is keg-only: add its bin to PATH), Google Chrome, and a `.venv` with torch 2.13.0 + numpy + aiohttp + cryptography + pytest (Homebrew Python refuses system pip installs, PEP 668).
 

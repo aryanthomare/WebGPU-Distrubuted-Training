@@ -10,8 +10,9 @@ and a thin M8 device agent (`device/agent/`). The PC hosts and the Mac trains as
 Also done: the M9 live dashboard (build step 5a), live verification against M3 (5b), restart from the
 dashboard (5c), the dashboard's live map (5d), the compact run log (5e) and server-side optimizers
 (`strategy = "fedopt"`), an MNIST MLP (`configs/mnist-lan.toml`; MNIST downloads once into `data/`), and gzip + chunk
-parts prefetched while training (protocol 2), and CNNs (graph version 2; `configs/mnist-cnn-lan.toml`).
-Next: the mnist-cnn LAN run on the Mac and iPhone.
+parts prefetched while training (protocol 2), CNNs (graph version 2; `configs/mnist-cnn-lan.toml`, `configs/lenet5-lan.toml`), and the device-side performance
+work (tiled matmul, fused element-wise kernels, shared GPU buffers; `docs/benchmarks.md`).
+Next: run the benchmark on the Mac (target ≥ 400 GFLOP/s on the M4), then compressed weight transfer and nanoGPT.
 Each step is planned in `docs/superpowers/plans/`, built test-first, reviewed, then tested on the Mac.
 Run: `python -m host.serve configs/spiral-lan.toml`, then open the printed join URL in Chrome on each device and
 the printed dashboard URL to watch, restart (New run / Continue) or stop. The host stays up between runs
@@ -19,6 +20,7 @@ the printed dashboard URL to watch, restart (New run / Continue) or stop. The ho
 (or `node device/join.js <url>` for a headless client). Compare a run with M3: `python -m host.experiments.replay <run dir>`.
 Tests: `python -m pytest -q -p no:logging` at the root; `npm test` in `device/` (headless Chrome; includes an
 end-to-end run that needs the host's Python environment).
+Benchmark: `python -m scripts.make_bench bench_mlp 16384`, then `npm run bench` in `device/`.
 
 ## Specs (the contracts modules implement)
 - `spec/encoding.md`: tensor sets as bytes (dtypes, layout, deterministic encoding).

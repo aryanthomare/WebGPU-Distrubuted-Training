@@ -151,12 +151,29 @@ When an assumption gets confirmed or overturned, move or edit it here.
       `log1p`). WGSL has no `erf` or `log1p`: they are approximated within the verification tolerance.
     - Not covered: SiLU (its backward uses in-place ops), BatchNorm (buffers), Dropout (random), transposed
       convolution and upsampling, adaptive pooling to sizes other than 1.
-  - Kernels are direct (one GPU thread per output element). Speed is later work (sub-project 4).
+  - Convolution and pooling kernels are direct (one GPU thread per output element); matmul is tiled ("Performance").
   - **Model `mnist-cnn`:** `Unflatten → Conv(1→8, 5×5) → ReLU → MaxPool 2 → Conv(8→16, 5×5) → ReLU → MaxPool 2 →
     Flatten → Linear(256→10)`, the same 784-pixel rows as `mnist-mlp`; `configs/mnist-cnn-lan.toml`, target 98%.
   - **Tests:** a `mnist_cnn` fixture, plus a "CNN zoo" fixture graph that uses every op above, so each kernel is
     tested on real traced nodes against M3; edge cases (padding, stride, dilation, groups, pooling ties); a GPU
     probe + chunk in parts against M3; a simulated run to 98%; then a LAN run on the Mac and iPhone.
+- **Performance (user confirmed 2026-11-10;** design in `docs/superpowers/specs/2026-11-10-performance-design.md`).
+  Everything happens in the device runtime when a graph loads; the graph format, protocol and encoding are unchanged.
+  - **Target:** ≥ 400 GFLOP/s on the Apple M4 for the benchmark step (`bench_mlp` at 16,384 rows: the MLP half of
+    two `shakespeare_char` layers; score = matmul operations per second of a whole training step).
+  - **Lowering** (`device/lower.js`): a transpose of a transpose is its source; a matmul reads a transposed operand
+    in place; nodes nothing reads are dropped; an element-wise node with exactly one reader, itself element-wise
+    and of the same shape, is computed inside the reader's kernel (up to 7 input buffers). `{ fuse: false }` on
+    `loadGraph` turns fusion off for debugging.
+  - **Buffers** (`device/plan.js`): planned once at load. A value's buffer is reused after its last reader; inputs
+    and graph outputs keep their own; an output never shares a buffer with its node's inputs. The device asks for
+    the adapter's real buffer limits, and a value too big for one buffer fails at load with a clear error.
+  - **Kernels:** 2-D dispatch (no 4.19M-element cap); matmul in 64x64 output tiles with K in blocks of 16 through
+    workgroup memory, within WebGPU's default limits.
+  - **Measured (RTX 5080, 2026-11-10):** 1,808 to 6,811 GFLOP/s; 127 to 65 kernels per step; 3,228 MB (one buffer
+    per value) to 616 MB. All existing graphs still match M3. The M4 number is still to be measured.
+  - **Batch size:** chosen per config from measurements (docs/benchmarks.md). LeNet-5 moved to batch 32, lr 0.4.
+  - Not built: float16, tiled convolution, a batch size per device (future.md).
 - **Moving less data: compression and prefetch (user confirmed 2026-11-09).** General for any model and dataset (no
   MNIST-specific encodings; devices do not keep copies of the dataset, which would not scale to big datasets on phones).
   - **Compression:** every bulk object (graph, weights, probe batch, chunk part) is also gzipped (level 1, on a worker

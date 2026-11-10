@@ -7,8 +7,8 @@ model = "lenet5"
 test_fraction = 0.2
 
 [train]
-batch_size = 8
-lr = 0.1
+batch_size = 32        # batch 32 at lr 0.4 reached 98% in fewer rows than batch 8 at lr 0.1 (docs/benchmarks.md)
+lr = 0.4
 strategy = "fedavg"
 
 [rounds]

@@ -17,3 +17,31 @@ Score = matmul operations (2·M·K·N per `mm` / `addmm`) per second of one whol
 | 2026-11-10 | RTX 5080 | same | 2,048 | 15.90 | 1,691 | 127 | 127 MB of 465 MB |
 | 2026-11-10 | RTX 5080 | tiled matmul; transposes read in place; dead nodes dropped | 16,384 | 37.52 | 5,731 | 103 | 810 MB of 2,950 MB |
 | 2026-11-10 | RTX 5080 | element-wise chains fused into one kernel | 16,384 | 31.57 | 6,811 | 65 | 616 MB of 1,012 MB |
+| 2026-11-10 | RTX 5080 | same | 8,192 | 18.63 | 5,773 | 65 | |
+| 2026-11-10 | RTX 5080 | same | 4,096 | 10.25 | 5,245 | 65 | |
+
+The RTX 5080 went from 1,808 to 6,811 GFLOP/s (3.8x) at full size. **The Apple M4 has not been measured yet**: run
+`python -m scripts.make_bench bench_mlp 16384`, then `npm run bench` in `device/` on the Mac, and add the row here.
+If headless Chrome reports a fallback adapter there, set `WGDT_HEADED=1`.
+
+## Batch size (RTX 5080, 2026-11-10)
+
+Images per second of GPU time, from `npm run bench -- --graph <model>_b<batch>.json --no-kernels --steps 256`:
+
+| Model | Batch 8 | Batch 32 | Batch 64 | Batch 256 |
+|---|---|---|---|---|
+| LeNet-5 | 13,800 (0.58 ms/step) | 18,800 (1.70) | 19,800 (3.24) | 19,000 (13.48) |
+| MNIST MLP | 50,000 (0.16 ms/step) | 145,000 (0.22) | 237,000 (0.27) | 492,000 (0.52) |
+
+LeNet-5 gains little because its time is in the direct convolution kernels (arithmetic, not per-kernel overhead);
+fusing took it from 97 to 71 kernels per step but only 0.61 to 0.58 ms. The MLP's matmuls gain a lot.
+
+Rows to reach the target accuracy, two simulated devices, about 9,700 rows per device per round at every batch size:
+
+| Model (target) | Batch 8, lr 0.1 | Batch 32, lr 0.2 | Batch 32, lr 0.4 | Batch 64, lr 0.4 | Batch 64, lr 0.8 |
+|---|---|---|---|---|---|
+| LeNet-5 (98%) | 151,936 (8 rounds) | 151,552 (8) | **132,608 (7)** | 170,496 (9) | diverged |
+| MNIST MLP (97%) | **113,952 (6 rounds)** | 208,384 (11) | 151,552 (8) | 208,384 (11) | not run |
+
+Decision: `configs/lenet5-lan.toml` moves to batch 32, lr 0.4 (fewer rows and faster per row). `configs/mnist-lan.toml`
+stays at batch 8: batch 32 needs a third more rows, and that model's LAN rounds were limited by downloads, not the GPU.

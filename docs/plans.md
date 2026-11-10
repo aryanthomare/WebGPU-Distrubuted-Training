@@ -122,6 +122,7 @@ fixtures/  exported graphs + expected outputs shared by Python and JS tests
    - **Bigger models in general:** GPU buffer limits (128 MiB per binding by default), faster kernels (tiled
      matmul and conv), optimizer state (Adam), weight transfer.
 4. **Performance.** Reusing GPU memory, fusing kernels, float16, downloading the next chunk while the current one trains.
+   Built 2026-11-10 except float16 (parked) and tiled convolution (not needed for transformers).
 5. **Phones**, then reusing the runtime for distributed inference.
 
 ## Proof-of-concept "done" (decided)
@@ -167,3 +168,7 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   stride/padding/dilation/groups, max and average pooling, global average pooling, residual adds, concatenation,
   9 activations), all checked on real traced nodes against M3 (a "CNN zoo" fixture). `mnist-cnn`
   (`configs/mnist-cnn-lan.toml`) reached 98% in 4 simulated rounds.
+- [x] Performance (sub-project 4, device side): a benchmark (`npm run bench`, `docs/benchmarks.md`), 2-D dispatch,
+  GPU buffers shared between values never needed together, a tiled matmul that reads transposed operands in place,
+  element-wise chains fused into one kernel, and a device's first chunk sized from the probe's GPU time.
+  RTX 5080: 1,808 to 6,811 GFLOP/s on the benchmark. Target (≥ 400 GFLOP/s on the Apple M4): not yet measured.
