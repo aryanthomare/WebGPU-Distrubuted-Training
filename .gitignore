@@ -6,3 +6,4 @@ runs/
 node_modules/
 certs/
 data/
+fixtures/bench/

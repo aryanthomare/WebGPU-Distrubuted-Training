@@ -105,3 +105,9 @@ test('cnn zoo: probe then chunk in parts match M3', async () => {
   assert.deepEqual(r.steps, [1, 2, 3]);
   assert.deepEqual(r.mismatches, []);
 });
+
+test('bench_mlp (the performance benchmark, small): probe then chunk in parts match M3', async () => {
+  const r = await inPage('runtimeScenario', 'probe+parts', 'bench_mlp');
+  assert.deepEqual(r.steps, [1, 2, 3]);
+  assert.deepEqual(r.mismatches, []);
+});

@@ -6,7 +6,8 @@ import { compareTensors } from './compare.js';
 
 const cases = {};
 // fixtures/ir/<name>/ -> its recorded probe step in fixtures/kernels/<dir>/env.wgts
-const PROBE = { spiral_mlp: 'spiral_probe', mnist_mlp: 'mnist_probe', mnist_cnn: 'mnist_cnn_probe', cnn_zoo: 'cnn_zoo_probe' };
+const PROBE = { spiral_mlp: 'spiral_probe', mnist_mlp: 'mnist_probe', mnist_cnn: 'mnist_cnn_probe', cnn_zoo: 'cnn_zoo_probe',
+  bench_mlp: 'bench_mlp_probe' };
 
 /** Every value a node writes: [name, meta] for a single output, or each non-null `outs` entry (graph version 2). */
 export const nodeValues = (n) => (n.outs ? n.outs.filter(Boolean).map((o) => [o.name, o]) : [[n.name, n.out]]);
@@ -58,7 +59,7 @@ export async function graphOps(fixture = 'spiral_mlp') {
 const fixtures = {};
 const IMAGE_SETS = ['weights', 'probe', 'chunk', 'after_probe', 'after_chunk'];
 const SETS = { spiral_mlp: ['weights', 'probe', 'chunk', 'epoch', 'after_probe', 'after_chunk', 'after_epoch'],
-  mnist_mlp: IMAGE_SETS, mnist_cnn: IMAGE_SETS, cnn_zoo: IMAGE_SETS };
+  mnist_mlp: IMAGE_SETS, mnist_cnn: IMAGE_SETS, cnn_zoo: IMAGE_SETS, bench_mlp: IMAGE_SETS };
 
 /** Graph, every tensor set and expected.json of fixtures/ir/<fixture>_mlp. */
 export function loadSpiralFixture(fixture = 'spiral_mlp') {
@@ -123,8 +124,8 @@ export async function runtimeScenario(name, fixture = 'spiral_mlp') {
         }
         return out;
       };
-      const rowsN = sets.chunk.get('x').shape[0];
-      const losses = [...await run(sets.probe), ...await run(part(0, 16)), ...await run(part(16, rowsN))];
+      const rowsN = sets.chunk.get('x').shape[0], cut = 2 * ir.batch_size; // two batches, then the rest
+      const losses = [...await run(sets.probe), ...await run(part(0, cut)), ...await run(part(cut, rowsN))];
       verifyClose(losses, [expected.probe_loss, ...expected.chunk_losses], 'probe+parts losses', mismatches);
       verifyWeights(await rt.readWeights(), sets.after_chunk, 'after_chunk', mismatches);
     } else if (name === 'epoch') {

@@ -5,7 +5,8 @@
   "description": "Device side of federated training on browser GPUs: kernels (M4), runtime (M5)",
   "type": "module",
   "scripts": {
-    "test": "node --test --test-timeout=120000 tests/"
+    "test": "node --test --test-timeout=120000 tests/",
+    "bench": "node bench.js"
   },
   "devDependencies": {
     "playwright-core": "1.64.1"

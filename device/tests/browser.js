@@ -19,7 +19,7 @@ function throwPageErrors() {
 function open() {
   session ??= (async () => {
     // installed Chrome (no browser download); WebGPU needs a secure origin, hence the routed https host
-    const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--enable-unsafe-webgpu'] });
+    const browser = await chromium.launch({ channel: 'chrome', headless: !process.env.WGDT_HEADED, args: ['--enable-unsafe-webgpu'] });
     const page = await browser.newPage();
     page.on('pageerror', (e) => pageErrors.push(e.message));
     await page.route('https://wgdt.test/**', async (route) => {

@@ -213,3 +213,8 @@ test('slice_scatter writes src into the sliced positions (the backward of x[:, a
     { x: t('float32', [1, 4, 3], [...Array(12).keys()]), src: t('float32', [1, 2, 3], [-1, -2, -3, -4, -5, -6]) });
   assert.deepEqual(got.data, [0, 1, 2, -1, -2, -3, 6, 7, 8, -4, -5, -6]); // torch, with step 2
 });
+
+test('real nodes: bench_mlp, every node', async () => {
+  const ops = await inPage('graphOps', 'bench_mlp');
+  assert.equal(await testOps(ops, 'bench_mlp'), 127);
+});

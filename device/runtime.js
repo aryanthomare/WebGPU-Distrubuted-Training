@@ -101,7 +101,7 @@ export class Runtime {
           layout: pipeline.getBindGroupLayout(0),
           entries: [...refs, out].map((r, binding) => ({ binding, resource: { buffer: this.buffers.get(r) } })),
         });
-        this.steps.push({ pipeline, bindGroup, workgroups: Math.ceil(numel / WORKGROUP) });
+        this.steps.push({ pipeline, bindGroup, workgroups: [Math.ceil(numel / WORKGROUP)], label: out, op: node.op });
       }
     }
   }
@@ -141,7 +141,7 @@ export class Runtime {
     for (const s of this.steps) {
       pass.setPipeline(s.pipeline);
       pass.setBindGroup(0, s.bindGroup);
-      pass.dispatchWorkgroups(s.workgroups);
+      pass.dispatchWorkgroups(...s.workgroups);
     }
     pass.end();
     enc.copyBufferToBuffer(this.buffers.get(this.lossRef), 0, lossesBuf, i * BYTES, BYTES);

@@ -11,6 +11,7 @@ import torch
 from host.encoding import encode_tensor_set
 from host.exporter import export
 from host.interp import run_chunk
+from host.models.bench import bench_mlp
 from host.models.cnn import cnn_zoo, mnist_cnn
 from host.models.mnist import mnist_mlp
 from host.models.spiral import make_spiral, spiral_loss, spiral_mlp
@@ -20,6 +21,7 @@ OUT = Path(__file__).resolve().parents[1] / "fixtures" / "ir" / "spiral_mlp"
 MNIST_OUT = OUT.parent / "mnist_mlp"
 MNIST_CNN_OUT = OUT.parent / "mnist_cnn"
 ZOO_OUT = OUT.parent / "cnn_zoo"
+BENCH_OUT = OUT.parent / "bench_mlp"
 
 
 def make_spiral_fixtures(out_dir: Path) -> None:
@@ -50,14 +52,17 @@ def make_spiral_fixtures(out_dir: Path) -> None:
         (out_dir / name).write_bytes(data)
 
 
-def make_mnist_fixtures(out_dir: Path, model_fn=mnist_mlp) -> None:
-    """The mnist-mlp graph at full size (784x128 weights, ReLU) on seeded random images, so no download is needed."""
+def make_mnist_fixtures(out_dir: Path, model_fn=mnist_mlp, in_features: int = 784, classes: int = 10,
+                        batch: int = 8) -> None:
+    """A model on seeded random rows (no download): a one-batch probe, then a five-batch chunk. The default is the
+    mnist-mlp graph at full size (784x128 weights, ReLU)."""
     torch.set_num_threads(1)
     out_dir.mkdir(parents=True, exist_ok=True)
     g = torch.Generator().manual_seed(0)
-    x, y = torch.rand(48, 784, generator=g), torch.randint(0, 10, (48,), generator=g)
-    res = export(model_fn(seed=0), spiral_loss, x[:8], y[:8])
-    probe, chunk = {"x": x[:8], "y": y[:8]}, {"x": x[8:], "y": y[8:]}
+    b = batch
+    x, y = torch.rand(6 * b, in_features, generator=g), torch.randint(0, classes, (6 * b,), generator=g)
+    res = export(model_fn(seed=0), spiral_loss, x[:b], y[:b])
+    probe, chunk = {"x": x[:b], "y": y[:b]}, {"x": x[b:], "y": y[b:]}
     after_probe, probe_losses = run_chunk(res.ir, res.weights, probe, {"lr": LR})
     after_chunk, chunk_losses = run_chunk(res.ir, after_probe, chunk, {"lr": LR})
     files = {
@@ -79,4 +84,6 @@ if __name__ == "__main__":
     make_mnist_fixtures(MNIST_OUT)
     make_mnist_fixtures(MNIST_CNN_OUT, mnist_cnn)
     make_mnist_fixtures(ZOO_OUT, cnn_zoo)
+    # the benchmark model, small (24 wide, 96 hidden): the same ops as full size
+    make_mnist_fixtures(BENCH_OUT, lambda seed: bench_mlp(seed, width=24, hidden=96), in_features=24, classes=65, batch=64)
     print(f"wrote {OUT}, {MNIST_OUT}, {MNIST_CNN_OUT} and {ZOO_OUT}")
