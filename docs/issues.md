@@ -12,10 +12,6 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 
 ## By module
 **M2 Exporter**
-- Later (more-ops sub-project): with a stateful optimizer like Adam, is optimizer state averaged across devices
-  like the weights, reset each round, or kept per device? Averaging it roughly triples transfer for Adam.
-
-**M4 Kernels / M5 Runtime**
 - Plan for growing the op set: each new model's trace lists the ops it needs; missing ones become new kernels
   with torch-generated expected outputs. (First 21 ops: see spike results in assumptions.md.)
 - Measure later: at what model size does a laptop or phone run out of GPU memory?

@@ -157,6 +157,23 @@ When an assumption gets confirmed or overturned, move or edit it here.
   - **Tests:** a `mnist_cnn` fixture, plus a "CNN zoo" fixture graph that uses every op above, so each kernel is
     tested on real traced nodes against M3; edge cases (padding, stride, dilation, groups, pooling ties); a GPU
     probe + chunk in parts against M3; a simulated run to 98%; then a LAN run on the Mac and iPhone.
+- **Transformers: graph format and optimizer state (user confirmed 2026-11-10;** plan in
+  `docs/superpowers/plans/2026-11-10-transformers.md`).
+  - **Graph version 3** adds two input roles ([spec/ir.md](../spec/ir.md)): `const` (a model buffer that never
+    changes, such as a causal mask) and `state` (optimizer state carried from step to step, with a `state` output
+    that replaces it). Nothing else changes, so runtimes that read version 3 also read version 2 and existing
+    graphs stay version 2.
+  - **Optimizer state starts at zero every round** (whenever a device is given weights) and is never sent
+    anywhere: no protocol change, live verification and replay stay exact, and transfer doesn't triple. It continues
+    across a round's probe and chunk parts. Cost: Adam rebuilds its averages each round (bias correction covers the
+    first steps); Muon's short momentum loses little. Keeping state across rounds is parked in future.md.
+  - **Constants travel in the weights download** under their buffer names. Devices never send them back, and the
+    host never averages or checkpoints them (they come from the model at export). No protocol message changes.
+  - **Optimizers:** SGD (as before), AdamW as PyTorch defines it (bias-corrected; decoupled weight decay on tensors
+    with 2 or more dimensions only), and Muon (PyTorch's algorithm in float32, `match_rms_adamw` learning-rate
+    adjustment, for the 2-D weights of `nn.Linear` layers not shared with an embedding; AdamW for the rest).
+    Betas, eps, momentum and weight decay are baked into the graph; `lr` stays a per-round input.
+  - Not included: dropout (seeded random numbers), learning-rate schedules, gradient clipping, BatchNorm.
 - **Performance (user confirmed 2026-11-10;** design in `docs/superpowers/specs/2026-11-10-performance-design.md`).
   Everything happens in the device runtime when a graph loads; the graph format, protocol and encoding are unchanged.
   - **Target:** ≥ 400 GFLOP/s on the Apple M4 for the benchmark step (`bench_mlp` at 16,384 rows: the MLP half of

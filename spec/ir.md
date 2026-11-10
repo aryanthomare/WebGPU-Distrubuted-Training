@@ -1,6 +1,6 @@
 # IR spec (graph format)
 
-**Status:** draft v0 (graph version 2). **Written by:** M2 Exporter (Python). **Read by:** M3 Reference interpreter (Python),
+**Status:** draft v0 (graph versions 2 and 3). **Written by:** M2 Exporter (Python). **Read by:** M3 Reference interpreter (Python),
 M5 Runtime (JS). Tensor dtypes and bytes: [encoding.md](encoding.md). Concepts: [docs/concepts.md](../docs/concepts.md).
 
 ## New choices this draft makes (review these)
@@ -14,6 +14,9 @@ Everything else follows decisions already in [docs/assumptions.md](../docs/assum
 4. **No in-place ops:** the graph is purely functional. Every node writes a new tensor.
 5. **Multi-output nodes (version 2):** an op that returns several tensors (convolution backward, max pooling) is one
    node with `outs` instead of `out`; each output has its own name, so references stay plain `{"ref": "<name>"}`.
+6. **Constants and optimizer state (version 3):** two more input roles. `const` is a model buffer that never
+   changes (a causal mask). `state` is optimizer state (Adam's averages, a step count) carried from one step to the
+   next. State is **all zeros whenever weights are set** (the start of a round) and never leaves the device.
 
 ## What a graph is
 One training step for one batch: **params + batch + hyperparams in → new params + loss out**. The runtime runs it
@@ -35,7 +38,7 @@ A graph holds no tensor values. Weights and data arrive separately as tensor set
 ```
 | Field | Meaning |
 |---|---|
-| `format`, `version` | Always `"wgdt-ir"`; version 2 for this spec |
+| `format`, `version` | Always `"wgdt-ir"`; version 3 when the graph has a `const` or `state` input, else 2 |
 | `torch_version` | The torch version that traced it (pinned 2.13.0) |
 | `batch_size` | B. Every batch input's first dimension equals B |
 | `inputs` | The graph's inputs, in call order |
@@ -49,12 +52,16 @@ A graph holds no tensor values. Weights and data arrive separately as tensor set
 {"name": "x_1",  "role": "batch", "batch_name": "x",        "dtype": "float32", "shape": [8, 2]}
 {"name": "y_1",  "role": "batch", "batch_name": "y",        "dtype": "int64",   "shape": [8]}
 {"name": "lr_1", "role": "hyper", "hyper_name": "lr",       "dtype": "float32", "shape": []}
+{"name": "b_1",  "role": "const", "state_dict": "h.0.attn.mask", "dtype": "float32", "shape": [1, 1, 64, 64]}
+{"name": "s_1",  "role": "state", "state_name": "adamw.m.0.weight", "dtype": "float32", "shape": [16, 2]}
 ```
 | Role | Filled from | Link field |
 |---|---|---|
 | `param` | the weights tensor set; after step 1, the previous step's output | `state_dict`: the key in the weights set |
 | `batch` | the next B rows of the chunk (or the probe batch) | `batch_name`: the tensor name in the chunk set |
 | `hyper` | a value in the `job` message ([protocol.md](protocol.md)), as a scalar tensor | `hyper_name`: the key in the job's `hyper` object |
+| `const` (version 3) | the weights tensor set, every step (it has no output) | `state_dict`: the key in the weights set, a name no param uses |
+| `state` (version 3) | zeros when weights are set; after that, the previous step's output | `state_name`: a name for logs and tests |
 
 `name` is the graph's internal name (from the tracer). The link fields are the names the outside world uses.
 
@@ -110,21 +117,26 @@ Allowed dtypes are the logical dtypes of [encoding.md](encoding.md): `float32`, 
 {"ref": "div",   "role": "loss"}
 ```
 - Each `param` input is replaced by exactly one `param` output, with the same dtype and shape.
+- Each `state` input is replaced by exactly one `state` output (`{"ref", "role": "state", "replaces"}`), with the
+  same dtype and shape.
 - Exactly one `loss` output: `float32`, shape `[]`.
 
 ## Running a graph (M3 and M5 must agree)
 1. Check `format` and `version`, and that every entry in `ops` is supported. If not, report all unsupported ops at once.
 2. Bind the inputs: params from the weights set (step 1) or the previous step's outputs; batch inputs from the
-   next B rows of the chunk; hypers from the job.
+   next B rows of the chunk; hypers from the job; consts from the weights set; state from zeros (the first step
+   after weights are set) or the previous step's outputs. State continues across the probe and every chunk part of
+   a round, because weights are set once per round.
 3. Run the nodes in order. Each one reads earlier values and writes a new tensor.
-4. Collect the outputs. The `param` outputs become the next step's `param` inputs; record `loss`.
-5. Repeat for N steps. Return the final params (as a weights set) and the losses.
+4. Collect the outputs. The `param` and `state` outputs become the next step's inputs; record `loss`.
+5. Repeat for N steps. Return the final params (as a weights set, without consts or state) and the losses.
 
 ## Validation (M3 checks every graph it loads)
 Names are unique (inputs, single-output nodes, and every non-null `outs` name); every `ref` points to an input or a
 value of an earlier node (a single-output node's name or one of its non-null `outs` names); a node has exactly one of
 `out` and `outs`; every dtype is allowed; every shape is concrete;
-`ops` equals the set of node ops; the outputs follow the rules above; batch inputs' first dimension equals `batch_size`.
+`ops` equals the set of node ops; the outputs follow the rules above; batch inputs' first dimension equals `batch_size`;
+`const` and `state` inputs appear only in a version 3 graph; a `const` and a `param` never share a `state_dict` name.
 
 ## Example
 The spiral MLP's step (from the tracing spike): 7 inputs (4 params, `x`, `y`, `lr`), 62 nodes, 21 ops, 5 outputs.
@@ -146,6 +158,7 @@ weights and losses after the probe and after the chunk, all produced by M3 (`pyt
 
 ## Versioning
 `version` changes when the structure changes (for example adding multi-output ops or new roles such as buffers).
-Version 2 added multi-output nodes (`outs`). Runtimes refuse a version they don't know, so an older device page
+Version 2 added multi-output nodes (`outs`). Version 3 added the `const` and `state` roles; it changes nothing else,
+so a runtime that reads version 3 also reads version 2. Runtimes refuse a version they don't know, so an older device page
 asks for a reload rather than misreading the graph.
 A new op is **not** a version change: it's just a new name in `ops` that older runtimes report as unsupported.

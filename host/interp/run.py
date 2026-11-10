@@ -27,7 +27,7 @@ def _decode(v, env: dict):
 
 
 def _check(kind: str, inp: dict, t: torch.Tensor) -> None:
-    key = inp.get("state_dict") or inp.get("batch_name")
+    key = inp.get("state_dict") or inp.get("batch_name") or inp.get("state_name")
     if t.dtype != _DTYPES[inp["dtype"]]:
         raise InputError(f"{kind} {key!r}: dtype {t.dtype} does not match the graph ({inp['dtype']})")
     if list(t.shape) != inp["shape"]:
@@ -35,17 +35,22 @@ def _check(kind: str, inp: dict, t: torch.Tensor) -> None:
 
 
 def _bind(ir: dict, params: Mapping[str, torch.Tensor], batch: Mapping[str, torch.Tensor],
-          hyper: Mapping[str, float]) -> dict:
-    expected = {i["state_dict"] for i in ir["inputs"] if i["role"] == "param"}
+          hyper: Mapping[str, float], state: Mapping[str, torch.Tensor]) -> dict:
+    """`params` holds the weights set: params and consts by state_dict name. Missing state entries are zeros."""
+    expected = {i["state_dict"] for i in ir["inputs"] if i["role"] in ("param", "const")}
     if missing := sorted(expected - set(params)):
         raise InputError(f"weights: missing {missing}")
     if extra := sorted(set(params) - expected):
         raise InputError(f"weights: unexpected {extra}")
     env = {}
     for inp in ir["inputs"]:
-        if inp["role"] == "param":
+        if inp["role"] in ("param", "const"):
             env[inp["name"]] = params[inp["state_dict"]]
             _check("weight", inp, env[inp["name"]])
+        elif inp["role"] == "state":
+            zeros = torch.zeros(inp["shape"], dtype=_DTYPES[inp["dtype"]])
+            env[inp["name"]] = state.get(inp["state_name"], zeros)
+            _check("state", inp, env[inp["name"]])
         elif inp["role"] == "batch":
             if inp["batch_name"] not in batch:
                 raise InputError(f"batch: missing {inp['batch_name']!r}")
@@ -58,7 +63,9 @@ def _bind(ir: dict, params: Mapping[str, torch.Tensor], batch: Mapping[str, torc
     return env
 
 
-def _execute(ir: dict, env: dict, record: dict | None = None) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
+def _execute(ir: dict, env: dict, record: dict | None = None, state: dict | None = None
+             ) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
+    """Returns the new params and the loss; writes the new state into `state` by state_name."""
     for node in ir["nodes"]:
         # decode kwargs value by value: the kwargs object itself may have a key like "dtype" that looks like a tag
         kwargs = {k: _decode(v, env) for k, v in node["kwargs"].items()}
@@ -74,20 +81,32 @@ def _execute(ir: dict, env: dict, record: dict | None = None) -> tuple[dict[str,
     sd = {i["name"]: i["state_dict"] for i in ir["inputs"] if i["role"] == "param"}
     new = {sd[o["replaces"]]: env[o["ref"]] for o in ir["outputs"] if o["role"] == "param"}
     loss = next(env[o["ref"]] for o in ir["outputs"] if o["role"] == "loss")
+    if state is not None:
+        names = {i["name"]: i["state_name"] for i in ir["inputs"] if i["role"] == "state"}
+        state.update({names[o["replaces"]]: env[o["ref"]] for o in ir["outputs"] if o["role"] == "state"})
     return new, loss
 
 
 def run_step(ir: dict, params: Mapping[str, torch.Tensor], batch: Mapping[str, torch.Tensor],
-             hyper: Mapping[str, float], record: dict[str, torch.Tensor] | None = None
-             ) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
-    """With `record`, also fills it with every input (by graph name) and every node output (by node name)."""
+             hyper: Mapping[str, float], record: dict[str, torch.Tensor] | None = None,
+             state: dict[str, torch.Tensor] | None = None) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
+    """With `record`, also fills it with every input (by graph name) and every node output (by node name).
+    `state` (version 3 graphs): optimizer state by state_name, read and updated in place; missing entries are zeros."""
     validate_ir(ir)
-    return _execute(ir, _bind(ir, params, batch, hyper), record)
+    state = {} if state is None else state
+    return _execute(ir, _bind(ir, params, batch, hyper, state), record, state)
 
 
 def run_chunk(ir: dict, weights: Mapping[str, torch.Tensor], chunk: Mapping[str, torch.Tensor],
-              hyper: Mapping[str, float]) -> tuple[dict[str, torch.Tensor], list[float]]:
+              hyper: Mapping[str, float], state: dict[str, torch.Tensor] | None = None
+              ) -> tuple[dict[str, torch.Tensor], list[float]]:
+    """`weights`: params, plus the graph's consts if it has any. `state`: optimizer state by state_name, read and
+    updated in place, so a caller can continue a round across calls (probe, then chunk); None starts from zeros.
+    Returns the new params only."""
     validate_ir(ir)
+    state = {} if state is None else state
+    consts = {i["state_dict"]: weights[i["state_dict"]] for i in ir["inputs"]
+              if i["role"] == "const" and i["state_dict"] in weights}
     b = ir["batch_size"]
     names = [i["batch_name"] for i in ir["inputs"] if i["role"] == "batch"]
     if missing := [n for n in names if n not in chunk]:
@@ -98,9 +117,9 @@ def run_chunk(ir: dict, weights: Mapping[str, torch.Tensor], chunk: Mapping[str,
     (n_rows,) = rows
     if n_rows % b:
         raise InputError(f"chunk has {n_rows} rows, not a multiple of {b} (the batch size)")
-    w, losses = dict(weights), []
+    w, losses = {k: v for k, v in weights.items() if k not in consts}, []
     for i in range(n_rows // b):
         batch = {n: chunk[n][i * b:(i + 1) * b] for n in names}
-        w, loss = _execute(ir, _bind(ir, w, batch, hyper))
+        w, loss = _execute(ir, _bind(ir, {**w, **consts}, batch, hyper, state), None, state)
         losses.append(loss.item())
     return w, losses

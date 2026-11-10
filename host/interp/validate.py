@@ -2,7 +2,9 @@
 import torch
 
 ALLOWED_DTYPES = {"float32", "int32", "int64", "bool", "uint8"}
-LINK_FIELDS = {"param": "state_dict", "batch": "batch_name", "hyper": "hyper_name"}
+LINK_FIELDS = {"param": "state_dict", "batch": "batch_name", "hyper": "hyper_name",
+               "const": "state_dict", "state": "state_name"}
+V3_ROLES = ("const", "state")  # graph version 3
 
 
 def resolve_op(op: str):
@@ -46,7 +48,7 @@ def validate_ir(ir: dict) -> None:
     p: list[str] = []
     if ir.get("format") != "wgdt-ir":
         p.append(f"format {ir.get('format')!r} is not 'wgdt-ir'")
-    if ir.get("version") != 2:
+    if ir.get("version") not in (2, 3):
         p.append(f"unknown version {ir.get('version')!r}")
 
     defined: dict[str, dict] = {}
@@ -57,13 +59,15 @@ def validate_ir(ir: dict) -> None:
         if role not in LINK_FIELDS:
             p.append(f"input {name}: unknown role {role!r}")
         else:
+            if role in V3_ROLES and ir.get("version") == 2:
+                p.append(f"input {name}: role {role!r} needs graph version 3")
             link = inp.get(LINK_FIELDS[role])
             if not isinstance(link, str):
                 p.append(f"input {name}: role {role} needs a string {LINK_FIELDS[role]}")
-            elif (role, link) in links:
+            elif (LINK_FIELDS[role], link) in links:  # a const and a param share the weights set's names
                 p.append(f"input {name}: duplicate {LINK_FIELDS[role]} {link!r}")
             else:
-                links.add((role, link))
+                links.add((LINK_FIELDS[role], link))
         if name in defined:
             p.append(f"duplicate name {name!r}")
         _check_tensor_meta(f"input {name}", inp, p)
@@ -98,19 +102,22 @@ def validate_ir(ir: dict) -> None:
         except ValueError as e:
             p.append(str(e))
 
-    params = {i["name"]: i for i in ir.get("inputs", []) if i.get("role") == "param"}
     outputs = ir.get("outputs", [])
-    replaced = [o.get("replaces") for o in outputs if o.get("role") == "param"]
-    for name, inp in params.items():
-        if replaced.count(name) != 1:
-            p.append(f"param {name}: expected exactly one param output with replaces={name!r}, found {replaced.count(name)}")
     for o in outputs:
         if o.get("ref") not in defined:
             p.append(f"output: unknown ref {o.get('ref')!r}")
-        elif o.get("role") == "param" and o.get("replaces") in params:
-            src, out = params[o["replaces"]], defined[o["ref"]]
-            if (src.get("dtype"), src.get("shape")) != (out.get("dtype"), out.get("shape")):
-                p.append(f"output {o['ref']}: dtype/shape differs from the param it replaces ({o['replaces']})")
+    for role in ("param", "state"):  # each is replaced by exactly one output of its role, same dtype and shape
+        carried = {i["name"]: i for i in ir.get("inputs", []) if i.get("role") == role}
+        replaced = [o.get("replaces") for o in outputs if o.get("role") == role]
+        for name in carried:
+            if replaced.count(name) != 1:
+                p.append(f"{role} {name}: expected exactly one {role} output with replaces={name!r}, "
+                         f"found {replaced.count(name)}")
+        for o in outputs:
+            if o.get("role") == role and o.get("replaces") in carried and o.get("ref") in defined:
+                src, out = carried[o["replaces"]], defined[o["ref"]]
+                if (src.get("dtype"), src.get("shape")) != (out.get("dtype"), out.get("shape")):
+                    p.append(f"output {o['ref']}: dtype/shape differs from the {role} it replaces ({o['replaces']})")
     losses = [o for o in outputs if o.get("role") == "loss"]
     if len(losses) != 1:
         p.append(f"expected exactly one loss output, found {len(losses)}")
