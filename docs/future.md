@@ -114,6 +114,14 @@ for current models and don't compress.
 
 **Brings it back:** models whose weights dominate a round's transfer, or measurements showing gzip is the limit.
 
+**Outline for weights (2026-11-10, to do before nanoGPT):** at 10.7M weights each device moves ~43 MB down and
+~43 MB up per round (~172 MB each way through the host with 4 devices); Adam state averaged on the host would add
+~86 MB each way. Plain fp32 deltas are the same size as weights. Plan: uploads as 8-bit deltas with one scale per
+block (~4x smaller; deterministic, so live verification and replay still match); downloads as float16 global
+weights (2x, no per-device state). Download deltas only if logs show downloads are the limit: a device must hold
+exactly last round's weights, and lossy download deltas drift unless the host tracks the same rounded copy.
+Changes protocol and encoding (protocol 3).
+
 ## Untrusted devices
 **Idea:** let devices you don't own join (friends, volunteers, the internet).
 
@@ -131,6 +139,15 @@ detect bad or malicious weight updates (e.g. robust averaging, more verification
   updates every step. Classic data-parallel training; far more communication per sample.
 - **Asynchronous updates:** the host applies each device's update as it arrives instead of waiting for a round.
   No waiting on slow devices, but updates can be based on stale weights.
+  Outline (user raised as the next direction after performance, 2026-11-10): FedBuff-style buffered aggregation
+  (Nguyen et al. 2022). Each job records the global version it started from; the device returns its delta; the host
+  keeps a buffer of K deltas, each scaled down by staleness (versions applied since its job started, e.g.
+  1/sqrt(1 + staleness)), and applies their average through the existing server optimizer (`fedopt`), then bumps
+  the version. A device gets new weights and a new job as soon as it reports. Jobs can be long (minutes), which also
+  spreads the per-job weight transfer over more training. Needs: an event-driven engine instead of rounds (sizing
+  aims at a per-job duration, not a shared finish), the job's start version kept until its result arrives (for
+  live verification), the order of applications in the run log (so replay stays exact), and a dashboard view of
+  versions instead of rounds. Protocol messages mostly stay; "round" becomes "version".
 
 (Server-side optimizers, FedAvgM / FedAdam / FedYogi, were taken out of this list and built: see
 assumptions.md, "Server-side optimizers".)
