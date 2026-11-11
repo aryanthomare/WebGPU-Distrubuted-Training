@@ -27,6 +27,9 @@ LAN, 2026-11-11: sync vs async for LeNet-5 and Baby GPT on Windows + Mac + iPhon
 needed can be set from the dashboard.
 Next: a longer LAN comparison (lower target loss), `nanogpt-char` over the LAN, then smaller weight transfers.
 Each step is planned in `docs/superpowers/plans/`, built test-first, reviewed, then tested on the Mac.
+**Adding a new feature** (a kernel change, a new option, anything beyond a one-file fix): once the design is approved,
+write the plan with the `superpowers:writing-plans` skill (saved in `docs/superpowers/plans/`), then build it with the
+`superpowers:executing-plans` skill. Don't implement straight from an in-chat design.
 Run: `python -m host.serve configs/spiral-lan.toml`, then open the printed join URL in Chrome on each device and
 the printed dashboard URL to watch, restart (New run / Continue) or stop. The host stays up between runs
 (`--once` exits after one); Ctrl+C quits
