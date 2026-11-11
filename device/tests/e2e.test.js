@@ -218,6 +218,11 @@ test('two Chrome clients train the spiral in async mode', { timeout: 300_000 }, 
   assert.equal(ev.find((e) => e.event === 'run_end').stopped_by, 'max_rounds');
   assert.equal(ev.filter((e) => e.event === 'apply').length, 5);
   assert.deepEqual(ev.filter((e) => e.event === 'upload_rejected'), []);
+  const sends = ev.filter((e) => e.event === 'sent');
+  const probes = sends.filter((e) => e.what === 'probe');
+  console.log(`async network: ${sends.filter((e) => e.what === 'prefetch').length} prefetches, `
+    + `${probes.filter((e) => e.cached).length} of ${probes.length} weight downloads skipped by the cache`);
+  assert.ok(sends.some((e) => e.what === 'prefetch'), 'no prefetch was sent');
   const verifies = ev.filter((e) => e.event === 'verify');
   console.log(`async verify errors: ${JSON.stringify(verifies.map((e) => [e.level, e.job, e.error]))}`);
   assert.ok(verifies.length > 0 && verifies.every((e) => e.ok), `verify: ${JSON.stringify(verifies.filter((e) => !e.ok))}`);

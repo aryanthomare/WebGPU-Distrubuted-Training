@@ -50,6 +50,7 @@ class NetDevice:
         self._probe_rows = 0
         budget = hello.get("cache_bytes")  # what the device will keep between jobs (protocol.md, "Weights cache")
         self.cache_bytes = budget if type(budget) is int and budget >= 0 else 0
+        self._pre: dict | None = None  # the job this connection was sent a prefetch for: its encoded ids and sizes
         self._cached_wid: str | None = None  # the weights this connection's device holds, by the shared rule
         self.accepts_zstd = False  # from the WebSocket handshake's Accept-Encoding (server.py)
         self._graph_sent = False  # the device keeps its compiled graph across runs: its size counts once per connection
@@ -75,17 +76,27 @@ class NetDevice:
 
     async def probe(self, rnd: int, ir: dict, weights: dict, batch: dict, hyper: dict) -> ProbeResult:
         self._uploads.clear()
-        w, b = encode_tensor_set(weights, shuffle=True), encode_tensor_set(batch, shuffle=True)
-        wid, bid = await self.store.put_async(w, rnd), await self.store.put_async(b, rnd)
+        w = encode_tensor_set(weights, shuffle=True)
+        wid = await self.store.put_async(w, rnd)
+        pre = self._pre if self._pre and self._pre["round"] == rnd else None  # the device fetched it already
+        if pre:
+            bid, blen = pre["batch"]
+        else:
+            b = encode_tensor_set(batch, shuffle=True)
+            bid, blen = await self.store.put_async(b, rnd), len(b)
         self._probe_rows = _rows(batch)
         cached = wid == self._cached_wid  # the device already holds these weights: it won't download them
         self._cached_wid = wid if len(w) <= self.cache_bytes else None
-        parts, ids = ({"batch": len(b)}, [bid]) if cached else ({"weights": len(w), "batch": len(b)}, [wid, bid])
+        parts, ids = ({}, []) if cached else ({"weights": len(w)}, [wid])
+        if not pre:
+            parts["batch"] = blen
+            ids.append(bid)
         if not self._graph_sent:
             parts["graph"] = len(self.store.get(self.graph_id))
             ids.append(self.graph_id)
             self._graph_sent = True
-        self._sent(rnd, "probe", parts, ids, **({"cached": True} if cached else {}))
+        self._sent(rnd, "probe", parts, ids, **({"cached": True} if cached else {}),
+                   **({"prefetched": True} if pre else {}))
         reply, seconds = await self._exchange("probe_result", rnd, {
             "type": "probe", "round": rnd, "graph_id": self.graph_id, "weights_id": wid, "batch_id": bid,
             "hyper": hyper})
@@ -94,10 +105,17 @@ class NetDevice:
         return ProbeResult(loss=float(reply["loss"]), seconds=seconds, gpu_ms=_gpu_ms(reply))
 
     async def train(self, rnd: int, chunk: dict, hyper: dict) -> TrainResult:
-        encoded = [encode_tensor_set(p, shuffle=True) for p in split_chunk(chunk, self._probe_rows)]
-        cids = [await self.store.put_async(p, rnd) for p in encoded]
+        pre = self._pre if self._pre and self._pre["round"] == rnd else None
+        if pre:  # encoded when it was prefetched; the device already has the first part
+            cids, sizes = pre["parts"]
+            self._pre = None
+        else:
+            encoded = [encode_tensor_set(p, shuffle=True) for p in split_chunk(chunk, self._probe_rows)]
+            cids, sizes = [await self.store.put_async(p, rnd) for p in encoded], list(map(len, encoded))
         rows = _rows(chunk)
-        self._sent(rnd, "job", {"chunk": sum(map(len, encoded))}, cids, chunk_parts=len(cids))
+        skip = 1 if pre else 0
+        self._sent(rnd, "job", {"chunk": sum(sizes[skip:])}, cids[skip:], chunk_parts=len(cids),
+                   **({"prefetched": True} if pre else {}))
         steps = rows // self._probe_rows
         reply, seconds = await self._exchange("result", rnd, {
             "type": "job", "round": rnd, "chunk_ids": cids, "steps": steps, "hyper": hyper})
@@ -111,6 +129,19 @@ class NetDevice:
         # samples counted by the host, not taken from the device's report
         return TrainResult(weights=weights, losses=[float(v) for v in losses], samples=self._probe_rows + rows,
                            seconds=seconds, gpu_ms=_gpu_ms(reply))
+
+    async def prefetch(self, rnd: int, batch: dict, chunk: dict) -> None:
+        """Tell the device its next job's data (protocol.md, `prefetch`): it downloads the probe batch and the
+        first chunk part while it trains the current job. No reply."""
+        b = encode_tensor_set(batch, shuffle=True)
+        encoded = [encode_tensor_set(p, shuffle=True) for p in split_chunk(chunk, _rows(batch))]
+        bid = await self.store.put_async(b, rnd)
+        cids = [await self.store.put_async(p, rnd) for p in encoded]
+        if not self.alive:
+            return
+        self._pre = {"round": rnd, "batch": (bid, len(b)), "parts": (cids, list(map(len, encoded)))}
+        self._sent(rnd, "prefetch", {"batch": len(b), "chunk": len(encoded[0])}, [bid, cids[0]])
+        await self.ws.send_json({"type": "prefetch", "round": rnd, "batch_id": bid, "chunk_ids": cids})
 
     def _sent(self, rnd: int, what: str, parts: dict, ids: list[str], **extra) -> None:
         """What the device is about to download, logged as the message goes out (for the dashboard's live map).

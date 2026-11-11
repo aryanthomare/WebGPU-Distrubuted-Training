@@ -304,3 +304,108 @@ def test_devices_do_not_wait_behind_evaluation(tmp_path, monkeypatch):  # final 
     kinds = [e["event"] for e in ev]
     first_apply = kinds.index("apply")
     assert "job_start" in kinds[first_apply:kinds.index("eval", first_apply)], kinds[first_apply - 3:first_apply + 8]
+
+
+# ---- prefetching the next job's data (network design, section 4) ----
+class Prefetching(SimDevice):
+    """A simulated device that accepts prefetches (as network devices do) and records what it was given."""
+
+    async def prefetch(self, job, batch, chunk):
+        self.__dict__.setdefault("pre", {})[job] = (batch["x"].clone(), chunk["x"].clone())
+
+
+P = replace(A, target_seconds=0.15, checkpoint_every=1, max_rounds=4)
+
+
+def _applied_samples(ev, upto=None):
+    done = {j["job"] for a in of(ev, "apply") if upto is None or a["round"] <= upto for j in a["jobs"]}
+    return sum(e["n_samples"] for e in ev if e["event"] in ("probe", "job") and e.get("job") in done)
+
+
+def test_next_job_is_reserved_while_the_current_one_trains(tmp_path):
+    devs = [dev("a", cls=Prefetching), dev("b", cls=Prefetching)]
+    c, s, ev = run(P, devs, tmp_path)
+    reserved = of(ev, "reserved")
+    assert reserved
+    setup = build_run(P)
+    started = {e["job"]: e for e in of(ev, "job_start")}
+    for r in reserved:
+        i = ev.index(r)
+        before = [e for e in ev[:i] if e.get("device") == r["device"] and e["event"] in ("job", "result")]
+        assert before and before[-1]["event"] == "job", "reserved outside a running job"
+        if r["job"] in started:  # it ran: on exactly the samples the device was given early
+            x_batch, x_chunk = next(d for d in devs if d.device_id == r["device"]).pre[r["job"]]
+            probe_e = next(e for e in ev if e["event"] == "probe" and e["job"] == r["job"])
+            job_e = next(e for e in ev if e["event"] == "job" and e["job"] == r["job"])
+            assert torch.equal(setup.x[torch.tensor(load_samples(s.run_dir, probe_e))], x_batch)
+            assert torch.equal(setup.x[torch.tensor(load_samples(s.run_dir, job_e))], x_chunk)
+    assert any(r["job"] in started for r in reserved)
+    result = compare(s.run_dir)
+    assert result["max_rel_err"] == 0.0 and set(result["per_round"].values()) == {0.0}, result
+
+
+def test_unused_reservation_goes_back_to_the_pool(tmp_path):
+    c, s, ev = run(P, [dev("a", cls=Prefetching), dev("b", cls=Prefetching)], tmp_path)
+    started = {e["job"] for e in of(ev, "job_start")}
+    unused = [e for e in of(ev, "reserved") if e["job"] not in started]
+    assert unused
+    assert sorted(e["job"] for e in of(ev, "discarded") if e["reason"] == "unused_prefetch") == sorted(e["job"] for e in unused)
+    assert c._inflight == {} and c._reserved == {} and c.versions == {}
+    assert c.pool.epoch == 0, "the test needs a run inside one epoch"
+    assert len(c.pool.state()["remaining"]) == len(build_run(P).train_idx) - _applied_samples(ev)  # nothing lost
+
+
+class PrefetchingCrasher(Prefetching):
+    run_task = None
+
+    async def train(self, rnd, chunk, hyper):
+        if rnd >= 9 and not self.run_task.done():
+            self.run_task.cancel()  # the host dies mid-job, with jobs reserved
+            await asyncio.sleep(1)
+        return await super().train(rnd, chunk, hyper)
+
+
+def test_reservation_survives_a_checkpoint(tmp_path):  # Review Focus 4
+    cfg = replace(P, max_rounds=8)
+    crasher = dev("b", cls=PrefetchingCrasher)
+
+    async def crash():
+        c1 = make_coordinator(cfg, [dev("a", cls=Prefetching), crasher], tmp_path)
+        crasher.run_task = task = asyncio.ensure_future(c1.run_async())
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return c1
+
+    c1, _ = run_virtual(crash())
+    run_dir = c1.log.dir
+    ev = [json.loads(line) for line in (run_dir / "events.jsonl").read_text().splitlines()]
+    ckpt_at = max(i for i, e in enumerate(ev) if e["event"] == "checkpoint")
+    version = ev[ckpt_at]["round"]
+    assert any(e["event"] == "reserved" for e in ev[:ckpt_at])
+    state = json.loads((run_dir / "checkpoints" / f"round-{version:05d}.json").read_text())
+    assert state["pool"]["epoch"] == 0
+    assert len(state["pool"]["remaining"]) == len(build_run(cfg).train_idx) - _applied_samples(ev, upto=version)
+
+    c2, s, ev2 = run(cfg, [dev("a", cls=Prefetching), dev("b", cls=Prefetching)], tmp_path, resume_from=run_dir)
+    numbers = [e["job"] for e in of(ev2, "job_start")] + [e["job"] for e in of(ev2, "reserved")
+                                                         if e["job"] not in {x["job"] for x in of(ev2, "job_start")}]
+    resumed_at = next(i for i, e in enumerate(ev2) if e["event"] == "run_resumed")
+    new = {e["job"] for e in ev2[resumed_at:] if e["event"] in ("job_start", "reserved")}
+    old = {e["job"] for e in ev2[:resumed_at] if e["event"] in ("job_start", "reserved")}
+    assert new and not new & old, "job numbers repeat after the resume"
+    assert s.stopped_by == "max_rounds" and compare(run_dir)["max_rel_err"] == 0.0
+
+
+def test_dropped_device_cancels_its_reservation(tmp_path):
+    c, s, ev = run(P, [dev("a", cls=Prefetching), dev("b", cls=Prefetching, drop_rounds={2}, drop_phase="train")],
+                   tmp_path)
+    (drop,) = of(ev, "dropped")
+    assert (drop["job"], drop["device"]) == (2, "b")
+    mine = [e["job"] for e in of(ev, "reserved") if e["device"] == "b"]
+    assert mine and [e["job"] for e in of(ev, "discarded") if e["device"] == "b"] == mine
+    assert c._inflight == {} and c._reserved == {}
+
+
+def test_sim_devices_without_prefetch_are_unchanged(tmp_path):
+    c, s, ev = run(P, [dev("a"), dev("b")], tmp_path)
+    assert of(ev, "reserved") == [] and s.stopped_by == "max_rounds"

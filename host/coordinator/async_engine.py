@@ -45,13 +45,18 @@ class AsyncCoordinator(Coordinator):
         self._holds: dict[int, int] = {}  # version -> unfinished jobs started from it
         self._inflight: dict[int, torch.Tensor] = {}  # job -> its samples, until applied, dropped or discarded
         self._buffer: list[_Done] = []
+        # device -> (job number, probe samples, chunk samples) of its next job, chosen while it trains the current
+        # one so a network device can download them early (network design, section 4)
+        self._reserved: dict[str, tuple[int, torch.Tensor, torch.Tensor]] = {}
+        self._sending: set[asyncio.Task] = set()  # prefetch messages on their way
         self._loops: dict[str, asyncio.Task] = {}
         self._job = 0
         self._end: str | None = None  # why the run ends, once decided
         self._apply_lock = asyncio.Lock()
         if kw.get("resume_from") is not None:  # job numbers stay unique across the crashed attempt and this one
             lines = (self.log.dir / "events.jsonl").read_text(encoding="utf-8").splitlines()
-            self._job = max((json.loads(x).get("job", 0) for x in lines if '"job_start"' in x), default=0)
+            self._job = max((json.loads(x).get("job", 0) for x in lines
+                             if '"job_start"' in x or '"reserved"' in x), default=0)
 
     # ---- plumbing ----
     def leave(self, device) -> None:
@@ -107,28 +112,65 @@ class AsyncCoordinator(Coordinator):
         try:
             while self._accepting() and self.devices.get(did) is dev and did in self.active:
                 await self._one_job(did, dev)
+        except asyncio.CancelledError:  # force stop: the run is abandoned, nothing more is logged
+            self._reserved.pop(did, None)
+            raise
         finally:
+            if did in self._reserved:  # this device won't run its reserved job: its samples are served next
+                nj = self._reserved.pop(did)[0]
+                self.pool.give_back(self._inflight.pop(nj))
+                self.log.event("discarded", job=nj, device=did, reason="unused_prefetch")
             self._wake.set()
+
+    def _reserve_next(self, did: str, dev, p, deadline: float) -> None:
+        """Choose the device's next job now (sized from this job's probe and its history) and tell the device, so
+        it downloads that job's probe batch and first chunk part while it trains."""
+        if not self._accepting() or not callable(getattr(dev, "prefetch", None)):
+            return
+        self._job += 1
+        nj, b = self._job, self.cfg.batch_size
+        probe_idx = self.pool.take(b)
+        chunk_idx = self.pool.take(self._rows_for(did, p, deadline))
+        self._inflight[nj] = torch.cat([probe_idx, chunk_idx])
+        self._reserved[did] = (nj, probe_idx, chunk_idx)
+        self.log.event("reserved", job=nj, device=did)
+
+        async def send():
+            try:
+                await dev.prefetch(nj, self._batch(probe_idx), self._batch(chunk_idx))
+            except Exception:  # the device is gone or slow: the job, if it runs, downloads its data as usual
+                pass
+
+        task = asyncio.ensure_future(send())
+        self._sending.add(task)
+        task.add_done_callback(self._sending.discard)
 
     async def _one_job(self, did: str, dev) -> None:
         cfg, b = self.cfg, self.cfg.batch_size
-        self._job += 1
-        j, v, hyper = self._job, self.round, {"lr": cfg.lr}
+        reserved = self._reserved.pop(did, None)
+        if reserved is None:
+            self._job += 1
+        j, v, hyper = reserved[0] if reserved else self._job, self.round, {"lr": cfg.lr}
         deadline = cfg.deadline_factor * cfg.target_seconds
         start = self._hold(v)
         try:
             self.log.event("job_start", job=j, device=did, round=v)
-            probe_idx = self.pool.take(b)
-            self._inflight[j] = probe_idx
+            if reserved:  # chosen (and prefetched) during the device's previous job
+                _, probe_idx, chunk_idx = reserved
+            else:
+                probe_idx, chunk_idx = self.pool.take(b), None
+                self._inflight[j] = probe_idx
             p = await self._phase(lambda: dev.probe(j, self.ir, start, self._batch(probe_idx), hyper), deadline)
             if isinstance(p, str) or p.seconds > deadline:
                 return self._drop_job(j, did, dev, p if isinstance(p, str) else "deadline", "probe")
             self.log.event("probe", job=j, device=did, samples=probe_idx, loss=p.loss, seconds=p.seconds,
                            gpu_ms=p.gpu_ms)
-            rows = self._rows_for(did, p, deadline)
-            chunk_idx = self.pool.take(rows)
-            self._inflight[j] = torch.cat([probe_idx, chunk_idx])
+            if chunk_idx is None:
+                chunk_idx = self.pool.take(self._rows_for(did, p, deadline))
+                self._inflight[j] = torch.cat([probe_idx, chunk_idx])
+            rows = len(chunk_idx)
             self.log.event("job", job=j, device=did, samples=chunk_idx, steps=rows // b)
+            self._reserve_next(did, dev, p, deadline)
             t = await self._phase(lambda: dev.train(j, self._batch(chunk_idx), hyper), deadline)
             if isinstance(t, str):
                 return self._drop_job(j, did, dev, t, "train")

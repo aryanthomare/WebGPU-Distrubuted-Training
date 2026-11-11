@@ -19,6 +19,8 @@ class NetClient:
         self.encodings = encodings
         self.cache_bytes = cache_bytes  # the weights-cache budget it reports (spec/protocol.md, "Weights cache")
         self._cached = (None, None)  # (weights_id, weights)
+        self._held: dict[str, tuple[int, bytes]] = {}  # prefetched objects: id -> (job number, bytes)
+        self._probed: int | None = None
         self.fetched: list[str] = []  # every /obj id downloaded, in order
         self.wire = 0  # bytes downloaded as sent (compressed)
         self.base = base_url.rstrip("/")
@@ -52,8 +54,11 @@ class NetClient:
                     if kind == "welcome":
                         self.welcome, self.token = msg, msg.get("session_token")
                         self._cached = (None, None)
+                        self._held = {}
                         if not msg.get("accepted"):
                             break
+                    elif kind == "prefetch":
+                        await self.on_prefetch(msg)
                     elif kind == "probe":
                         await self.on_probe(msg)
                     elif kind == "job":
@@ -74,6 +79,16 @@ class NetClient:
         assert hashlib.sha256(data).hexdigest() == oid
         return data
 
+    async def take(self, oid: str) -> bytes:
+        """A prefetched object if held, else a download."""
+        held = self._held.pop(oid, None)
+        return held[1] if held else await self.get(oid)
+
+    async def on_prefetch(self, msg: dict) -> None:
+        self._held = {k: v for k, v in self._held.items() if v[0] == self._probed}  # keep the running job's
+        for oid in (msg["batch_id"], msg["chunk_ids"][0]):
+            self._held[oid] = (msg["round"], await self.get(oid))
+
     async def post_upload(self, rnd, body: bytes, token: str | None = None) -> tuple[int, dict]:
         headers = {"X-Session-Token": self.token if token is None else token}
         async with self.http.post(f"{self.base}/upload/{rnd}", data=body, headers=headers, ssl=self.ssl) as r:
@@ -88,7 +103,8 @@ class NetClient:
             raw = await self.get(msg["weights_id"])
             weights = decode_tensor_set(raw)
             self._cached = (msg["weights_id"], weights) if len(raw) <= self.cache_bytes else (None, None)
-        batch = decode_tensor_set(await self.get(msg["batch_id"]))
+        batch = decode_tensor_set(await self.take(msg["batch_id"]))
+        self._probed = msg["round"]
         self.weights, losses = run_chunk(self.ir, weights, batch, msg["hyper"])
         self.probe_rows = next(iter(batch.values())).shape[0]
         await self.ws.send_json({"type": "probe_result", "round": msg["round"], "gpu_ms": 0.0, "loss": losses[0]})
@@ -96,7 +112,7 @@ class NetClient:
     async def on_job(self, msg: dict) -> None:
         losses, rows = [], 0
         for cid in msg["chunk_ids"]:                         # the chunk's parts, in order (protocol 2)
-            part = decode_tensor_set(await self.get(cid))
+            part = decode_tensor_set(await self.take(cid))
             self.weights, part_losses = run_chunk(self.ir, self.weights, part, msg["hyper"])
             losses += part_losses
             rows += next(iter(part.values())).shape[0]

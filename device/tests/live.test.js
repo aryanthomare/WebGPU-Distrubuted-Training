@@ -94,3 +94,9 @@ test('the live map shows the buffer in async mode', () => {
   applyEvent(s, { event: 'apply', t: 4, round: 1, jobs: [{ job: 1 }, { job: 2 }] });
   assert.match(hostLabel(s), /buffer 0 of 2/);
 });
+
+test('packetFor labels a prefetch', () => {
+  const p = packetFor({ event: 'sent', device: 'a', what: 'prefetch', bytes: 2048, wire_bytes: 1024 });
+  assert.equal(p.dir, 'down');
+  assert.match(p.label, /prefetch/);
+});

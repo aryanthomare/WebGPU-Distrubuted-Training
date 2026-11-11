@@ -209,3 +209,57 @@ test('cacheBudget: heap limit / 4, else device memory / 8, else 256 MB', () => {
   assert.equal(cacheBudget({}), 268435456);
   assert.equal(cacheBudget(), 268435456);
 });
+
+// ---- prefetch (protocol 3, async mode) ----
+const tick = () => new Promise((r) => setTimeout(r, 20));
+
+test('a prefetched batch and first part are used without another fetch', async () => {
+  const { agent, ids, sent, fetched } = await setup();
+  agent.prefetch({ type: 'prefetch', round: 1, batch_id: ids.probe, chunk_ids: ids.parts });
+  await tick();
+  assert.deepEqual(fetched, [ids.probe, ids.parts[0]]); // only the batch and the first part, before any probe
+  await agent.handle(probe(ids, 1));
+  await agent.handle(job(ids, 1, ids.parts));
+  assert.deepEqual(sent.map((m) => m.type), ['probe_result', 'result']);
+  for (const id of [ids.probe, ...ids.parts]) assert.equal(fetched.filter((f) => f === id).length, 1, id);
+});
+
+test('a second prefetch replaces the first, but not the running job\'s data', async () => {
+  const a = await setup();
+  a.agent.prefetch({ type: 'prefetch', round: 1, batch_id: a.ids.probe, chunk_ids: a.ids.parts });
+  a.agent.prefetch({ type: 'prefetch', round: 2, batch_id: a.ids.chunk, chunk_ids: [a.ids.parts[1]] });
+  await tick();
+  await a.agent.handle(probe(a.ids, 1)); // round 1's data was replaced: fetched again
+  assert.equal(a.fetched.filter((f) => f === a.ids.probe).length, 2);
+
+  const b = await setup();
+  b.agent.prefetch({ type: 'prefetch', round: 1, batch_id: b.ids.probe, chunk_ids: b.ids.parts });
+  await b.agent.handle(probe(b.ids, 1)); // job 1 is now the running job
+  b.agent.prefetch({ type: 'prefetch', round: 2, batch_id: b.ids.chunk, chunk_ids: [b.ids.parts[1]] });
+  await b.agent.handle(job(b.ids, 1, [b.ids.parts[0]]));
+  assert.equal(b.fetched.filter((f) => f === b.ids.parts[0]).length, 1);
+});
+
+test('a failed prefetch falls back to a fresh fetch', async () => {
+  const rejections = [];
+  const onReject = (e) => rejections.push(e);
+  process.on('unhandledRejection', onReject);
+  const { agent, ids, sent } = await setup({ corrupt: 4 }); // the batch and the first part each fail twice
+  agent.prefetch({ type: 'prefetch', round: 1, batch_id: ids.probe, chunk_ids: ids.parts });
+  await tick();
+  await agent.handle(probe(ids, 1));
+  await agent.handle(job(ids, 1, ids.parts));
+  await tick();
+  process.off('unhandledRejection', onReject);
+  assert.deepEqual(sent.map((m) => m.type), ['probe_result', 'result']);
+  assert.deepEqual(rejections, []);
+});
+
+test('welcome drops held prefetches', async () => {
+  const { agent, ids, fetched } = await setup();
+  agent.prefetch({ type: 'prefetch', round: 1, batch_id: ids.probe, chunk_ids: ids.parts });
+  await tick();
+  await agent.handle({ type: 'welcome', accepted: true });
+  await agent.handle(probe(ids, 1));
+  assert.equal(fetched.filter((f) => f === ids.probe).length, 2);
+});

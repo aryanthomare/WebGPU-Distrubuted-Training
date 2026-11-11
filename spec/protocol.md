@@ -146,6 +146,18 @@ endpoints; only the meaning of the round number changes:
 - `run_state.round` carries the host's current **version** (the number of updates applied).
 - The device agent needs no change: it already echoes the `round` it was sent.
 
+**`prefetch`** (host → device, protocol 3, async mode)
+```json
+{"type": "prefetch", "round": 13, "batch_id": "e7…", "chunk_ids": ["f9…", "0b…"]}
+```
+Sent while the device trains a job: `round` is the device's **next** job number, whose probe batch and chunk the host
+has already chosen. The device downloads `batch_id` and the **first** of `chunk_ids` in the background and holds them
+in memory; the later `probe` and `job` for that job number name the same IDs, so those downloads are already done.
+The device never answers a `prefetch`, and a prefetch that fails or hasn't finished is not an error: the job fetches
+what it lacks. A device holds the prefetch of one upcoming job: a new `prefetch` replaces any held data except what
+belongs to the job it is running. A `welcome` empties it. If the host never starts that job (the device left, or the
+run ended) nothing more is sent.
+
 The run log's events (`job_start`, `apply`, ...) are not part of the protocol.
 
 ## Upload responses

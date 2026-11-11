@@ -26,6 +26,7 @@ export class Agent {
    */
   constructor({ send, getObject, upload, loadRuntime, status = () => {}, cacheBytes = 0 }) {
     Object.assign(this, { send, getObject, upload, loadRuntime, status, cacheBytes });
+    this.held = new Map(); // prefetched downloads: id -> { round, promise } (protocol.md, prefetch)
     this.cached = null; // { id, weights }: the latest probe's weights, kept if they fit cacheBytes (protocol 3)
     this.graphId = null;
     this.ir = null;
@@ -47,6 +48,35 @@ export class Agent {
       }
     }
     throw Object.assign(new Error(`object ${id} failed twice (${why})`), { code: 'hash_mismatch' });
+  }
+
+  /**
+   * A `prefetch` message: start downloading the next job's probe batch and first chunk part. Called at once, not
+   * queued behind the job that is training. Replaces held data, except the running job's (its `job` message may
+   * still be on its way).
+   */
+  prefetch(msg) {
+    for (const [id, h] of this.held) if (h.round !== this.probedRound) this.held.delete(id);
+    for (const id of [msg.batch_id, msg.chunk_ids?.[0]]) {
+      if (typeof id !== 'string') continue;
+      const promise = this.fetchVerified(id);
+      promise.catch(() => {}); // a failed prefetch is not an error: the job fetches what it lacks
+      this.held.set(id, { round: msg.round, promise });
+    }
+  }
+
+  /** An object for the running job: the prefetched download if one is held, else a fresh one. */
+  async #take(id) {
+    const h = this.held.get(id);
+    if (h) {
+      this.held.delete(id);
+      try {
+        return await h.promise;
+      } catch (e) {
+        if (e instanceof RangeError) throw e;
+      }
+    }
+    return this.fetchVerified(id);
   }
 
   /** Handle one host message. The caller handles messages one at a time, in order. */
@@ -85,7 +115,7 @@ export class Agent {
       weights = decodeTensorSet(bytes);
       if (bytes.length <= this.cacheBytes) this.cached = { id: msg.weights_id, weights };
     }
-    const batch = decodeTensorSet(await this.fetchVerified(msg.batch_id));
+    const batch = decodeTensorSet(await this.#take(msg.batch_id));
     this.runtime.setWeights(weights);
     const { losses, gpuMs } = await this.runtime.runChunk(batch, msg.hyper);
     this.probedRound = msg.round;
@@ -98,7 +128,7 @@ export class Agent {
     // the chunk comes in parts (protocol 2): fetch the next part while the GPU trains the current one
     const ids = msg.chunk_ids, losses = [];
     // marked handled at once: a prefetch can fail while the current part trains (awaiting it still throws)
-    const prefetch = (id) => { const p = this.fetchVerified(id); p.catch(() => {}); return p; };
+    const prefetch = (id) => { const p = this.#take(id); p.catch(() => {}); return p; };
     let steps = 0, gpuMs = 0, next = prefetch(ids[0]);
     for (let i = 0; i < ids.length; i++) {
       const bytes = await next;
@@ -123,6 +153,7 @@ export class Agent {
 
   #forget() {
     this.cached = null;
+    this.held.clear();
   }
 
   #dropRuntime() {
