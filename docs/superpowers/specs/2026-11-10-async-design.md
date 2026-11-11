@@ -109,7 +109,8 @@ device count on one profile and prints, per run: simulated time to target (or "n
 trained, versions or rounds, final loss/accuracy. Profiles from our measurements:
 - `lan`: RTX 5080, Apple M4, an Intel PC, iPhone (about 1/7 of the M4), per-sample times from `docs/benchmarks.md`
   per model, plus a per-job fixed cost (transfer).
-- `lan-stalls`: `lan` with the iPhone stalling (paused app) for a few job lengths now and then, seeded.
+- `lan-stalls`: `lan`, plus the iPhone stalls (a paused app) before 1 job in 10 for 3 × `target_seconds`, from a
+  seeded random generator; a stall past the deadline is a drop, as on the LAN.
 
 **LAN:** the same config with `mode = "sync"` and `mode = "async"` on the real devices, timed by the run log.
 
