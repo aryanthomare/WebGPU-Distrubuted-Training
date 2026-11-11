@@ -335,6 +335,34 @@ export async function fuseCompare(fixture) {
   return { kernels: { fused: fused.kernels, unfused: plain.kernels }, mismatches };
 }
 
+/** Zero-copy views: the runtime with free views against one that copies them (lower.js `views: false`). */
+export async function viewCompare(fixture) {
+  const { loadGraph } = await import('../runtime.js');
+  const { ir, expected, sets } = await loadSpiralFixture(fixture);
+  const VIEWS = ['aten.view.default', 'aten.squeeze.dims', 'aten.unsqueeze.default'];
+  const outputs = new Set(ir.outputs.map((o) => o.ref));
+  const run = async (options) => {
+    const rt = await loadGraph(await getDevice(), ir, options);
+    try {
+      rt.setWeights(weightsSet(sets));
+      const losses = [...(await rt.runChunk(sets.probe, { lr: expected.lr })).losses,
+        ...(await rt.runChunk(sets.chunk, { lr: expected.lr })).losses];
+      const viewKernels = rt.steps.filter((s) => VIEWS.includes(s.op) && !outputs.has(s.label)).map((s) => s.label);
+      return { losses, weights: await rt.readWeights(), kernels: rt.steps.length, viewKernels };
+    } finally { rt.destroy(); }
+  };
+  const free = await run({}), copied = await run({ views: false });
+  const mismatches = [];
+  const same = (got, want, label) => { // the same kernels on the same bytes: bit-identical
+    for (let i = 0; i < want.length; i++) {
+      if (!Object.is(got[i], want[i])) { mismatches.push(`${label}[${i}]: free ${got[i]}, copied ${want[i]}`); return; }
+    }
+  };
+  same(free.losses, copied.losses, 'losses');
+  for (const [name, t] of copied.weights) same(free.weights.get(name).data, t.data, name);
+  return { kernels: { free: free.kernels, copied: copied.kernels }, viewKernels: free.viewKernels, mismatches };
+}
+
 /**
  * bmm on random [B,M,K] x [B,K,N] against a float64 reference. `ta` / `tb`: the operand is stored with its last two
  * dims swapped and read in place (what lower.js does with a permute). Returns the largest |got - want| / (1 + |want|).

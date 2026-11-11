@@ -121,6 +121,16 @@ for (const fixture of ['bench_mlp', 'cnn_zoo']) {
   });
 }
 
+// zero-copy views: same results as copying them, with no view kernels left
+for (const fixture of ['bench_mlp', 'cnn_zoo', 'gpt_tiny_adamw', 'transformer_zoo']) {
+  test(`${fixture}: free views and copied views agree, and no view kernel runs`, async () => {
+    const r = await inPage('viewCompare', fixture);
+    assert.deepEqual(r.mismatches, []);
+    assert.ok(r.kernels.free < r.kernels.copied, JSON.stringify(r.kernels));
+    assert.deepEqual(r.viewKernels, []);
+  });
+}
+
 // transformers: graph version 3 (constants and optimizer state)
 for (const fixture of ['gpt_tiny', 'gpt_tiny_adamw', 'gpt_tiny_muon', 'transformer_zoo']) {
   test(`${fixture}: probe then chunk in parts match M3`, async () => {

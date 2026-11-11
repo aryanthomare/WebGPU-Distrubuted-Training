@@ -3,6 +3,8 @@
 //  - a transpose (a permute that swaps the last two dims) of a transpose is its source; so is a clone or an alias;
 //  - a matmul (mm, addmm, bmm) whose operand is a transpose reads the source in place ({ ref, t: true }, see
 //    kernels/matrix.js);
+//  - a view, squeeze or unsqueeze is free ({ ...node, view: true }): graph values are packed, so its value is its
+//    source's bytes under a new shape. The runtime runs no kernel for it and gives it the source's buffer;
 //  - nodes whose values nothing reads any more are dropped;
 //  - an element-wise node with one reader, itself element-wise and of the same shape, is computed inside that
 //    reader's kernel ({ fused: node } as the operand, see kernels/elementwise.js).
@@ -13,6 +15,7 @@ const MAX_LEAVES = 7; // a kernel has 8 storage buffers: 7 inputs and the output
 // op -> positions of the matrix operands
 const MATMUL = { 'aten.mm.default': [0, 1], 'aten.addmm.default': [1, 2], 'aten.bmm.default': [0, 1] };
 const COPIES = new Set(['aten.clone.default', 'aten.alias.default']); // same values: graph values are always packed
+const VIEWS = new Set(['aten.view.default', 'aten.squeeze.dims', 'aten.unsqueeze.default']); // same bytes, new shape
 
 /** permute(x, [0, ..., r-1, r-2]): swaps the last two dims and nothing else */
 function isTranspose(node) {
@@ -64,7 +67,7 @@ function fuseElementwise(nodes, outputs) {
 }
 
 /** @returns the nodes to run, in order (unchanged nodes are the graph's own objects) */
-export function lower(ir, { fuse = true } = {}) {
+export function lower(ir, { fuse = true, views = true } = {}) {
   const outputs = new Set(ir.outputs.map((o) => o.ref));
   const alias = new Map(); // value name -> the equal value to read instead
   const made = new Map(); // value name -> its lowered single-output node
@@ -78,6 +81,8 @@ export function lower(ir, { fuse = true } = {}) {
       if (src && isTranspose(src) && !outputs.has(node.name)) alias.set(node.name, src.args[0].ref);
     }
     if (COPIES.has(node.op) && !node.kwargs?.memory_format && !outputs.has(node.name)) alias.set(node.name, node.args[0].ref);
+    // a graph output keeps its copy: it needs a buffer of its own that lasts to the end of the step
+    if (views && VIEWS.has(node.op) && !outputs.has(node.name)) node = { ...node, view: true };
     if (node.op in MATMUL) {
       const args = [...node.args];
       for (const p of MATMUL[node.op]) {

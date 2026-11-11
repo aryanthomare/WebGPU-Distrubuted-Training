@@ -112,17 +112,21 @@ export class Runtime {
     const metaOf = (r) => this.metas.get(r);
     const bytesOf = (name) => Math.max(BYTES, numelOf(metaOf(name).shape) * BYTES);
     const create = (size) => { this.plannedBytes += size; return this.device.createBuffer({ size, usage }); };
-    // inputs, graph outputs and empty values keep a buffer of their own; every other value takes a planned slot
-    const parts = this.nodes.flatMap((node) => generateNode(node, metaOf));
+    // inputs, graph outputs and empty values keep a buffer of their own; every other value takes a planned slot,
+    // except free views (lower.js), which run no kernel and use their source's buffer
+    const viewOf = new Map(this.nodes.filter((n) => n.view).map((n) => [n.name, n.args[0].ref]));
+    const parts = this.nodes.filter((n) => !n.view).flatMap((node) => generateNode(node, metaOf));
     const pinned = new Set([...this.ir.inputs.map((i) => i.name), ...this.ir.outputs.map((o) => o.ref),
       ...parts.filter((p) => p.numel === 0).map((p) => p.out)]);
-    const plan = planBuffers(parts.filter((p) => p.numel > 0), bytesOf, pinned);
+    const plan = planBuffers(parts.filter((p) => p.numel > 0), bytesOf, pinned, viewOf);
     this.plannedBytes = 0; // GPU memory actually allocated; valueBytes is what one buffer per value would take
     this.valueBytes = [...pinned, ...plan.slotOf.keys()].reduce((a, name) => a + bytesOf(name), 0);
     const slots = plan.slotBytes.map(create);
     for (const name of pinned) this.buffers.set(name, create(bytesOf(name)));
     for (const [name, slot] of plan.slotOf) this.buffers.set(name, slots[slot]);
+    for (const [view, source] of viewOf) this.buffers.set(view, this.buffers.get(source)); // in order: chains resolve
     for (const node of this.nodes) {
+      if (node.view) continue;
       for (const { pipeline, refs, numel, out, workgroups } of await compileNode(this.device, node, metaOf)) {
         if (numel === 0) continue;
         const bindGroup = this.device.createBindGroup({

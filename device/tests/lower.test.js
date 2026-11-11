@@ -120,3 +120,24 @@ test('transformers: clones and aliases are gone, and a bmm reads a transposed op
     assert.ok(nodes.some((n) => n.op === 'aten.bmm.default' && n.args.some((a) => a.t)), `${name}: no bmm reads in place`);
   }
 });
+
+// ---- zero-copy views: view, squeeze and unsqueeze of a packed value are its bytes under a new shape ----
+const VIEWS = new Set(['aten.view.default', 'aten.squeeze.dims', 'aten.unsqueeze.default']);
+
+test("views of packed values are marked free (no kernel, the source's buffer), except graph outputs", () => {
+  for (const name of ['gpt_tiny_adamw', 'mnist_cnn', 'bench_mlp']) {
+    const ir = load(name);
+    const outputs = new Set(ir.outputs.map((o) => o.ref));
+    const views = lower(ir).filter((n) => VIEWS.has(n.op));
+    assert.ok(views.length > 0, `${name} has no views`);
+    for (const n of views) assert.equal(n.view, outputs.has(n.name) ? undefined : true, `${name}: ${n.name}`);
+  }
+});
+
+test('a view that is a graph output keeps its copy; views: false copies every view', () => {
+  const ir = { inputs: [{ name: 'x', ...f32([2, 3]) }], outputs: [{ ref: 'v2', role: 'loss' }], nodes: [
+    { name: 'v1', op: 'aten.view.default', args: [{ ref: 'x' }, [6]], kwargs: {}, out: f32([6]) },
+    { name: 'v2', op: 'aten.unsqueeze.default', args: [{ ref: 'v1' }, 0], kwargs: {}, out: f32([1, 6]) }] };
+  assert.deepEqual(lower(ir).map((n) => [n.name, n.view]), [['v1', true], ['v2', undefined]]);
+  assert.deepEqual(lower(ir, { views: false }).map((n) => n.view), [undefined, undefined]);
+});

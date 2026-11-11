@@ -5,11 +5,14 @@
  * @param parts [{ refs: string[], out: string }] in execution order (one per kernel)
  * @param bytesOf (value name) => buffer size in bytes
  * @param pinned Set of value names that keep a buffer of their own (graph inputs and outputs, empty values)
- * @returns { slotOf: Map<value name, slot index>, slotBytes: number[] } (pinned values have no slot)
+ * @param viewOf Map<view value, its source>: free views (lower.js) have no part and read their source's buffer, so
+ *   reading a view keeps the source's buffer alive
+ * @returns { slotOf: Map<value name, slot index>, slotBytes: number[] } (pinned values and views have no slot)
  */
-export function planBuffers(parts, bytesOf, pinned) {
+export function planBuffers(parts, bytesOf, pinned, viewOf = new Map()) {
+  const root = (name) => { while (viewOf.has(name)) name = viewOf.get(name); return name; };
   const lastUse = new Map();
-  parts.forEach((p, k) => { for (const r of p.refs) lastUse.set(r, k); });
+  parts.forEach((p, k) => { for (const r of p.refs) lastUse.set(root(r), k); });
   const slotOf = new Map(), slotBytes = [], free = new Map(); // free: bytes -> slots with nothing live in them
   const release = (name) => {
     if (!slotOf.has(name)) return; // pinned
@@ -23,7 +26,7 @@ export function planBuffers(parts, bytesOf, pinned) {
       // the output is placed before this part's inputs are released, so it never shares a buffer with them
       slotOf.set(p.out, free.get(bytes)?.pop() ?? slotBytes.push(bytes) - 1);
     }
-    for (const r of new Set(p.refs)) if (lastUse.get(r) === k) release(r);
+    for (const r of new Set(p.refs.map(root))) if (lastUse.get(r) === k) release(r);
     if (!lastUse.has(p.out)) release(p.out); // nothing reads it
   });
   return { slotOf, slotBytes };
