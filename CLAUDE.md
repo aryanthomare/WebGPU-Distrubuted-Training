@@ -15,7 +15,10 @@ work (tiled matmul, fused element-wise kernels, shared GPU buffers; `docs/benchm
 version 3: constants and optimizer state; AdamW and Muon in the graph; nanoGPT on tiny-Shakespeare:
 `configs/nanogpt-baby-lan.toml`, `configs/nanogpt-char-lan.toml`; text from a run: `python -m host.experiments.sample <run dir>`).
 Benchmark: 6,811 GFLOP/s on the RTX 5080, 1,114 on the M4 (target 400: met); `nanogpt-char` 189 ms/step on the RTX 5080.
-Next: nanoGPT over the LAN, then compressed weight transfer.
+Async mode (`mode = "async"` in `[rounds]`, branch `async`): results applied as they arrive, every `buffer`
+of them, scaled by staleness; `configs/lenet5-lan-async.toml`, `configs/nanogpt-baby-lan-async.toml`. Simulated
+comparison: `python -m host.experiments.compare <config> --profile lan`.
+Next: async vs sync on the LAN, nanoGPT over the LAN, then compressed weight transfer.
 Each step is planned in `docs/superpowers/plans/`, built test-first, reviewed, then tested on the Mac.
 Run: `python -m host.serve configs/spiral-lan.toml`, then open the printed join URL in Chrome on each device and
 the printed dashboard URL to watch, restart (New run / Continue) or stop. The host stays up between runs

@@ -185,6 +185,21 @@ When an assumption gets confirmed or overturned, move or edit it here.
     Linear layers; every node of those 4 traced graphs matches M3 on the GPU. Models: `nanogpt-baby`, `nanogpt-char`
     (nanoGPT's settings, dropout 0, no biases) on tiny-Shakespeare characters in non-overlapping windows;
     `python -m host.experiments.sample <run dir>` prints text from a run. Results in docs/benchmarks.md.
+- **Asynchronous training (user confirmed 2026-11-10;** design in
+  `docs/superpowers/specs/2026-11-10-async-design.md`, plan in `docs/superpowers/plans/2026-11-10-async.md`).
+  - `mode = "async"` (default `"sync"`): each device runs its own probe -> train -> report loop with jobs sized to
+    `target_seconds`; results are buffered and every `buffer` (K, default `min_devices`) of them is applied through
+    the run's strategy, each change scaled by 1/sqrt(1 + staleness) (FedBuff), without renormalizing. `max_rounds`
+    counts versions (updates applied).
+  - Protocol: unchanged messages; in async mode `round` carries the job number (unique per run), uploads are
+    accepted for the uploading device's current job, `run_state.round` is the version (spec/protocol.md).
+  - Run log: `job_start`, `apply`, `discarded`; `round` fields of run_start/run_end/paused/eval/checkpoint/apply
+    carry the version. Replay of an async run is exact; per-version replay needs the checkpoints of every start
+    version (`checkpoint_every = 1`).
+  - End of a run: by `max_rounds` or a target, results still in flight or buffered are discarded (logged); by Stop,
+    they are applied as one last partial update. A resume serves the samples of unapplied jobs again.
+  - In-process simulated runs can run on a virtual clock (`host/coordinator/simclock.py`) so devices finish in
+    real-world order; `python -m host.experiments.compare` times sync against async that way.
 - **Performance (user confirmed 2026-11-10;** design in `docs/superpowers/specs/2026-11-10-performance-design.md`).
   Everything happens in the device runtime when a graph loads; the graph format, protocol and encoding are unchanged.
   - **Target:** ≥ 400 GFLOP/s on the Apple M4 for the benchmark step (`bench_mlp` at 16,384 rows: the MLP half of
@@ -427,6 +442,11 @@ When an assumption gets confirmed or overturned, move or edit it here.
 - A device's chunk is split into minibatches; each local step uses the next minibatch, so N = chunk size ÷ batch size.
 - The graph is fetched once per session; the probe batch, a data chunk and the weights every round.
 - The existing `index.html` stays as the first proof of concept.
+
+- **Async comparison profiles** (`host/experiments/compare.py`): the Intel PC is 10x slower per sample than the RTX
+  5080 (not measured); fixed costs 0.2 s per phase (0.5 s on the iPhone); iPhone stalls 1 job in 10 for 3 x
+  `target_seconds` in `lan-stalls`. Replace with LAN measurements when they exist.
+- **Async LAN configs use `buffer = 4`**: the device count in the simulated profiles, the best async setting there.
 
 ## Tracing spike results (2026-11-06, torch 2.13.0, Python 3.14)
 - `make_fx` + `grad_and_value` + core ATen decompositions traces the whole spiral-MLP step (forward, loss,

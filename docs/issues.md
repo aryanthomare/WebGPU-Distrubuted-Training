@@ -59,6 +59,12 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 - MNIST encoding: send images as uint8 and convert to float on the GPU, or as float32? The 60k training images
   are ~47 MB as uint8 vs ~188 MB as float32, before splitting across devices. Needs uint8 in the tensor encoding spec.
 
+**Async mode (M7)**
+- **Async with AdamW was 2x slower than sync in simulation** (baby GPT, docs/benchmarks.md) while async beat sync
+  on LeNet-5 (SGD) by 1.3-2.4x. Open: does the LAN show the same? Which staleness rule or buffer size fixes AdamW?
+- The comparison profiles' Intel speed and fixed costs are assumed; LAN runs of `configs/*-async.toml` against
+  their sync configs are the next measurement.
+
 ## Risks
 - `make_fx` / core ATen decomposition APIs aren't fully stable, so the graph can change between torch versions.
 - Browser GPU limits (buffer size, workgroup limits) vary by device and may cap model and chunk size.

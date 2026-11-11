@@ -179,3 +179,8 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   transformer graphs against M3. nanoGPT models on tiny-Shakespeare (`configs/nanogpt-baby-lan.toml`,
   `configs/nanogpt-char-lan.toml`); full checks measure the share of a round's update that differs. Simulated
   `nanogpt-baby` reaches test loss 2.0 in 7 rounds with Muon, 11 with AdamW. RTX 5080: `nanogpt-char` at 189 ms/step.
+- [x] Async mode (branch `async`, 2026-11-10): FedBuff-style buffered aggregation (`mode = "async"`, `buffer = K`),
+  staleness-weighted, through the existing strategies; job numbers in the protocol's `round`; exact replay and
+  resume; dashboard versions; a virtual clock for simulated runs and `python -m host.experiments.compare`.
+  Simulated: async beats sync on LeNet-5 (1.3-2.4x) but takes 2x on the AdamW baby GPT (docs/benchmarks.md).
+- [ ] Async vs sync on the LAN (`configs/*-async.toml` against their sync configs).

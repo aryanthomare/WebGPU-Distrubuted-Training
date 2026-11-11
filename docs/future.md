@@ -151,7 +151,8 @@ detect bad or malicious weight updates (e.g. robust averaging, more verification
 - **Equal weighting:** every device counts the same, as a baseline.
 - **Synchronous gradient averaging:** each device computes gradients for one step; the host averages them and
   updates every step. Classic data-parallel training; far more communication per sample.
-- **Asynchronous updates:** the host applies each device's update as it arrives instead of waiting for a round.
+- **Asynchronous updates:** built 2026-11-10 as `mode = "async"` (assumptions.md, "Asynchronous training").
+  The original outline, kept for context: the host applies each device's update as it arrives instead of waiting for a round.
   No waiting on slow devices, but updates can be based on stale weights.
   Outline (user raised as the next direction after performance, 2026-11-10): FedBuff-style buffered aggregation
   (Nguyen et al. 2022). Each job records the global version it started from; the device returns its delta; the host
@@ -170,6 +171,35 @@ assumptions.md, "Server-side optimizers".)
 these drop-in additions later.
 
 **Brings it back:** the proof of concept works and M11 can log runs, so comparisons are possible.
+
+## Async: learned job lengths per device
+**Idea:** tune each device's job duration (and with it its share of the data) from the run logs, longer for steady
+fast devices, shorter for ones that stall.
+**Why it's parked:** the first async version sizes every job to `target_seconds`, which kept staleness low; the
+comparison has to show where the time goes first.
+**Brings it back:** LAN logs showing stalls or idle time that a different job length would remove.
+
+## Async: other staleness rules
+**Idea:** functions other than 1/sqrt(1 + s) (polynomial, hinge), or dropping results older than some staleness.
+**Why it's parked:** FedBuff's function is the published default.
+**Brings it back:** the simulated baby GPT, where async with AdamW took 2x sync's time with most updates 1 version
+stale (docs/benchmarks.md): a harsher rule is the first thing to try.
+
+## Async: delayed Nesterov as its own server optimizer
+**Idea:** Liu et al. 2024's fix for momentum in async Local-SGD: plain steps between momentum steps every N updates.
+**Why it's parked:** a buffer of K with `fedopt` momentum stepping once per buffer covers it in spirit.
+**Brings it back:** async `fedopt` momentum runs that do worse than async `fedavg`.
+
+## Async: optimizer state kept between a device's jobs
+**Idea:** let a device keep its AdamW/Muon state from one job to the next instead of starting from zero.
+**Why it's parked:** zero state keeps verification and replay exact without sending state (assumptions.md,
+"Transformers").
+**Brings it back:** AdamW async runs where restarting Adam each job is the measured cost.
+
+## Async: overlap a device's next probe with its upload
+**Idea:** send the next job's probe while the previous result uploads, hiding one round trip per job.
+**Why it's parked:** small next to a 5 s job.
+**Brings it back:** short jobs or slow links where per-job overhead shows in the logs.
 
 ## Protocol support for gradients
 **Idea:** let the protocol send back either weights or gradients, with the host telling the device which.

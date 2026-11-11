@@ -1,0 +1,34 @@
+# Async twin of lenet5-lan.toml: the same run in async mode, to compare on the LAN.
+# LAN run, MNIST digits with LeNet-5 (LeCun et al., 1998): python -m host.serve configs/lenet5-lan-async.toml
+name = "lenet5-lan-async"
+seed = 0
+model = "lenet5"
+
+[data]
+test_fraction = 0.2
+
+[train]
+batch_size = 32        # batch 32 at lr 0.4 reached 98% in fewer rows than batch 8 at lr 0.1 (docs/benchmarks.md)
+lr = 0.4
+strategy = "fedavg"
+
+[rounds]
+mode = "async"         # results applied as they arrive, every `buffer` of them (async design)
+buffer = 4              # the device count did best in simulation (docs/benchmarks.md)
+target_seconds = 2.0
+deadline_factor = 3.0   # deadline = deadline_factor * target_seconds
+min_devices = 2
+max_rounds = 60  # versions in async mode
+target_accuracy = 0.98  # 0 = off
+checkpoint_every = 10
+verify_every = 10      # full M3 check of one device (rotating) every K rounds; 0 = off
+verify_tolerance = 1e-4 # quick checks (every round): max |gpu - ref| / (1 + |ref|) on the 2 checked losses
+round_tolerance = 0.05  # full checks (on join, every verify_every rounds): ||gpu - ref|| / ||ref - start|| on the weights
+
+[timing_override]       # deterministic mode: size chunks from these instead of measured timings
+enabled = false
+fixed_s = 0.05
+per_sample_s = 0.001
+
+[server]
+port = 8443
