@@ -78,7 +78,10 @@ test('fusion inlines single-reader element-wise chains', () => {
     for (const n of fused.filter((x) => fusedOf(x.args).length)) {
       assert.ok(ELEMENTWISE_OPS.has(n.op), `${name}: ${n.op} has fused operands`);
       assert.ok(leaves(n).size <= 7, `${name}: ${n.name} reads ${leaves(n).size} buffers`);
-      for (const e of fusedOf(n.args)) assert.deepEqual(e.out.shape, n.out.shape);
+      for (const e of fusedOf(n.args)) {
+        const one = e.out.shape.reduce((a, b) => a * b, 1) === 1;
+        assert.ok(one || JSON.stringify(e.out.shape) === JSON.stringify(n.out.shape), `${name}: ${e.name} ${JSON.stringify(e.out.shape)} in ${JSON.stringify(n.out.shape)}`);
+      }
     }
   }
 });
@@ -108,6 +111,39 @@ test('a fused kernel stops growing at 7 input buffers', () => {
   const lowered = lower(graph(inputs, nodes, 's9'));
   assert.ok(lowered.length > 1 && lowered.length < nodes.length, `${lowered.length} kernels`);
   for (const n of lowered) assert.ok(leaves(n).size <= 7, `${n.name} reads ${leaves(n).size} buffers`);
+});
+
+test('a one-element operand fuses into a reader of any shape', () => {
+  for (const shape of [[], [1], [1, 1]]) {
+    const g = graph(['x'], [ew('s', 'aten.mul.Scalar', [{ ref: 'lr' }, 0.1], shape),
+      ew('y', 'aten.mul.Tensor', [{ ref: 'x' }, { ref: 's' }], [4])], 'y');
+    g.inputs.push({ name: 'lr', ...f32(shape) });
+    const lowered = lower(g);
+    assert.deepEqual(lowered.map((n) => n.name), ['y'], JSON.stringify(shape));
+    assert.deepEqual(fusedOf(lowered[0].args).map((e) => e.name), ['s']);
+  }
+});
+
+test('a one-element operand read twice or a graph output is not fused', () => {
+  const twice = graph(['x'], [ew('s', 'aten.neg.default', [{ ref: 'lr' }], []),
+    ew('y', 'aten.mul.Tensor', [{ ref: 'x' }, { ref: 's' }]), ew('z', 'aten.add.Tensor', [{ ref: 'y' }, { ref: 's' }])], 'z');
+  twice.inputs.push({ name: 'lr', ...f32([]) });
+  assert.ok(lower(twice).some((n) => n.name === 's'));
+  const output = graph(['x'], [ew('s', 'aten.neg.default', [{ ref: 'lr' }], []),
+    ew('y', 'aten.mul.Tensor', [{ ref: 'x' }, { ref: 's' }])], 'y');
+  output.inputs.push({ name: 'lr', ...f32([]) });
+  output.outputs.push({ ref: 's', role: 'state' });
+  assert.ok(lower(output).some((n) => n.name === 's'));
+});
+
+test('one-element operands still respect the 7-buffer limit', () => {
+  // y = x0 * s1 * ... * s8, each s_k = neg(l_k): every fused scalar adds a leaf
+  const nodes = [];
+  for (let k = 1; k <= 8; k++) nodes.push(ew(`s${k}`, 'aten.neg.default', [{ ref: `l${k}` }], []));
+  for (let k = 1; k <= 8; k++) nodes.push(ew(`y${k}`, 'aten.mul.Tensor', [{ ref: k === 1 ? 'x0' : `y${k - 1}` }, { ref: `s${k}` }]));
+  const g = graph(['x0'], nodes, 'y8');
+  for (let k = 1; k <= 8; k++) g.inputs.push({ name: `l${k}`, ...f32([]) });
+  for (const n of lower(g)) assert.ok(leaves(n).size <= 7, `${n.name} reads ${leaves(n).size} buffers`);
 });
 
 test('transformers: clones and aliases are gone, and a bmm reads a transposed operand in place', () => {

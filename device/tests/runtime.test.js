@@ -113,7 +113,7 @@ test('bench_mlp (the performance benchmark, small): probe then chunk in parts ma
 });
 
 // performance sub-project: fused element-wise chains
-for (const fixture of ['bench_mlp', 'cnn_zoo']) {
+for (const fixture of ['bench_mlp', 'cnn_zoo', 'gpt_tiny_adamw', 'gpt_tiny_muon']) {
   test(`${fixture}: fused and unfused runtimes agree, with fewer kernels fused`, async () => {
     const r = await inPage('fuseCompare', fixture);
     assert.deepEqual(r.mismatches, []);

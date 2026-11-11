@@ -322,7 +322,7 @@ export async function fuseCompare(fixture) {
   const run = async (options) => {
     const rt = await loadGraph(await getDevice(), ir, options);
     try {
-      rt.setWeights(sets.weights);
+      rt.setWeights(weightsSet(sets)); // params and the graph's constants
       const losses = [...(await rt.runChunk(sets.probe, { lr: expected.lr })).losses, ...(await rt.runChunk(sets.chunk, { lr: expected.lr })).losses];
       return { losses, weights: await rt.readWeights(), kernels: rt.steps.length };
     } finally { rt.destroy(); }
@@ -423,4 +423,16 @@ export async function bmmCase({ B, M, K, N, ta = false, tb = false, matmul = 'ti
     worst = Math.max(worst, Math.abs(total(q * M * N + m * N + n) - want) / (1 + Math.abs(want)));
   }
   return got.data.length === split * B * M * N ? worst : Infinity;
+}
+
+/** y = x * (neg(lr) + 3) with the one-element operand fused into the [3, 4] kernel (lower.js): the largest error. */
+export async function fusedScalarCase() {
+  const f32 = (shape) => ({ dtype: 'float32', shape });
+  const x = Float32Array.from({ length: 12 }, (_, i) => i + 1);
+  const env = new Map([['x', { ...f32([3, 4]), data: x }], ['lr', { ...f32([1, 1]), data: Float32Array.of(0.5) }]]);
+  const neg = { name: 'n', op: 'aten.neg.default', args: [{ ref: 'lr' }], kwargs: {}, out: f32([1, 1]) };
+  const s = { name: 's', op: 'aten.add.Tensor', args: [{ fused: neg }, 3], kwargs: {}, out: f32([1, 1]) };
+  const node = { name: 'y', op: 'aten.mul.Tensor', args: [{ ref: 'x' }, { fused: s }], kwargs: {}, out: f32([3, 4]) };
+  const got = await runNode(await getDevice(), node, env, (r) => env.get(r));
+  return got.data.length === 12 ? Math.max(...x.map((v, i) => Math.abs(got.data[i] - v * 2.5))) : Infinity;
 }

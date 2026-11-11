@@ -8,8 +8,8 @@
 //  - nodes whose values nothing reads any more are dropped;
 //  - an mm or bmm with few output tiles and a long K (a weight gradient) runs as S partial matmuls over K chunks
 //    ({ ...node, name: `${name}_splitk`, split: S }, see kernels/matrix.js) and a sum over them that keeps the name;
-//  - an element-wise node with one reader, itself element-wise and of the same shape, is computed inside that
-//    reader's kernel ({ fused: node } as the operand, see kernels/elementwise.js).
+//  - an element-wise node with one reader, itself element-wise and of the same shape (or with one element), is
+//    computed inside that reader's kernel ({ fused: node } as the operand, see kernels/elementwise.js).
 import { ELEMENTWISE } from './kernels/elementwise.js';
 
 const isRef = (a) => a !== null && typeof a === 'object' && 'ref' in a;
@@ -39,6 +39,7 @@ export function refsOf(value) {
   return value?.fused ? refsOf(value.fused.args) : [];
 }
 
+const isOne = (shape) => shape.reduce((a, b) => a * b, 1) === 1;
 const valuesOf = (node) => (node.outs ? node.outs.filter(Boolean).map((o) => o.name) : [node.name]);
 
 const SPLIT_K = { minK: 256, minChunk: 128, targetTiles: 256, maxSplit: 16 };
@@ -76,7 +77,8 @@ function fuseElementwise(nodes, outputs) {
       const args = n.args.map((a) => {
         const e = isRef(a) ? made.get(a.ref) : undefined;
         if (!e || !(e.op in ELEMENTWISE) || readers.get(a.ref) !== 1 || outputs.has(a.ref)) return a;
-        if (JSON.stringify(e.out.shape) !== JSON.stringify(n.out.shape)) return a;
+        // a one-element value is the same at every element of the reader (its operands index to 0u)
+        if (!isOne(e.out.shape) && JSON.stringify(e.out.shape) !== JSON.stringify(n.out.shape)) return a;
         const after = new Set([...leaves].filter((r) => r !== a.ref).concat(refsOf(e.args)));
         if (after.size > MAX_LEAVES) return a;
         leaves = after;

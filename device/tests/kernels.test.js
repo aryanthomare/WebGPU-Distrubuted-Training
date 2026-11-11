@@ -207,6 +207,10 @@ test('cat refuses more than 7 inputs', async () => {
     { dtype: 'float32', shape: [8] }, ins), /at most 7/);
 });
 
+test('a fused one-element operand gives the same value at every element', async () => {
+  assert.ok(await inPage('fusedScalarCase') <= 1e-6);
+});
+
 test('slice_scatter writes src into the sliced positions (the backward of x[:, a:b])', async () => {
   const got = await inPage('runSynthetic', 'aten.slice_scatter.default', [ref('x'), ref('src'), 1, 1, 4, 2],
     { dtype: 'float32', shape: [1, 4, 3] },
