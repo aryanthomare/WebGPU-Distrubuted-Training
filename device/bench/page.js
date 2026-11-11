@@ -63,6 +63,20 @@ async function timeByOp(device, rt) {
   return rows.sort((a, b) => b.ms - a.ms);
 }
 
+/**
+ * Both matmul kernels alternately (tiled, reg8, tiled, reg8), `steps` steps each, in one page: the same temperature
+ * for each. onRun(matmul) is called before each run. @returns [{ matmul, stepMs }]
+ */
+export async function compareKernels(graph, steps, options = {}, onRun = () => {}) {
+  const runs = [];
+  for (const matmul of ['tiled', 'reg8', 'tiled', 'reg8']) {
+    onRun(matmul);
+    const r = await bench({ graph, steps, perKernel: false, byOp: false, options: { ...options, matmul } });
+    runs.push({ matmul, stepMs: r.stepMs });
+  }
+  return runs;
+}
+
 /** @returns { stepMs, gflops, flops, kernels, plannedBytes, valueBytes, loadMs, top: [{ label, op, ms }] } */
 /** The matmul kernel chosen for this device (runtime option matmul 'auto'), as lines. */
 export const choiceLines = (c) => (c ? [c.ms ? `matmul kernel: ${c.kernel} (kernels of a step: tiled ${c.ms.tiled.toFixed(2)} ms, reg8 ${c.ms.reg8.toFixed(2)} ms)`

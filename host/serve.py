@@ -44,7 +44,7 @@ async def serve(cfg: RunConfig, runs_root: Path, *, port: int, cert_dir: Path, r
     ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
     ctx.load_cert_chain(cert, key)
     c = make_coordinator(cfg, [], runs_root, resume_from=resume_from, wait_for_devices=True)
-    server = Server(c)
+    server = Server(c, bench_dir=runs_root / "bench")
     runner = web.AppRunner(server.app)
     await runner.setup()
     watcher = None

@@ -1,0 +1,63 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>wgdt bench agent</title>
+<style>
+  :root { --bg: #fff; --fg: #111; --dim: #666; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #111; --fg: #eee; --dim: #999; } }
+  body { font: 14px/1.4 ui-monospace, Menlo, Consolas, monospace; margin: 16px; background: var(--bg); color: var(--fg); }
+  pre { white-space: pre-wrap; }
+  #screen { color: var(--dim); }
+</style>
+<p>Bench agent: keep this page open with the screen on. It runs the benchmarks queued on the host and sends the
+results back (host/coordinator/bench_queue.py).</p>
+<p id="screen">screen: checking…</p>
+<button id="keep-awake" hidden>Keep the screen on</button>
+<pre id="log"></pre>
+<script type="module">
+  import { bench, compareKernels } from './page.js';
+  import { keepAwake } from '../agent/awake.js';
+
+  const logEl = document.getElementById('log');
+  const log = (m) => { logEl.textContent = `${new Date().toLocaleTimeString()}  ${m}\n${logEl.textContent}`.slice(0, 20000); };
+  const SCREEN = { on: 'screen: kept on', released: 'screen: page hidden, jobs wait until it is visible',
+    'needs-tap': 'screen: tap the button to keep it on', unsupported: 'screen: turn off Auto-Lock yourself' };
+  const awake = keepAwake({ onChange: (state) => {
+    document.getElementById('screen').textContent = SCREEN[state];
+    document.getElementById('keep-awake').hidden = state !== 'needs-tap';
+  } });
+  document.getElementById('keep-awake').addEventListener('click', () => awake.tap());
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const post = (body) => fetch('/bench/result', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body) });
+
+  /** One job: { graph, steps?, matmul?, compare?, nofuse?, perKernel? } -> the bench result (or { compare: runs }). */
+  async function run(job) {
+    const options = { ...(job.matmul && { matmul: job.matmul }), ...(job.nofuse && { fuse: false }) };
+    if (job.compare) return { compare: await compareKernels(job.graph, job.compare, options, (m) => log(`  ${m}…`)) };
+    return bench({ graph: job.graph, steps: job.steps ?? 4, perKernel: job.perKernel ?? false, options });
+  }
+
+  log('waiting for jobs');
+  for (;;) {
+    let job = null;
+    if (document.visibilityState === 'visible') { // a hidden page's GPU work is paused: leave jobs queued
+      try {
+        const r = await fetch('/bench/next', { cache: 'no-store' });
+        if (r.status === 200) job = await r.json();
+      } catch (e) {
+        log(`host unreachable: ${e.message}`);
+      }
+    }
+    if (!job) { await sleep(2000); continue; }
+    log(`job ${job.id}: ${job.graph}${job.matmul ? ` matmul ${job.matmul}` : ''}${job.compare ? ` compare ${job.compare}` : ` ${job.steps ?? 4} steps`}`);
+    try {
+      const result = await run(job);
+      await post({ job, ...result });
+      log(`job ${job.id}: done${result.stepMs ? ` (${result.stepMs.toFixed(2)} ms/step)` : ''}`);
+    } catch (e) {
+      await post({ job, error: e.message }).catch(() => {});
+      log(`job ${job.id}: failed: ${e.message}`);
+    }
+  }
+</script>

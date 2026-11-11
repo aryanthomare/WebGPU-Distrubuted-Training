@@ -11,6 +11,7 @@ import torch
 import segno
 from aiohttp import WSMsgType, web
 
+from host.coordinator.bench_queue import BenchQueue
 from host.coordinator.netdevice import NetDevice
 from host.coordinator.runs import NextRun
 from host.coordinator.store import ObjectStore, gzip_if_smaller
@@ -52,9 +53,10 @@ async def _no_stale_pages(request: web.Request, handler):
 
 
 class Server:
-    def __init__(self, coordinator, on_force_stop=None):
+    def __init__(self, coordinator, on_force_stop=None, bench_dir=Path("runs") / "bench"):
         """on_force_stop(): what a dashboard's stop(force=true) does; by default it cancels the current run's task
-        (run_task, set by the run loop), abandoning the run while the host stays up."""
+        (run_task, set by the run loop), abandoning the run while the host stays up. bench_dir: where benchmark
+        results from device/bench/agent.html go (bench_queue.py)."""
         self.on_force_stop = on_force_stop
         self.by_id: dict[str, NetDevice] = {}
         self.by_token: dict[str, NetDevice] = {}
@@ -82,6 +84,8 @@ class Server:
         app.router.add_static("/dashboard/", DASHBOARD_DIR)
         BENCH_DIR.mkdir(parents=True, exist_ok=True)  # git-ignored; aiohttp needs the folder to exist
         app.router.add_static("/fixtures/bench/", BENCH_DIR)
+        self.bench = BenchQueue(bench_dir)
+        self.bench.add_routes(app)
         self.app = app
 
     def attach(self, coordinator) -> None:
