@@ -207,3 +207,68 @@ def test_rejoin_does_not_start_a_second_loop(tmp_path):
             del open_jobs[e["device"]]
     assert any(e["device"] == "a" and e["job"] == 1 and e["reason"] == "replaced" for e in of(ev, "dropped"))
     assert s.stopped_by == "max_rounds"
+
+
+# ---- replay and resume ----
+from host.experiments.replay import compare  # noqa: E402
+
+
+def test_async_replay_is_exact(tmp_path):
+    cfg = replace(A, max_rounds=8, checkpoint_every=1, strategy="fedopt", server_optimizer="adam")
+    c, s, ev = run(cfg, [dev("a"), dev("b", 2.5e-3)], tmp_path)
+    result = compare(s.run_dir)
+    assert result["max_rel_err"] == 0.0 and result["round"] == 8, result
+    assert len(result["per_round"]) == 8 and set(result["per_round"].values()) == {0.0}, result
+
+
+def test_same_start_version_different_staleness(tmp_path):  # Review Focus 2
+    c, s, ev = run(replace(A, buffer=1, max_rounds=6, checkpoint_every=1), [dev("a"), dev("b")], tmp_path)
+    by_version = {}
+    for a in of(ev, "apply"):
+        for j in a["jobs"]:
+            by_version.setdefault(j["version"], set()).add(j["staleness"])
+    assert any(len(st) > 1 for st in by_version.values()), by_version
+    result = compare(s.run_dir)
+    assert result["max_rel_err"] == 0.0 and set(result["per_round"].values()) == {0.0}, result
+
+
+class Crasher(SimDevice):
+    run_task = None
+
+    async def train(self, rnd, chunk, hyper):
+        if rnd >= 7 and not self.run_task.done():
+            self.run_task.cancel()  # the host dies mid-job
+            await asyncio.sleep(1)
+        return await super().train(rnd, chunk, hyper)
+
+
+def test_async_resume_serves_in_flight_samples_again(tmp_path):  # Review Focus 5
+    cfg = replace(A, max_rounds=6, checkpoint_every=2)
+    crasher = dev("b", cls=Crasher)
+
+    async def crash():
+        c1 = make_coordinator(cfg, [dev("a"), crasher], tmp_path)
+        crasher.run_task = task = asyncio.ensure_future(c1.run_async())
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return c1
+
+    c1, _ = run_virtual(crash())
+    run_dir = c1.log.dir
+    ev = [json.loads(line) for line in (run_dir / "events.jsonl").read_text().splitlines()]
+    ckpt_at = max(i for i, e in enumerate(ev) if e["event"] == "checkpoint")
+    version = ev[ckpt_at]["round"]
+    applied = {j["job"] for a in of(ev[:ckpt_at], "apply") for j in a["jobs"]}
+    gone = {e["job"] for e in of(ev[:ckpt_at], "dropped")}
+    pending = [e["job"] for e in of(ev[:ckpt_at], "job_start") if e["job"] not in applied | gone]
+    assert pending, "the crash test needs a job in flight at the checkpoint"
+    first_probe = next(e for e in ev if e["event"] == "probe" and e["job"] == pending[0])
+
+    c2, s, ev2 = run(cfg, [dev("a"), dev("b")], tmp_path, resume_from=run_dir)
+    resumed = ev2[next(i for i, e in enumerate(ev2) if e["event"] == "run_resumed"):]
+    assert resumed[0]["round"] == version
+    next_probe = next(e for e in resumed if e["event"] == "probe")
+    assert load_samples(run_dir, next_probe) == load_samples(run_dir, first_probe)
+    starts = [e["job"] for e in of(ev2, "job_start")]
+    assert len(starts) == len(set(starts)), "job numbers repeat after the resume"
+    assert s.stopped_by == "max_rounds" and compare(run_dir)["max_rel_err"] == 0.0

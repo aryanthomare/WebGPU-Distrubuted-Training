@@ -8,9 +8,84 @@ import torch
 
 from host.coordinator.engine import build_run
 from host.coordinator.strategy import Result, make_strategy
+from host.coordinator.async_engine import staleness_weight
 from host.coordinator.verify import _round, rel_err, round_err
 from host.experiments.config import RunConfig
 from host.experiments.runlog import load_optimizer, load_samples
+
+
+def _config(run_dir: Path) -> RunConfig:
+    meta = json.loads((Path(run_dir) / "config.json").read_text(encoding="utf-8"))
+    return RunConfig(**{f.name: meta[f.name] for f in fields(RunConfig) if f.name in meta})  # older runs lack newer fields
+
+
+def _async_log(run_dir: Path) -> tuple[dict[int, dict], list[dict]]:
+    """(job -> {"probe": idx, "job": idx}, the apply events in order). A resume drops the applies its crashed
+    attempt logged after the checkpoint it resumed from."""
+    jobs, applies = {}, []
+    for line in (Path(run_dir) / "events.jsonl").read_text(encoding="utf-8").splitlines():
+        e = json.loads(line)
+        if e["event"] in ("probe", "job") and "job" in e:
+            jobs.setdefault(e["job"], {})[e["event"]] = load_samples(run_dir, e)
+        elif e["event"] == "apply":
+            applies.append(e)
+        elif e["event"] == "run_resumed":
+            applies = [a for a in applies if a["round"] <= e["round"]]
+    return jobs, applies
+
+
+def _apply_one(setup, strategy, hyper, jobs: dict, a: dict, g: dict, start_of) -> dict:
+    """One logged update: each job re-run with M3 from its start version, scaled by its staleness, combined."""
+    batch = lambda idx: {"x": setup.x[torch.tensor(idx)], "y": setup.y[torch.tensor(idx)]}  # noqa: E731
+    results = []
+    for j in a["jobs"]:
+        start = start_of(j["version"])
+        w_dev, probe_losses, losses = _round(setup.ir, {**start, **setup.consts}, batch(jobs[j["job"]]["probe"]),
+                                             batch(jobs[j["job"]]["job"]), hyper)
+        w = staleness_weight(j["staleness"])
+        results.append(Result(j["device"], {k: g[k] + w * (w_dev[k] - start[k]) for k in g},
+                              len(jobs[j["job"]]["probe"]) + len(jobs[j["job"]]["job"]), probe_losses + losses))
+    return strategy.combine(g, results)
+
+
+def replay_async(run_dir: Path, upto: int | None = None) -> dict[str, torch.Tensor]:
+    """An async run's params at version `upto` (default: its last update), from its initial weights."""
+    cfg = _config(run_dir)
+    setup, strategy, hyper = build_run(cfg), make_strategy(cfg), {"lr": cfg.lr}
+    jobs, applies = _async_log(run_dir)
+    applies = [a for a in applies if upto is None or a["round"] <= upto]
+    last_use = {}  # start version -> index of the last update that needs it
+    for i, a in enumerate(applies):
+        for j in a["jobs"]:
+            last_use[j["version"]] = i
+    versions, weights = {0: setup.weights}, setup.weights
+    for i, a in enumerate(applies):
+        weights = _apply_one(setup, strategy, hyper, jobs, a, weights, versions.__getitem__)
+        if a["round"] in last_use:  # a later job starts from this version
+            versions[a["round"]] = weights
+        for v in [v for v, last in last_use.items() if last == i]:
+            versions.pop(v, None)  # no later update starts from it
+    return weights
+
+
+def _compare_async(run_dir: Path, ckpts: dict, load, opt_state) -> dict:
+    """compare() for async runs: version r alone needs the checkpoints of r - 1 and of every job's start version."""
+    cfg = _config(run_dir)
+    setup, hyper = build_run(cfg), {"lr": cfg.lr}
+    jobs, applies = _async_log(run_dir)
+    get = lambda v: setup.weights if v == 0 else load(v)  # noqa: E731
+    have = lambda v: v == 0 or v in ckpts  # noqa: E731
+    per_round = {}
+    for a in applies:
+        r = a["round"]
+        if r in ckpts and have(r - 1) and all(have(j["version"]) for j in a["jobs"]):
+            strategy = make_strategy(cfg)
+            if r > 1:
+                strategy.load_state(*opt_state(r - 1))
+            ref = _apply_one(setup, strategy, hyper, jobs, a, get(r - 1), get)
+            per_round[str(r)] = round_err(load(r), ref, get(r - 1))
+    last = max(ckpts)
+    return {"max_rel_err": rel_err(load(last), replay_async(run_dir, upto=last)), "round": last, "per_round": per_round}
 
 
 def replay(run_dir: Path, upto: int | None = None, start_round: int = 0,
@@ -18,8 +93,10 @@ def replay(run_dir: Path, upto: int | None = None, start_round: int = 0,
            start_state: tuple[dict[str, torch.Tensor], int] | None = None) -> dict[str, torch.Tensor]:
     """Replay rounds start_round+1 .. upto (default: all) from start_weights (default: the run's initial weights)
     and start_state, the server optimizer's (tensors, steps) at that point (default: fresh)."""
-    meta = json.loads((Path(run_dir) / "config.json").read_text(encoding="utf-8"))
-    cfg = RunConfig(**{f.name: meta[f.name] for f in fields(RunConfig) if f.name in meta})  # older runs lack newer fields
+    cfg = _config(run_dir)
+    if cfg.mode == "async":
+        assert start_round == 0 and start_weights is None and start_state is None, "async: use replay_async"
+        return replay_async(run_dir, upto)
     setup = build_run(cfg)
     strategy, hyper = make_strategy(cfg), {"lr": cfg.lr}
     if start_state is not None:
@@ -67,6 +144,8 @@ def compare(run_dir: Path) -> dict:
     steps = lambda r: json.loads(ckpts[r].with_suffix(".json").read_text(encoding="utf-8")).get("server_steps", 0)
     opt_state = lambda r: (load_optimizer(run_dir, r), steps(r))
     last = max(ckpts)
+    if _config(run_dir).mode == "async":
+        return _compare_async(run_dir, ckpts, load, opt_state)
     per_round = {}
     for r in sorted(ckpts):
         if r - 1 in ckpts or r == 1:
