@@ -31,7 +31,7 @@ def test_a_queued_job_is_handed_out_once_to_a_matching_device_and_its_result_wri
             assert (await mac.json())["graph"] == "lenet5_b32.json"
             assert (await cl.get("/bench/next", headers={"User-Agent": MAC})).status == 204
             job = await (await cl.get("/bench/next", headers={"User-Agent": IPHONE})).json()
-            assert job == {"id": 1, "graph": "nanogpt-baby_b12.json", "steps": 200, "device": "iphone"}
+            assert job == {"id": 1, "graph": "nanogpt-baby_b12.json", "steps": 200, "device": "iphone", "remaining": 0}
             assert (await cl.get("/bench/next", headers={"User-Agent": IPHONE})).status == 204
             r = await cl.post("/bench/result", json={"job": job, "stepMs": 39.5}, headers={"User-Agent": IPHONE})
             assert r.status == 200
@@ -75,3 +75,20 @@ def test_the_host_server_serves_the_bench_routes(tmp_path):
             await server.close()
 
     assert asyncio.run(main()) == 204
+
+
+def test_each_job_says_how_many_more_are_queued_for_that_device(tmp_path):
+    async def main():
+        cl = await client_for(tmp_path)
+        try:
+            await cl.post("/bench/queue", json=[{"graph": "a.json", "device": "iphone"}, {"graph": "m.json", "device": "macintosh"},
+                                                {"graph": "b.json", "device": "iphone"}, {"graph": "c.json"}])
+            got = []
+            for _ in range(3):
+                job = await (await cl.get("/bench/next", headers={"User-Agent": IPHONE})).json()
+                got.append((job["graph"], job["remaining"]))
+            return got
+        finally:
+            await cl.close()
+
+    assert asyncio.run(main()) == [("a.json", 2), ("b.json", 1), ("c.json", 0)]  # the Mac's job isn't counted

@@ -1,8 +1,9 @@
 """Benchmark jobs for devices that keep device/bench/agent.html open (a phone), so nobody has to open links by hand.
 
-This PC queues jobs (POST /bench/queue, from localhost only), the page takes the next one meant for it (GET
-/bench/next, matched by `device`, a case-insensitive piece of its user agent), runs it and posts the result (POST
-/bench/result), appended to <out_dir>/<date>.jsonl. Development tooling: not part of the training protocol.
+This PC queues jobs (POST /bench/queue, from localhost only). The page takes the next one meant for it (GET
+/bench/next): `device`, if set, is a case-insensitive piece of its user agent (an iPhone's says "like Mac OS X", so
+use "macintosh" for a Mac), and `remaining` says how many more are queued for it. It runs the job and posts the result
+(POST /bench/result), appended to <out_dir>/<date>.jsonl. Development tooling: not part of the training protocol.
 """
 import datetime
 import json
@@ -46,10 +47,10 @@ class BenchQueue:
 
     async def _next(self, request: web.Request) -> web.Response:
         agent = request.headers.get("User-Agent", "").lower()
-        for k, job in enumerate(self.jobs):
-            if job.get("device", "").lower() in agent:
-                return web.json_response(self.jobs.pop(k))
-        return web.Response(status=204)
+        mine = [k for k, job in enumerate(self.jobs) if job.get("device", "").lower() in agent]
+        if not mine:
+            return web.Response(status=204)
+        return web.json_response({**self.jobs.pop(mine[0]), "remaining": len(mine) - 1})
 
     async def _result(self, request: web.Request) -> web.Response:
         result = await request.json()
