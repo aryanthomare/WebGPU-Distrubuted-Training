@@ -56,6 +56,16 @@ for (const log of [false, true]) {
   });
 }
 
+test('softmax and log_softmax of a row filled with float32 min (a fully masked row, Hugging Face style) are uniform', async () => {
+  const min = -3.4028234663852886e38; // torch.finfo(torch.float32).min
+  const x = { x: t('float32', [2, 4], [min, min, min, min, 0, 1, 2, 3]) };
+  const sm = await inPage('runSynthetic', 'aten._softmax.default', [ref('x'), -1, false], f32([2, 4]), x);
+  const e = [0, 1, 2, 3].map((v) => Math.exp(v - 3)), z = e.reduce((p, q) => p + q, 0);
+  close(sm, [0.25, 0.25, 0.25, 0.25, ...e.map((v) => v / z)], 'softmax');
+  const lsm = await inPage('runSynthetic', 'aten._log_softmax.default', [ref('x'), -1, false], f32([2, 4]), x);
+  close(lsm, [...Array(4).fill(Math.log(0.25)), ...[0, 1, 2, 3].map((v) => v - 3 - Math.log(z))], 'log_softmax');
+});
+
 test('softmax: a row masked to one entry, and huge logits', async () => {
   const got = await inPage('runSynthetic', 'aten._softmax.default', [ref('x'), -1, false], f32([2, 4]),
     { x: t('float32', [2, 4], [-Infinity, -Infinity, 0, -Infinity, 1000, 1000, -1000, 999]) });

@@ -44,7 +44,7 @@ const MAX_GROUPS = 65535;
 /**
  * Softmax-like ops along `dim`: one workgroup of ROW threads per row. The threads find the row's max and the sum of
  * exp(x - max) together (a halving tree in workgroup memory), then each writes its own elements as `finish`, a WGSL
- * expression of x (the element), mx and total. Rows past 65,535 workgroups use a second dispatch dimension.
+ * expression of x (the element), mx and sum. Rows past 65,535 workgroups use a second dispatch dimension.
  */
 function rowwise(node, metaOf, finish) {
   checkKwargs(node);
@@ -65,7 +65,7 @@ fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: ve
   if (row >= ${rows}u) { return; } // the whole workgroup: barriers below stay uniform
   let base = (row / ${s}u) * ${len * s}u + row % ${s}u;
   let t = lid.x;
-  var m = -3.402823e38;
+  var m = in0[base + min(t, ${len - 1}u) * ${s}u]; // a real element of the row: exact for any values (a constant isn't)
   for (var j = t; j < ${len}u; j += ${ROW}u) { m = max(m, in0[base + j * ${s}u]); }
   part[t] = m;
   workgroupBarrier();
