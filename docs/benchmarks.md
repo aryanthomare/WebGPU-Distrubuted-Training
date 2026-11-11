@@ -195,3 +195,41 @@ What it shows:
 - Baby GPT reaches loss 2.0 in 2 rounds with 3 devices, so a lower `target_loss` is needed for a longer comparison.
 - The host's byte counts are exact: in tests, each client's downloaded bytes equal the sum of its `sent` events'
   `wire_bytes`, with cache hits and prefetches.
+
+## LAN series: Baby GPT, sync vs async, 3 minutes per run (2026-11-11)
+
+`python -m scripts.lan_series configs/nanogpt-baby-lan.toml --variants sync async:3 async:4 --repeat 2 --seconds 180`:
+Windows (RTX 5080) + Mac (M4) + iPhone, connected once; six runs in the order sync, async buffer 3, async buffer 4,
+twice. Each trains 180 s from its first round/job, then stops after its round. Per-run table:
+`runs/series-20261111-114139.md`. The second sync run lost ~100 s to the iPhone disconnecting (from ~57 s), so it
+counts only up to 55 s below.
+
+Test loss at fixed times and time to a loss (mean of the runs; sync after 55 s is one run):
+
+| Mode | 30 s | 60 s | 90 s | 120 s | 180 s | to 1.6 | to 1.5 | to 1.45 | to 1.4 |
+|---|---|---|---|---|---|---|---|---|---|
+| sync | **1.570** | **1.431** | 1.401 | 1.386 | 1.375 | **24 s** | **37 s** | **51 s** | **93 s** |
+| async, buffer 3 | 1.692 | 1.467 | 1.411 | 1.391 | 1.387 | 36 s | 46 s | 68 s | 109 s |
+| async, buffer 4 | 1.647 | 1.459 | 1.423 | 1.387 | 1.369 | 34 s | 47 s | 65 s | 97 s |
+
+Per 180 s run (full runs):
+
+| Mode | Samples trained | Down MB | Up MB | Probe wait (median) | Prefetched | Cache hits | Staleness 0 / 1 |
+|---|---|---|---|---|---|---|---|
+| sync | 648k | 262 | 261 | 0.27 s | - | - | - |
+| async, buffer 3 | 870k / 907k | 340 / 342 | 345 / 345 | 0.24 / 0.18 s | 104/107, 104/107 | 2, 2 | 37/70, 39/68 |
+| async, buffer 4 | 909k / 924k | 276 / 274 | 351 / 348 | 0.12 / 0.12 s | 106/109, 105/108 | 28, 28 | 57/52, 56/52 |
+
+What it shows:
+- **Sync is ahead for the first minute**: 1.25x faster to loss 1.5, 1.3x to 1.45. That matches the simulation's
+  direction for AdamW, smaller than its 2x.
+- **After ~2 minutes the modes are indistinguishable**: all three sit at 1.37-1.39, closer than two runs of the same
+  mode (async buffer 3 differed by 0.08 at 30 s between its runs). This model plateaus here at lr 1e-3.
+- **Async trains ~37% more samples in the same time** (no device waits for the slowest), but they don't buy a lower
+  loss: with buffer 3, 65% of results were one version old when applied.
+- **Buffer 4 (above the device count) vs 3**: about equal on loss, 20% less downloaded per run thanks to the weights
+  cache (28 hits vs 2) and half the wait before a probe (0.12 s vs ~0.2 s).
+- **Prefetch**: every job but each device's first had its data before it started.
+- **Verification**: 579 of 580 checks passed (all quick checks, 37 of 38 full checks). One periodic full check failed:
+  Windows, async buffer 3, job 30 (1,563 steps), error 0.40 against a limit of 0.05, while the other long Windows jobs
+  checked at 1.5e-4 to 5e-4. See docs/issues.md ("One failed full check on the LAN").

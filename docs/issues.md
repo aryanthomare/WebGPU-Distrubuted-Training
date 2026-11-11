@@ -59,6 +59,15 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 - MNIST encoding: send images as uint8 and convert to float on the GPU, or as float32? The 60k training images
   are ~47 MB as uint8 vs ~188 MB as float32, before splitting across devices. Needs uint8 in the tensor encoding spec.
 
+**Live verification (M3 on the LAN)**
+- **One failed full check on the LAN** (2026-11-11, docs/benchmarks.md "LAN series"): Windows job 30 of an async run,
+  1,563 AdamW steps, error 0.40 (limit 0.05; other ~1,500-step Windows jobs 1.5e-4 to 5e-4). Its quick check passed
+  (1.5e-7), its losses look normal and the global loss kept improving. Not reproducible from the logs: the start
+  version (9) and the device's upload aren't saved, and an M3 replay of the run drifts too far by version 9 (AdamW
+  amplifies float differences) to stand in for them. Open: a rare GPU error (e.g. a race in the chunk-part pipeline)
+  or AdamW sensitivity on that chunk? Saving a failed check's inputs and the first step where the device's losses
+  leave M3's would tell.
+
 **Network (M6/M10)**
 - **Weights are ~85% incompressible and are what a job waits for** (docs/benchmarks.md, "Network"): 37 MB down and
   43 MB up per `nanogpt-char` job. Lossless options are used up; the remaining levers change what travels (float16

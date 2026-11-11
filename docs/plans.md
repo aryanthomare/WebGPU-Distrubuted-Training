@@ -191,4 +191,5 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   for later runs until the host quits (spec/protocol.md, `min_devices`).
 - [x] Async vs sync on the LAN, with the network timings (2026-11-11, one run each): sync 1.57x faster for Baby GPT;
   LeNet-5 too quick to separate; prefetch covered all but first jobs (docs/benchmarks.md, "LAN: sync vs async").
-- [ ] A longer LAN comparison (lower `target_loss`, repeated runs) to separate the modes beyond noise.
+- [x] A longer LAN comparison (2026-11-11): six 3-minute Baby GPT runs (`scripts/lan_series.py`): sync ahead for the
+  first minute (1.25x to loss 1.5), the modes indistinguishable after ~2 minutes (docs/benchmarks.md, "LAN series").
