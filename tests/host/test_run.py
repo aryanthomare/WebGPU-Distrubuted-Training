@@ -55,3 +55,29 @@ def test_weights_must_match_graph(change, word):                      # Review F
     change(w)
     with pytest.raises(InputError, match=word):
         run_step(ir, w, {"x": x[:8], "y": y[:8]}, {"lr": 0.1})
+
+
+def test_step_frees_values_after_their_last_reader(monkeypatch):  # final review Critical 1: big graphs' host memory
+    import weakref
+    from host.coordinator.engine import build_run
+    from host.experiments.config import RunConfig
+    import host.interp.run as run
+    setup = build_run(RunConfig())
+    batch = {"x": setup.x[setup.train_idx[:8]], "y": setup.y[setup.train_idx[:8]]}
+    made, alive = [], []
+    real = run.resolve_op
+
+    def spy(op):
+        f = real(op)
+
+        def g(*a, **k):
+            alive[:] = [r() is not None for r in made]  # how many earlier node values still exist at this node
+            out = f(*a, **k)
+            if isinstance(out, torch.Tensor):
+                made.append(weakref.ref(out))
+            return out
+        return g
+
+    monkeypatch.setattr(run, "resolve_op", spy)
+    run.run_step(setup.ir, setup.weights, batch, {"lr": 0.1})
+    assert sum(alive) < len(alive) / 2, f"{sum(alive)} of {len(alive)} values still held at the last node"

@@ -258,14 +258,19 @@ class Coordinator:
                            gpu_ms=t.gpu_ms)
             self.last_chunk[did] = (len(chunk_idx[did]), t.seconds)
             results.append(Result(did, t.weights, t.samples, t.losses))
-            self._log_verify(r, did, "quick", 2, quick_check(  # 2 M3 steps: well under a millisecond
-                self.ir, start, self._batch(probe_idx[did]), self._batch(chunk_idx[did][:b]), hyper,
-                probes[did].loss, t.losses[0]))
+            try:  # 2 M3 steps off the event loop (seconds for a big GPT); a failed check never ends the run
+                error = await asyncio.to_thread(
+                    quick_check, self.ir, start, self._batch(probe_idx[did]), self._batch(chunk_idx[did][:b]),
+                    hyper, probes[did].loss, t.losses[0])
+            except Exception:
+                error = float("nan")
+            self._log_verify(r, did, "quick", 2, error)
 
         self._schedule_full_checks(r, start, results, probe_idx, chunk_idx)
 
         self.weights = self.strategy.combine(self.weights, results)
-        metrics = evaluate(self.model, self.loss_fn, self.weights, self.test_x, self.test_y)
+        metrics = await asyncio.to_thread(  # off the event loop: heartbeats keep going
+            evaluate, self.model, self.loss_fn, self.weights, self.test_x, self.test_y)
         self.log.event("eval", round=r, **metrics)
         if r % cfg.checkpoint_every == 0:
             self._checkpoint()
@@ -289,7 +294,8 @@ class Coordinator:
 
     async def _run(self) -> RunSummary:
         cfg = self.cfg
-        metrics = evaluate(self.model, self.loss_fn, self.weights, self.test_x, self.test_y)
+        metrics = await asyncio.to_thread(  # off the event loop: heartbeats keep going
+            evaluate, self.model, self.loss_fn, self.weights, self.test_x, self.test_y)
         self.log.event("run_start", round=self.round, devices=sorted(self.active))
         while True:
             if self.round >= cfg.max_rounds:

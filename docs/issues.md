@@ -45,6 +45,11 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   Measured errors (research data), LAN run 2026-11-08, 12 rounds, all checks passed: quick checks max 1.2e-6 on the
   RTX 5080 and 1.8e-7 on the Apple M4; join checks (3 and 37 steps) 2.4e-7 and 1.1e-7; a periodic full check of
   10,637 steps on the M4: 8.8e-6. Well inside the 1e-4 tolerance.
+- **Join checks on big models take minutes.** M3 runs a `nanogpt-char` step (batch 64, AdamW) in ~3 s at 4.5 GB
+  peak on the PC, after freeing values past their last reader (2026-11-10; 7.4 GB → 1.7 GB at batch 16). A device's
+  first 30 s GPU round is ~150 steps, so its join check takes ~8 minutes in the background, and stopping a run waits
+  for queued checks. Join checks are decided as always on; options when this bites: check the probe plus the first
+  K steps, or let a config turn join checks off. Quick checks and evaluation now run off the event loop.
 - **Sizing: first rounds.** A device's first chunk is now sized from the probe's GPU time (assumptions.md, sizing
   model), so chunks should be full size by about round 3 (PoC criterion 3 says "from round 2"; the growth cap holds
   round 2 back on purpose). Not yet confirmed on a LAN run. Still open: a device that stalls and comes back is

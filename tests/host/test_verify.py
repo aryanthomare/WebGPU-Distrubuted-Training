@@ -244,3 +244,35 @@ def test_crashing_full_check_is_logged_not_fatal(tmp_path, monkeypatch):   # fin
     ev = _events(s)
     assert s.rounds == 3 and ev[-1]["event"] == "run_end"
     assert [(e["error"], e["ok"]) for e in _verifies(ev, "join")] == [(None, False), (None, False)]
+
+
+def test_crashing_quick_check_is_logged_not_fatal(tmp_path, monkeypatch):  # final review Critical 1 (host out of memory)
+    def boom(*a):
+        raise RuntimeError("not enough memory")
+
+    monkeypatch.setattr(engine, "quick_check", boom)
+    s = Coordinator(BASE, _devices(), tmp_path).run()
+    ev = _events(s)
+    assert s.rounds == 3 and ev[-1]["event"] == "run_end"
+    assert {(e["error"], e["ok"]) for e in _verifies(ev, "quick")} == {(None, False)}
+
+
+def test_host_cpu_work_does_not_block_the_event_loop(tmp_path, monkeypatch):  # final review Important 2
+    slow = lambda f: lambda *a: (time.sleep(0.4), f(*a))[1]  # noqa: E731
+    monkeypatch.setattr(engine, "evaluate", slow(engine.evaluate))
+    monkeypatch.setattr(engine, "quick_check", slow(engine.quick_check))
+    gaps = []
+
+    async def main():
+        c = Coordinator(replace(BASE, max_rounds=2), _devices(), tmp_path)
+        task = asyncio.create_task(c.run_async())
+        last = time.perf_counter()
+        while not task.done():
+            await asyncio.sleep(0.01)
+            now = time.perf_counter()
+            gaps.append(now - last)
+            last = now
+        await task
+
+    asyncio.run(main())
+    assert max(gaps) < 0.3, max(gaps)  # heartbeats and the dashboard keep running while M3 works

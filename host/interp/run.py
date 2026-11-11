@@ -63,10 +63,37 @@ def _bind(ir: dict, params: Mapping[str, torch.Tensor], batch: Mapping[str, torc
     return env
 
 
+def _refs(v):
+    if isinstance(v, dict):
+        if "ref" in v:
+            yield v["ref"]
+    elif isinstance(v, list):
+        for x in v:
+            yield from _refs(x)
+
+
+def _frees(ir: dict) -> list[list[str]]:
+    """Per node, the values no later node reads (graph outputs are kept): dropping them after that node keeps
+    host memory near one step's live set instead of every value of the step (a GPT step holds many GB)."""
+    last = {}
+    for i, node in enumerate(ir["nodes"]):
+        for name in (o["name"] for o in node.get("outs") or [] if o) if "outs" in node else [node["name"]]:
+            last[name] = i  # an output nobody reads goes right away
+        for name in _refs([node["args"], list(node["kwargs"].values())]):
+            last[name] = i
+    keep = {o["ref"] for o in ir["outputs"]} | {i["name"] for i in ir["inputs"]}
+    frees = [[] for _ in ir["nodes"]]
+    for name, i in last.items():
+        if name not in keep:
+            frees[i].append(name)
+    return frees
+
+
 def _execute(ir: dict, env: dict, record: dict | None = None, state: dict | None = None
              ) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
     """Returns the new params and the loss; writes the new state into `state` by state_name."""
-    for node in ir["nodes"]:
+    frees = _frees(ir) if record is None else [[] for _ in ir["nodes"]]  # record keeps every value
+    for node, free in zip(ir["nodes"], frees):
         # decode kwargs value by value: the kwargs object itself may have a key like "dtype" that looks like a tag
         kwargs = {k: _decode(v, env) for k, v in node["kwargs"].items()}
         args = _decode(node["args"], env)
@@ -79,6 +106,8 @@ def _execute(ir: dict, env: dict, record: dict | None = None, state: dict | None
                     env[o["name"]] = t
         else:
             env[node["name"]] = result
+        for name in free:
+            env.pop(name, None)
     if record is not None:  # inputs first, then nodes, in graph order (env keeps insertion order)
         record.update(env)
     sd = {i["name"]: i["state_dict"] for i in ir["inputs"] if i["role"] == "param"}
