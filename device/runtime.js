@@ -19,7 +19,8 @@ const numelOf = (shape) => shape.reduce((a, b) => a * b, 1);
 
 /**
  * Load a graph: check format/version, refuse unsupported ops (all listed at once), compile every node, allocate buffers.
- * `options`: lower.js's (`{ fuse: false }` runs one kernel per element-wise node, for debugging), and `matmul`:
+ * `options`: lower.js's (`{ fuse: false }` runs one kernel per element-wise node, for debugging; `{ splitK: false }`
+ * runs every matmul whole, or `splitK: { minK, minChunk, targetTiles, maxSplit }` sets split-K's thresholds), and `matmul`:
  * 'auto' (the default: time whole steps with each matmul kernel on this device and keep the faster, autotune.js),
  * or 'tiled' / 'reg8' to use one everywhere (repeatable results, debugging).
  */
@@ -53,6 +54,7 @@ export class Runtime {
       if (n.outs) for (const o of n.outs) { if (o) this.metas.set(o.name, { dtype: o.dtype, shape: o.shape }); }
       else this.metas.set(n.name, n.out);
     }
+    for (const n of this.nodes) if (!n.outs && !this.metas.has(n.name)) this.metas.set(n.name, n.out); // made by lower.js (split-K)
     this.params = ir.inputs.filter((i) => i.role === 'param');
     this.batchInputs = ir.inputs.filter((i) => i.role === 'batch');
     this.hyperInputs = ir.inputs.filter((i) => i.role === 'hyper');

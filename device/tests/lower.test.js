@@ -141,3 +141,45 @@ test('a view that is a graph output keeps its copy; views: false copies every vi
   assert.deepEqual(lower(ir).map((n) => [n.name, n.view]), [['v1', true], ['v2', undefined]]);
   assert.deepEqual(lower(ir, { views: false }).map((n) => n.view), [undefined, undefined]);
 });
+
+// ---- split-K: a matmul with few output tiles and a long K runs as S partial matmuls over K chunks, then a sum ----
+/** A graph of one matmul node g (op, operand shapes, out shape), read by the graph output (plus `extra` nodes). */
+function matmulGraph(op, shapes, out, extra = []) {
+  const names = ['c', 'x', 'y'].slice(3 - shapes.length);
+  return { inputs: shapes.map((shape, k) => ({ name: names[k], ...f32(shape) })),
+    outputs: [{ ref: 'g', role: 'loss' }, ...extra.map((n) => ({ ref: n.name, role: 'loss' }))],
+    nodes: [{ name: 'g', op, args: names.map((ref) => ({ ref })), kwargs: {}, out: f32(out) }, ...extra] };
+}
+const split = (nodes) => nodes.filter((n) => n.split).map((n) => [n.name, n.split, n.out.shape]);
+const gradient = () => matmulGraph('aten.mm.default', [[128, 768], [768, 512]], [128, 512]);
+
+test('splitK: a matmul with few output tiles and a long K becomes S partial matmuls and a sum', () => {
+  const ops = lower(gradient()).map((n) => [n.name, n.op, n.split, n.out.shape]);
+  // 16 tiles, K 768: S = min(ceil(256 / 16), floor(768 / 128), 16) = 6
+  assert.deepEqual(ops, [['g_splitk', 'aten.mm.default', 6, [6, 128, 512]], ['g', 'aten.sum.dim_IntList', undefined, [128, 512]]]);
+  assert.deepEqual(lower(gradient())[1].args, [{ ref: 'g_splitk' }, [0], false]);
+});
+
+test('splitK leaves alone: addmm, K 255, 256 tiles, splitK: false; K 256 splits in two', () => {
+  assert.deepEqual(split(lower(matmulGraph('aten.addmm.default', [[512], [128, 768], [768, 512]], [128, 512]))), []);
+  assert.deepEqual(split(lower(matmulGraph('aten.mm.default', [[256, 255], [255, 256]], [256, 256]))), []);
+  assert.deepEqual(split(lower(matmulGraph('aten.mm.default', [[1024, 768], [768, 1024]], [1024, 1024]))), []);
+  assert.deepEqual(split(lower(gradient(), { splitK: false })), []);
+  assert.deepEqual(split(lower(matmulGraph('aten.mm.default', [[128, 256], [256, 128]], [128, 128]))), [['g_splitk', 2, [2, 128, 128]]]);
+});
+
+test('splitK: thresholds as an option; a bmm splits per batch', () => {
+  // 4 tiles, K 512: S = min(64, 4, 16) = 4
+  assert.deepEqual(split(lower(matmulGraph('aten.bmm.default', [[4, 64, 512], [4, 512, 64]], [4, 64, 64]))), [['g_splitk', 4, [4, 4, 64, 64]]]);
+  const small = matmulGraph('aten.mm.default', [[8, 64], [64, 8]], [8, 8]);
+  assert.deepEqual(split(lower(small)), []);
+  assert.deepEqual(split(lower(small, { splitK: { minK: 16, minChunk: 8 } })), [['g_splitk', 8, [8, 8, 8]]]); // min(256, 8, 16)
+});
+
+test('splitK: a split value read by two nodes keeps one partial node and its name', () => {
+  const h = { name: 'h', op: 'aten.mul.Tensor', args: [{ ref: 'g' }, { ref: 'g' }], kwargs: {}, out: f32([128, 512]) };
+  const nodes = lower(matmulGraph('aten.mm.default', [[128, 768], [768, 512]], [128, 512], [h]));
+  assert.equal(nodes.filter((n) => n.name === 'g_splitk').length, 1);
+  assert.equal(nodes.find((n) => n.name === 'g').op, 'aten.sum.dim_IntList');
+  assert.deepEqual(nodes.find((n) => n.name === 'h').args, [{ ref: 'g' }, { ref: 'g' }]);
+});

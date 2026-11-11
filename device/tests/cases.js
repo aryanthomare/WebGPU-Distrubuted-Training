@@ -104,6 +104,7 @@ export async function runtimeScenario(name, fixture = 'spiral_mlp', options = {}
   const rt = await loadGraph(await getDevice(), ir, options);
   const MATMULS = ['aten.mm.default', 'aten.addmm.default', 'aten.bmm.default'];
   const matmul = { choice: rt.matmulChoice, steps: rt.steps.filter((s) => MATMULS.includes(s.op)).length };
+  const splitSteps = rt.steps.filter((s) => s.label.endsWith('_splitk')).length; // split-K partial matmuls (lower.js)
   const lr = { lr: expected.lr };
   const mismatches = [], steps = [], gpuMs = [];
   try {
@@ -151,14 +152,14 @@ export async function runtimeScenario(name, fixture = 'spiral_mlp', options = {}
         const losses = await run(sets.epoch, { lr: 0.5 });
         epochMeans.push(losses.reduce((a, b) => a + b, 0) / losses.length);
       }
-      return { steps, gpuMs, mismatches, epochMeans, matmul };
+      return { steps, gpuMs, mismatches, epochMeans, matmul, splitSteps };
     } else {
       throw new Error(`unknown scenario ${name}`);
     }
   } finally {
     rt.destroy();
   }
-  return { steps, gpuMs, mismatches, matmul };
+  return { steps, gpuMs, mismatches, matmul, splitSteps };
 }
 
 /** The error message loadGraph gives for a graph whose ops include `fakeOps`. */

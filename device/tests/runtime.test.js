@@ -162,6 +162,25 @@ test('matmul: an unknown setting is refused at load', async () => {
   await assert.rejects(inPage('runtimeScenario', 'probe', 'spiral_mlp', { matmul: 'fast' }), /matmul must be/);
 });
 
+// split-K (lower.js): no fixture's K is long enough at the default thresholds, so they are forced low
+for (const fixture of ['mnist_mlp', 'cnn_zoo', 'gpt_tiny_adamw', 'transformer_zoo']) {
+  for (const matmul of ['tiled', 'reg8', 'auto']) {
+    test(`${fixture}, split-K forced, matmul ${matmul}: probe then chunk in parts match M3`, async () => {
+      const r = await inPage('runtimeScenario', 'probe+parts', fixture, { matmul, splitK: { minK: 4, minChunk: 2 } });
+      assert.ok(r.splitSteps > 0, `no split matmul in ${fixture}`);
+      assert.deepEqual(r.mismatches, []);
+    });
+  }
+}
+
+test('splitK: false runs no split matmul', async () => {
+  for (const fixture of ['mnist_mlp', 'transformer_zoo']) {
+    const r = await inPage('runtimeScenario', 'probe+parts', fixture, { splitK: false });
+    assert.equal(r.splitSteps, 0, fixture);
+    assert.deepEqual(r.mismatches, [], fixture);
+  }
+});
+
 // transformers: graph version 3 (constants and optimizer state)
 for (const fixture of ['gpt_tiny', 'gpt_tiny_adamw', 'gpt_tiny_muon', 'transformer_zoo']) {
   test(`${fixture}: probe then chunk in parts match M3`, async () => {

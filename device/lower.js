@@ -6,6 +6,8 @@
 //  - a view, squeeze or unsqueeze is free ({ ...node, view: true }): graph values are packed, so its value is its
 //    source's bytes under a new shape. The runtime runs no kernel for it and gives it the source's buffer;
 //  - nodes whose values nothing reads any more are dropped;
+//  - an mm or bmm with few output tiles and a long K (a weight gradient) runs as S partial matmuls over K chunks
+//    ({ ...node, name: `${name}_splitk`, split: S }, see kernels/matrix.js) and a sum over them that keeps the name;
 //  - an element-wise node with one reader, itself element-wise and of the same shape, is computed inside that
 //    reader's kernel ({ fused: node } as the operand, see kernels/elementwise.js).
 import { ELEMENTWISE } from './kernels/elementwise.js';
@@ -39,6 +41,29 @@ export function refsOf(value) {
 
 const valuesOf = (node) => (node.outs ? node.outs.filter(Boolean).map((o) => o.name) : [node.name]);
 
+const SPLIT_K = { minK: 256, minChunk: 128, targetTiles: 256, maxSplit: 16 };
+
+/**
+ * Split-K (see the top of this file): an mm / bmm with tiles = B * ceil(M/64) * ceil(N/64) < targetTiles and
+ * K >= minK runs as S = min(ceil(targetTiles / tiles), floor(K / minChunk), maxSplit) partial matmuls (S >= 2).
+ * `metaOf(name)` gives a graph value's { dtype, shape }.
+ */
+function splitMatmuls(nodes, metaOf, rule) {
+  const names = new Set(nodes.flatMap(valuesOf));
+  return nodes.flatMap((node) => {
+    if (node.op !== 'aten.mm.default' && node.op !== 'aten.bmm.default') return [node];
+    const a = node.args[0], shape = metaOf(a.ref).shape;
+    const K = a.t ? shape.at(-2) : shape.at(-1);
+    const out = node.out.shape, [B, M, N] = out.length === 3 ? out : [1, ...out];
+    const tiles = B * Math.ceil(M / 64) * Math.ceil(N / 64);
+    const S = Math.min(Math.ceil(rule.targetTiles / tiles), Math.floor(K / rule.minChunk), rule.maxSplit);
+    const parts = `${node.name}_splitk`;
+    if (tiles >= rule.targetTiles || K < rule.minK || S < 2 || names.has(parts)) return [node];
+    return [{ ...node, name: parts, split: S, out: { dtype: node.out.dtype, shape: [S, ...out] } },
+      { name: node.name, op: 'aten.sum.dim_IntList', args: [{ ref: parts }, [0], false], kwargs: {}, out: node.out }];
+  });
+}
+
 /** Inline element-wise nodes into their single element-wise reader (see the top of this file). */
 function fuseElementwise(nodes, outputs) {
   const readers = new Map(); // value name -> how many times it is read
@@ -67,7 +92,7 @@ function fuseElementwise(nodes, outputs) {
 }
 
 /** @returns the nodes to run, in order (unchanged nodes are the graph's own objects) */
-export function lower(ir, { fuse = true, views = true } = {}) {
+export function lower(ir, { fuse = true, views = true, splitK = true } = {}) {
   const outputs = new Set(ir.outputs.map((o) => o.ref));
   const alias = new Map(); // value name -> the equal value to read instead
   const made = new Map(); // value name -> its lowered single-output node
@@ -102,5 +127,10 @@ export function lower(ir, { fuse = true, views = true } = {}) {
     for (const r of refsOf(node.args)) used.add(r);
     return true;
   }).reverse();
+  if (splitK) {
+    const metas = new Map(ir.inputs.map((i) => [i.name, i]));
+    for (const n of ir.nodes) for (const o of n.outs ?? [n.out && { name: n.name, ...n.out }]) if (o) metas.set(o.name, o);
+    nodes = splitMatmuls(nodes, (r) => metas.get(r), { ...SPLIT_K, ...(splitK === true ? {} : splitK) });
+  }
   return fuse ? fuseElementwise(nodes, outputs) : nodes;
 }
