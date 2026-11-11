@@ -137,3 +137,43 @@ def test_serve_runs_async_config(tmp_path):  # async design, section 4: job numb
     assert len([e for e in ev if e["event"] == "apply"]) == 3
     assert [e["status"] for e in ev if e["event"] == "upload_rejected"] == [409, 409]
     assert all(e["ok"] for e in ev if e["event"] == "verify")
+
+
+class SlowDownload(NetClient):
+    errors: list = []
+
+    async def on_job(self, msg):
+        await asyncio.sleep(1.0)  # a slower device: its chunk download starts later, while others start new jobs
+        try:
+            await super().on_job(msg)
+        except Exception as e:
+            self.errors.append((msg["round"], repr(e)[:80]))
+            raise
+
+
+def test_async_keeps_downloads_of_unfinished_jobs(tmp_path):  # final review Critical 1: the store pruned by job number
+    cfg = replace(BASE, mode="async", buffer=2, max_rounds=6, timing_override=True, deadline_factor=50)
+    SlowDownload.errors = []
+
+    async def main():
+        coords, url = [], asyncio.get_running_loop().create_future()
+        quit = asyncio.Event()
+        run = asyncio.create_task(serve(cfg, tmp_path / "runs", port=0, cert_dir=tmp_path / "certs", quit=quit,
+                                        ready=url.set_result, on_coordinator=coords.append))
+        base = await asyncio.wait_for(url, 30)
+        ctx = ssl.create_default_context(cafile=tmp_path / "certs" / "host.pem")
+        clients = [NetClient(base, "dev-a", ssl=ctx, stay=True), NetClient(base, "dev-b", ssl=ctx, stay=True),
+                   SlowDownload(base, "dev-c", ssl=ctx, stay=True)]
+        tasks = [asyncio.create_task(c.run()) for c in clients]
+        await until(lambda: coords and coords[0].state == "done", 120)
+        quit.set()
+        s = await asyncio.wait_for(run, 10)
+        for t in tasks:
+            t.cancel()
+        return s
+
+    s = asyncio.run(main())
+    ev = [json.loads(line) for line in (s.run_dir / "events.jsonl").read_text().splitlines()]
+    assert SlowDownload.errors == []
+    assert [e for e in ev if e["event"] == "dropped"] == []
+    assert any(e["event"] == "result" and e["device"] == "dev-c" for e in ev)  # its job completed

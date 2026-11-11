@@ -160,6 +160,10 @@ class Coordinator:
             budget = cfg.target_seconds - (fixed + per * b if cfg.timing_override else p.seconds)
         return chunk_rows(fixed, per, budget, b, last)
 
+    def keep_from(self, rnd: int) -> int:
+        """The oldest round whose bulk objects the host must still serve, given the newest (ObjectStore)."""
+        return rnd - 1
+
     def _pool_state(self) -> dict:
         return self.pool.state()
 

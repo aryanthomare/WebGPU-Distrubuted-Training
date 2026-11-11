@@ -90,6 +90,7 @@ class Server:
             self.c.log.listeners.remove(self._on_event)
         self.c = coordinator
         self.store = ObjectStore()
+        self.store.keep_from = coordinator.keep_from
         graph = json.dumps(coordinator.ir, sort_keys=True, separators=(",", ":")).encode()
         self.graph_id = self.store.put(graph, gz=gzip_if_smaller(graph))
         log_path = coordinator.log.dir / "events.jsonl"  # a resumed run's past events, then the live ones

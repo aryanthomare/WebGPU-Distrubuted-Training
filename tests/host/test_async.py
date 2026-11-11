@@ -272,3 +272,35 @@ def test_async_resume_serves_in_flight_samples_again(tmp_path):  # Review Focus 
     starts = [e["job"] for e in of(ev2, "job_start")]
     assert len(starts) == len(set(starts)), "job numbers repeat after the resume"
     assert s.stopped_by == "max_rounds" and compare(run_dir)["max_rel_err"] == 0.0
+
+
+# ---- final review fixes ----
+import time  # noqa: E402
+
+import host.coordinator.async_engine as async_engine  # noqa: E402
+
+
+def test_error_in_a_device_loop_ends_the_run(tmp_path, monkeypatch):  # final review Important 1
+    real, calls = async_engine.evaluate, []
+
+    def flaky(*a):
+        calls.append(1)
+        if len(calls) == 3:  # the evaluation after version 2
+            raise RuntimeError("checkpoint folder locked")
+        return real(*a)
+
+    monkeypatch.setattr(async_engine, "evaluate", flaky)
+    c = make_coordinator(replace(A, max_rounds=6), [dev("a"), dev("b")], tmp_path)
+    with pytest.raises(RuntimeError, match="locked"):
+        run_virtual(c.run_async())
+
+
+def test_devices_do_not_wait_behind_evaluation(tmp_path, monkeypatch):  # final review Important 2
+    real = async_engine.evaluate
+    monkeypatch.setattr(async_engine, "evaluate", lambda *a: (time.sleep(0.3), real(*a))[1])
+    c = make_coordinator(replace(A, max_rounds=3), [SimDevice("a", 0.05, 1e-3), SimDevice("b", 0.05, 1e-3)], tmp_path)
+    s = asyncio.run(c.run_async())  # real time: evaluation runs on a worker thread
+    ev = [json.loads(line) for line in (s.run_dir / "events.jsonl").read_text().splitlines()]
+    kinds = [e["event"] for e in ev]
+    first_apply = kinds.index("apply")
+    assert "job_start" in kinds[first_apply:kinds.index("eval", first_apply)], kinds[first_apply - 3:first_apply + 8]

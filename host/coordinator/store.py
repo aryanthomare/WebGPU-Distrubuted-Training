@@ -20,6 +20,9 @@ class ObjectStore:
         self._compressing: dict[str, asyncio.Future] = {}  # concurrent puts of the same bytes share one gzip
         self._round: dict[str, int | None] = {}  # None = keep for the whole run
         self._pruned_at: int | None = None  # the round the last prune ran for: once per round, not on every put
+        # the oldest tag still needed, given the newest: the previous round in sync mode; the coordinator replaces it
+        # (async mode tags by job number, and an unfinished older job still downloads its parts)
+        self.keep_from = lambda rnd: rnd - 1
 
     def put(self, data: bytes, rnd: int | None = None, gz: bytes | None = None, cid: str | None = None) -> str:
         cid = cid or content_id(data)
@@ -30,7 +33,8 @@ class ObjectStore:
         self._round[cid] = None if old is None or rnd is None else max(old, rnd)
         if rnd is not None and (self._pruned_at is None or rnd > self._pruned_at):
             self._pruned_at = rnd
-            for k in [k for k, r in self._round.items() if r is not None and r < rnd - 1]:
+            floor = self.keep_from(rnd)
+            for k in [k for k, r in self._round.items() if r is not None and r < floor]:
                 del self._data[k], self._round[k]
                 self._gzip.pop(k, None)
         return cid

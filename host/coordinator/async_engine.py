@@ -72,6 +72,10 @@ class AsyncCoordinator(Coordinator):
         if not self._holds[v]:
             del self._holds[v], self.versions[v]
 
+    def keep_from(self, rnd: int) -> int:
+        """Objects are tagged by job number: keep every unfinished job's (its parts download while it trains)."""
+        return min(self._inflight, default=rnd)
+
     def _pool_state(self) -> dict:
         """Samples of unapplied jobs go back at the front, so a resumed run serves them again."""
         state = self.pool.state()
@@ -148,6 +152,10 @@ class AsyncCoordinator(Coordinator):
             if self._end is not None and self._end != "stop":
                 return self._discard(d, "run_end")
             self._buffer.append(d)
+        except BaseException:  # an unexpected error (or a force stop): the job's samples go back to the pool
+            if j in self._inflight and not any(d.job == j for d in self._buffer):
+                self.pool.give_back(self._inflight.pop(j))
+            raise
         finally:
             self._release(v)
         if self._end is None:
@@ -157,6 +165,8 @@ class AsyncCoordinator(Coordinator):
     async def _apply(self, force: bool) -> None:
         """Apply every `buffer` results (all of them when forced, at a stop), then evaluate and check targets."""
         k = buffer_size(self.cfg)
+        if not force and len(self._buffer) < k:  # nothing to apply: this device's next job starts right away
+            return
         async with self._apply_lock:
             while self._buffer and (force or len(self._buffer) >= k) and (force or self._end is None):
                 take = len(self._buffer) if force else k
@@ -217,6 +227,11 @@ class AsyncCoordinator(Coordinator):
             if self._stop:
                 self._end = "stop"
                 break
+            for t in self._loops.values():  # a device loop that crashed ends the run, as a crash does in sync mode
+                if t.done() and not t.cancelled() and t.exception() is not None:
+                    for other in self._loops.values():
+                        other.cancel()
+                    raise t.exception()
             running = [t for t in self._loops.values() if not t.done()]
             if len(self.active) < cfg.min_devices:
                 if not paused:
