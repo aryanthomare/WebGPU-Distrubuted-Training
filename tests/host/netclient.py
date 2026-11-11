@@ -80,6 +80,7 @@ class NetClient:
             losses += part_losses
             rows += next(iter(part.values())).shape[0]
         status, body = await self.post_upload(msg["round"], encode_tensor_set(self.weights))
-        assert status == 200, (status, body)
+        if status != 200:  # refused (a force stop or a missed deadline): the host no longer wants it, as agent.js
+            return
         await self.ws.send_json({"type": "result", "round": msg["round"], "weights_id": body["id"],
                                  "samples": self.probe_rows + rows, "losses": losses, "gpu_ms": 0.0})
