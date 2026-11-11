@@ -64,11 +64,11 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   43 MB up per `nanogpt-char` job. Lossless options are used up; the remaining levers change what travels (float16
   or quantized deltas, fewer devices per update, peer-to-peer sharing) and are parked in future.md.
 - **The weights cache rarely hits** with same-length jobs and `buffer` ≤ the device count (0-2 hits per run): an
-  update lands during nearly every job. Open: is a larger `buffer` worth it for the skipped downloads, given what it
-  does to convergence? Measure on the LAN.
+  update lands during nearly every job. On the LAN with `buffer` 4 it hit 12/22 jobs (2 devices) and 6/19 (3 devices)
+  (docs/benchmarks.md, "LAN: sync vs async"). Open: is a larger `buffer` worth it for the skipped downloads, given what
+  it does to convergence?
 - The Python test client (`tests/host/netclient.py`) can't run graphs with constants or optimizer state, so network
   tests use SGD models; GPT runs over the network are covered by the Chrome end-to-end test only.
-- zstd support on the iPhone's browser is unchecked; it falls back to gzip if the browser doesn't ask for zstd.
 
 **Async mode (M7)**
 - **Async with AdamW was 2x slower than sync in simulation** (baby GPT, docs/benchmarks.md) while async beat sync

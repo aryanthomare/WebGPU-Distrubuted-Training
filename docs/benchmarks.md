@@ -166,6 +166,32 @@ What it shows:
   device count, or a much faster device) and when a dropped job is retried. Then the job moves 48% of the bytes.
 - So per job the saving today is ~12% of the bytes, plus the data download no longer delaying the job's start. The
   weights download (37 MB for `nanogpt-char`) is what a job still waits for.
-- LAN timing (time from `job_start` to the probe result, before and after): to be measured on the LAN.
+- LAN timing: see "LAN: sync vs async, with the network measures" below.
+
+## LAN: sync vs async, with the network measures (2026-11-11)
+
+Devices: Windows (RTX 5080, also the host), Mac (M4), iPhone, over Wi-Fi. Protocol 3; every device's browser asked for
+zstd (chunks arrived at the zstd ratio: MNIST 0.173 of raw vs 0.235 with gzip; tokens 0.105). Times are from the first
+round or job to the first evaluation at the target. One run each, so differences under ~20% are within noise.
+
+| Run | Devices | To target | Steps to it | Wait, job start -> probe result | Prefetched | Cache hits |
+|---|---|---|---|---|---|---|
+| LeNet-5 sync (98%) | Win, Mac, iPhone from round 3 | 19.0 s | 4 rounds | 0.17-0.22 s (median probe) | - | - |
+| LeNet-5 async, buffer 4 (98%) | Win, iPhone | 20.1 s | 5 versions | 0.01-0.05 s | 20/22 | 12/22 |
+| Baby GPT sync (loss 2.0) | Win, Mac, iPhone | **19.1 s** | 2 rounds | 1.1-2.3 s (median probe; includes the first compile) | - | - |
+| Baby GPT async, buffer 4 (loss 2.0) | Win, Mac, iPhone | 23.5 s | 4 versions | 0.2-0.4 s | 16/19 | 6/19 |
+
+What it shows:
+- **Sync stays ahead for Baby GPT (AdamW)**: 1.23x faster to the target here (simulation predicted 2x). Async ended
+  with a lower loss (1.785 vs 1.921) because results kept arriving after the target was crossed.
+- **LeNet-5 is too quick to separate the modes** (both ~20 s), and the device sets differed (the Mac missed the async run).
+- **Prefetch works on the LAN**: every job but each device's first had its data before it started, and a job's wait
+  before its probe result fell to 0.01-0.4 s (mostly the weights download when the cache misses).
+- **The weights cache hits when `buffer` > the device count** (buffer 4): 12/22 jobs with 2 devices, 6/19 with 3.
+- **Staleness stayed low**: LeNet-5 17 fresh / 3 one version old; Baby GPT 10 / 6.
+- **Verification**: every quick check (54) and full check on join (11) passed; worst full-check error 6.9e-4 (limit 0.05).
+- Drops: the Mac missed the round-1 deadline once (LeNet-5 sync) and the iPhone one job deadline (LeNet-5 async); the
+  samples went back to the pool and both kept training.
+- Baby GPT reaches loss 2.0 in 2 rounds with 3 devices, so a lower `target_loss` is needed for a longer comparison.
 - The host's byte counts are exact: in tests, each client's downloaded bytes equal the sum of its `sent` events'
   `wire_bytes`, with cache hits and prefetches.
