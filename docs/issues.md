@@ -41,9 +41,14 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   first probe (15 s deadline). Open: cache the choice per device and graph across runs, or time fewer steps when a step
   is long.
 
-- **Matmuls leave fast GPUs idle at small batches** (2026-11-11): matmuls are 57-70% of a Baby GPT step on every
-  device; at batch 12 most outputs are 16-72 tiles, so the RTX runs them at ~4% of its peak. Open: split-K and
-  smaller tiles as `auto` candidates; a parallel `sum` for bias gradients (4-7%).
+- **Matmuls leave fast GPUs idle at small batches** (2026-11-11): split-K now covers weight gradients
+  (docs/benchmarks.md, "Split-K"). Open: forward shapes with 24 tiles (768x128 outputs) still run at ~2.5 TFLOP/s on the
+  RTX (smaller tiles?); on the Mac the kernel itself tops out at ~1.45 TFLOP/s; a parallel `sum` for bias gradients
+  and split-K partials (the Mac's `sum` group grew 0.26 -> 0.64 ms with split-K).
+- **Unstable matmul choice on the phone** (2026-11-11): `auto` picked `tiled` in one pair of iPhone bench runs and
+  `reg8` in the next (same graph and page), and `reg8` was 25% faster there with split-K. The LAN run's iPhone steps
+  also matched `tiled`. Open: more timed steps or a larger margin on slow devices, or remember the choice per device;
+  report the chosen kernel to the host (a protocol change) to see it in run logs.
 - **Short or strided softmax rows unmeasured** (2026-11-11): one 64-thread workgroup per row leaves most threads idle
   for rows of 10 (MNIST/LeNet `log_softmax`) and reads a non-last dim with a stride. Not measured; if slower, keep
   one thread per output for short rows.

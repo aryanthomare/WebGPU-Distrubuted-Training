@@ -14,7 +14,7 @@ parts prefetched while training (protocol 2), CNNs (graph version 2; `configs/mn
 work (tiled matmul, fused element-wise kernels, shared GPU buffers; `docs/benchmarks.md`), and transformers (graph
 version 3: constants and optimizer state; AdamW and Muon in the graph; nanoGPT on tiny-Shakespeare:
 `configs/nanogpt-baby-lan.toml`, `configs/nanogpt-char-lan.toml`; text from a run: `python -m host.experiments.sample <run dir>`).
-Benchmark: 6,811 GFLOP/s on the RTX 5080, 1,114 on the M4 (target 400: met); `nanogpt-char` 133 ms/step on the RTX 5080.
+Benchmark: 6,811 GFLOP/s on the RTX 5080, 1,114 on the M4 (target 400: met); `nanogpt-char` 122 ms/step on the RTX 5080.
 Async mode (`mode = "async"` in `[rounds]`, branch `async`): results applied as they arrive, every `buffer`
 of them, scaled by staleness; `configs/lenet5-lan-async.toml`, `configs/nanogpt-baby-lan-async.toml`. Simulated
 comparison: `python -m host.experiments.compare <config> --profile lan`.

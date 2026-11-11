@@ -322,3 +322,34 @@ row (`device/kernels/reduce.js`):
 Next targets, by measured time: matmuls (57-70% everywhere; at batch 12 most outputs are only 16-72 tiles of 64x64,
 far fewer workgroups than the RTX's 84 multiprocessors: split-K and smaller tiles), then `sum` (one thread per output
 looping over 768 rows: a parallel reduction).
+
+## Split-K for weight gradients (2026-11-11)
+
+Matmul speed follows the number of 64x64 output tiles (one workgroup each); weight gradients have few tiles and a long
+K (the batch's tokens), so `lower.js` now runs an `mm`/`bmm` with fewer than 256 tiles and K >= 256 as S partial
+matmuls over K chunks plus a sum (S = min(ceil(256 / tiles), floor(K / 128), 16); spec
+`docs/superpowers/specs/2026-11-11-split-k-design.md`). Per shape before the change (`tiled`, GFLOP/s):
+
+| Output tiles | RTX 5080 | Mac M4 |
+|---|---|---|
+| 4 | 230-421 | 162-293 |
+| 12-16 | 1,260-1,720 | 760-990 |
+| 24 | 2,200-2,900 | 870-1,030 |
+| 72-96 | 5,800-6,200 | 1,110-1,190 |
+| 1,536+ | 14,000-16,500 | 1,450-1,480 |
+
+Step time, split-K off -> on (`npm run bench -- --no-split-k`, bench page `&nosplitk`):
+
+| Device | Model | Off | On |
+|---|---|---|---|
+| RTX 5080 | Baby GPT b12 | 2.81 ms | 1.93 ms (-31%) |
+| RTX 5080 | `nanogpt-char` b64 | 133.3 ms | 121.7 ms (-9%) |
+| Mac M4 | Baby GPT b12 | 6.56 ms | 6.12 ms (-7%) |
+| Mac M4 | `nanogpt-char` b64 | 1,081 ms | 1,068 ms (-1%) |
+| iPhone (`auto` picked tiled) | Baby GPT b12 | 46.5 ms | 41.7 ms (-10%) |
+| iPhone (`auto` picked reg8) | Baby GPT b12 | 41.2 ms | 31.1 ms (-25%) |
+
+The partial sums cost little on the RTX (`sum` group 0.21 -> 0.28 ms) and more on the Mac (0.26 -> 0.64 ms: the `sum`
+kernel is one thread per output looping over the S partials), still a net gain. The iPhone's two pairs ran with
+different `auto` kernel choices (see docs/issues.md, "Unstable matmul choice on the phone"), each pair compared with
+the same kernel.
