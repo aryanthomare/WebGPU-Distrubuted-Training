@@ -178,11 +178,11 @@ round or job to the first evaluation at the target. One run each, so differences
 |---|---|---|---|---|---|---|
 | LeNet-5 sync (98%) | Win, Mac, iPhone from round 3 | 19.0 s | 4 rounds | 0.17-0.22 s (median probe) | - | - |
 | LeNet-5 async, buffer 4 (98%) | Win, iPhone | 20.1 s | 5 versions | 0.01-0.05 s | 20/22 | 12/22 |
-| Baby GPT sync (loss 2.0) | Win, Mac, iPhone | **19.1 s** | 2 rounds | 1.1-2.3 s (median probe; includes the first compile) | - | - |
+| Baby GPT sync (loss 2.0) | Win, Mac, iPhone | **15.0 s** | 2 rounds | 1.1-2.3 s (median probe; includes the first compile) | - | - |
 | Baby GPT async, buffer 4 (loss 2.0) | Win, Mac, iPhone | 23.5 s | 4 versions | 0.2-0.4 s | 16/19 | 6/19 |
 
 What it shows:
-- **Sync stays ahead for Baby GPT (AdamW)**: 1.23x faster to the target here (simulation predicted 2x). Async ended
+- **Sync stays ahead for Baby GPT (AdamW)**: 1.57x faster to the target here (simulation predicted 2x). Async ended
   with a lower loss (1.785 vs 1.921) because results kept arriving after the target was crossed.
 - **LeNet-5 is too quick to separate the modes** (both ~20 s), and the device sets differed (the Mac missed the async run).
 - **Prefetch works on the LAN**: every job but each device's first had its data before it started, and a job's wait
