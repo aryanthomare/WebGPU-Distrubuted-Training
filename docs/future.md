@@ -118,13 +118,13 @@ The cheap middle step was built 2026-11-11: `view`/`squeeze`/`unsqueeze` on pack
 shape; lower.js, plan.js), 655 -> 498 kernels per Baby GPT step, 5-10% faster (docs/benchmarks.md, "Phones").
 What remains is `permute` (40 copies per Baby GPT step), which needs strided kernels.
 
-## Matmul kernel chosen per shape and device
-**Idea:** compile both the current tiled kernel and an 8x8-per-thread one (`reg8`, `spike/mobile-matmul` branch) for
-each matmul and keep whichever is faster on this device, timed when the graph loads.
-**Why it's parked:** at Baby GPT's batch 12 `reg8` is no faster on the phone (+33-36% only on large shapes), so it
-buys ~10% of a phone's step; on the RTX it wins on forward shapes and loses on weight gradients.
-**Brings it back:** bigger models (`nanogpt-char`: large matrices, where `reg8` wins) or phones becoming a large share
-of the devices.
+## Matmul kernel chosen per shape (not just per device)
+Built per device 2026-11-11 (docs/benchmarks.md, "Matmul kernel chosen per device"): whole steps timed with each
+kernel at load. **Idea:** choose per shape instead (the spike showed the best kernel varies by shape on the RTX).
+**Why it's parked:** a phone's timer resolves ~1 ms, too coarse to time one kernel within a load-time budget (choices
+flipped between loads); per device already gets the phone's 16%.
+**Brings it back:** `timestamp-query` available on phones (GPU-side timing), or a cache of choices per device and
+shape so they can be measured once over many loads.
 
 ## Pipelining transfers with training
 **Idea:** hide transfer time by downloading data while the GPU is busy.

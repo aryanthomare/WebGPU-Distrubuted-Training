@@ -266,3 +266,22 @@ Zero-copy `view` / `squeeze` / `unsqueeze` (graph values are packed, so these sh
 
 About 5-10% on both. A phone is still ~7x slower than an M4 per sample; kernel work buys 10-35% at most, so for
 phones the bigger lever is how their results are combined (docs/issues.md, "Slow devices in sync rounds").
+
+## Matmul kernel chosen per device (2026-11-11)
+
+Two matmul kernels (`device/kernels/matrix.js`): `tiled` (16x16 threads, 4x4 outputs each) and `reg8` (8x8 threads,
+8x8 outputs each, vec4 reads of workgroup memory; its inner block a loop, not unrolled: unrolled it compiled ~2.5x
+slower on Windows). With `matmul: 'auto'` (the default) the runtime times whole steps with each when a graph loads
+(`device/autotune.js`) and keeps `reg8` only if a step is at least 5% faster. Baby GPT, ms/step:
+
+| Device | Batch | tiled | reg8 | auto picks | load: tiled -> auto |
+|---|---|---|---|---|---|
+| RTX 5080 | 12 | 3.4-3.5 | 4.6 | tiled (3 of 3 loads) | 0.75 -> 2.6 s |
+| RTX 5080 | `nanogpt-char` 64 | 152 | 176 | tiled | 1.0 -> 4.9 s |
+| iPhone | 12 | 46.9 | 39.5 | reg8 (2 of 2; 43-46 ms) | 0.23 -> 1.5 s |
+| iPhone | 96 | 356.3 | 298.8 | reg8 (303 ms) | 0.23 -> 8.1 s |
+
+`reg8` is 16% faster on the phone at both batches (the spike's single-matmul bench said no gain at batch 12) and
+7-16% slower on the RTX. Timing each shape on its own didn't work: the phone's timer resolves ~1 ms (timings came in
+1/8 ms steps), so per-shape choices flipped between loads, and on the RTX timing `tiled` first favoured `reg8` (the
+clock still rising) until the order alternated each round. Not measured on the M4.

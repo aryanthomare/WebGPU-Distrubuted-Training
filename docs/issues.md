@@ -35,6 +35,12 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 - Check once running: how much does Chrome slow a worker's WebGPU work when its tab is hidden? (Sizing absorbs it either way.)
 - Mac dev setup needs Node 20+ (brew node@20 is keg-only: add its bin to PATH), Google Chrome, and a `.venv` with torch 2.13.0 + numpy + aiohttp + cryptography + pytest (Homebrew Python refuses system pip installs, PEP 668).
 
+**M5 Runtime**
+- **Load time of the matmul choice** (2026-11-11): `matmul: 'auto'` adds 1.3 s to a phone's Baby GPT load at batch 12,
+  7.9 s at batch 96 (timed steps are 300 ms there), 2-4 s on the RTX (compiling `reg8` on Windows). It falls inside the
+  first probe (15 s deadline). Open: cache the choice per device and graph across runs, or time fewer steps when a step
+  is long.
+
 **M7 Coordinator**
 - **Slow devices in sync rounds** (simulated 2026-11-11, Baby GPT, sync): phones ~7.6x slower than an M4 make
   averaging worse even when they behave (2 Macs + 2 phones: loss 1.432 at 90 s, 2 Macs alone 1.418, 17% slower to
