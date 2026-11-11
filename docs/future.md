@@ -120,7 +120,8 @@ while the current one trains (assumptions.md, "Moving less data"). Still parked:
 (sending the next round's data, or its probe, while the current chunk trains).
 
 ## Further transfer savings
-**Idea:** zstd for clients that accept it (about 25% smaller than gzip on MNIST); compressing uploads
+(zstd downloads were built 2026-11-11: assumptions.md, "Less waiting on the network".)
+**Idea:** compressing uploads
 (`CompressionStream`); narrower floats or quantized updates for weights (float16, 8-bit deltas).
 
 **Why it's parked:** gzip works in every browser and gives most of the gain on compressible data; weights are small
@@ -200,6 +201,32 @@ stale (docs/benchmarks.md): a harsher rule is the first thing to try.
 **Idea:** send the next job's probe while the previous result uploads, hiding one round trip per job.
 **Why it's parked:** small next to a 5 s job.
 **Brings it back:** short jobs or slow links where per-job overhead shows in the logs.
+
+## Network: prefetch in sync mode
+**Idea:** download a device's next-round data while it trains this round.
+**Why it's parked:** in sync mode every device starts a round together after averaging and chunk sizes come from
+that round's probe, so it needs its own design. Async mode has it.
+**Brings it back:** sync LAN runs where the data download is a visible share of the round.
+
+## Network: compressing uploads
+**Idea:** byte-shuffle + gzip in the browser (`CompressionStream`) for weight uploads.
+**Why it's parked:** about 4% smaller, measured; not worth the CPU time on the device.
+**Brings it back:** a browser zstd encoder, or models whose uploaded weights compress better.
+
+## Network: peer-to-peer weight sharing
+**Idea:** devices pass a version's weights to each other (WebRTC), so the host sends them once.
+**Why it's parked:** a large subsystem (connections, NAT, trust between devices).
+**Brings it back:** the host's uplink being the limit with many devices.
+
+## Network: a disk cache on the device
+**Idea:** keep weights or data in the browser's storage across page reloads.
+**Why it's parked:** devices keep no dataset copy by decision, and weights change every job.
+**Brings it back:** long runs where devices reload often.
+
+## Network: speculative start
+**Idea:** a device fetches the newest weights while it trains and starts its next job from them at once.
+**Why it's parked:** declined 2026-11-10: jobs would start from weights up to one update older (more staleness).
+**Brings it back:** LAN logs showing the weights download dominating job time, with a measured cost in staleness.
 
 ## Protocol support for gradients
 **Idea:** let the protocol send back either weights or gradients, with the host telling the device which.

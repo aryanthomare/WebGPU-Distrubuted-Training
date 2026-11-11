@@ -59,6 +59,17 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 - MNIST encoding: send images as uint8 and convert to float on the GPU, or as float32? The 60k training images
   are ~47 MB as uint8 vs ~188 MB as float32, before splitting across devices. Needs uint8 in the tensor encoding spec.
 
+**Network (M6/M10)**
+- **Weights are ~85% incompressible and are what a job waits for** (docs/benchmarks.md, "Network"): 37 MB down and
+  43 MB up per `nanogpt-char` job. Lossless options are used up; the remaining levers change what travels (float16
+  or quantized deltas, fewer devices per update, peer-to-peer sharing) and are parked in future.md.
+- **The weights cache rarely hits** with same-length jobs and `buffer` ≤ the device count (0-2 hits per run): an
+  update lands during nearly every job. Open: is a larger `buffer` worth it for the skipped downloads, given what it
+  does to convergence? Measure on the LAN.
+- The Python test client (`tests/host/netclient.py`) can't run graphs with constants or optimizer state, so network
+  tests use SGD models; GPT runs over the network are covered by the Chrome end-to-end test only.
+- zstd support on the iPhone's browser is unchecked; it falls back to gzip if the browser doesn't ask for zstd.
+
 **Async mode (M7)**
 - **Async with AdamW was 2x slower than sync in simulation** (baby GPT, docs/benchmarks.md) while async beat sync
   on LeNet-5 (SGD) by 1.3-2.4x. Open: does the LAN show the same? Which staleness rule or buffer size fixes AdamW?

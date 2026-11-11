@@ -183,4 +183,8 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   staleness-weighted, through the existing strategies; job numbers in the protocol's `round`; exact replay and
   resume; dashboard versions; a virtual clock for simulated runs and `python -m host.experiments.compare`.
   Simulated: async beats sync on LeNet-5 (1.3-2.4x) but takes 2x on the AdamW baby GPT (docs/benchmarks.md).
-- [ ] Async vs sync on the LAN (`configs/*-async.toml` against their sync configs).
+- [x] Less waiting on the network (2026-11-11, lossless only): protocol 3 with byte-shuffled float tensors and zstd
+  downloads (token chunks 4.2x smaller, weights 82-85% of raw), a weights cache within a memory budget the device
+  reports, and in async mode the next job's data downloaded while the current job trains (88-96% of jobs).
+  The weights cache rarely hits when `buffer` ≤ the device count (docs/benchmarks.md, "Network").
+- [ ] Async vs sync on the LAN (`configs/*-async.toml` against their sync configs), with the network timings.

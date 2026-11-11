@@ -128,3 +128,44 @@ What it shows:
   and still learn more per row on the GPT.
 - Async's next levers for AdamW (not built): a staleness function that drops or shrinks stale jobs harder, K above
   the device count, a server optimizer step per buffer (`fedopt`), shorter jobs. LAN runs next.
+
+## Network (2026-11-11)
+
+Lossless only: the data and the weights are bit-identical (docs/superpowers/specs/2026-11-10-network-design.md).
+Bytes for one job, `python -m scripts.measure_network <model> <batch> <steps>`; "before" is gzip when it saves 10%
+(protocol 2), "after" is byte-shuffled float tensors plus zstd (protocol 3, a browser that accepts zstd).
+
+| Model, job | Transfer | Raw | Before | After |
+|---|---|---|---|---|
+| `nanogpt-baby`, batch 12, 200 steps | weights down | 3.29 MB | 3.29 MB | 2.78 MB (84.5%) |
+| | chunk down | 1.23 MB | 0.54 MB | 0.13 MB (23.9%) |
+| | weights up | 3.22 MB | 3.22 MB | 3.22 MB |
+| | **job total** | | **7.05 MB** | **6.13 MB (87%)**; 3.35 MB (48%) when the weights are cached |
+| `nanogpt-char`, batch 64, 54 steps | weights down | 44.6 MB | 44.6 MB | 36.8 MB (82.5%) |
+| | chunk down | 7.14 MB | 3.06 MB | 0.72 MB (23.5%) |
+| | weights up | 43.0 MB | 43.0 MB | 43.0 MB |
+| | **job total** | | **90.6 MB** | **80.5 MB (89%)**; 43.7 MB (48%) when the weights are cached |
+
+Async runs with network clients on this PC (spiral model; what matters is the device count and `buffer`):
+
+| Run | Jobs | Data prefetched before the job | Weight downloads skipped by the cache |
+|---|---|---|---|
+| 3 Python clients, buffer 1 | 24 | 21 (88%) | 0 |
+| 3 Python clients, buffer 2 | 50 | 47 (94%) | 1 |
+| 3 Python clients, buffer 3 | 74 | 71 (96%) | 2 |
+| 2 Chrome clients (e2e), buffer 2 | 11 | 10 prefetches sent | 2 |
+
+What it shows:
+- **Data downloads are 4.2x smaller and almost always off the critical path**: 88-96% of jobs had their probe batch
+  and first chunk part downloaded while the previous job trained (the misses are each device's first job).
+- **Weights are where the bytes are and they barely shrink**: 82-85% of raw with shuffle + zstd (AdamW touches every
+  mantissa bit; XOR against the previous copy doesn't help). Uploads are unchanged.
+- **The weights cache rarely hits at our settings.** With same-length jobs and `buffer` ≤ the device count, an
+  update is applied during nearly every job, so a device's next job starts from weights it doesn't have: 0-2 hits
+  per run, all in the first cycle. It hits when a device finishes two jobs between updates (`buffer` above the
+  device count, or a much faster device) and when a dropped job is retried. Then the job moves 48% of the bytes.
+- So per job the saving today is ~12% of the bytes, plus the data download no longer delaying the job's start. The
+  weights download (37 MB for `nanogpt-char`) is what a job still waits for.
+- LAN timing (time from `job_start` to the probe result, before and after): to be measured on the LAN.
+- The host's byte counts are exact: in tests, each client's downloaded bytes equal the sum of its `sent` events'
+  `wire_bytes`, with cache hits and prefetches.

@@ -185,6 +185,22 @@ When an assumption gets confirmed or overturned, move or edit it here.
     Linear layers; every node of those 4 traced graphs matches M3 on the GPU. Models: `nanogpt-baby`, `nanogpt-char`
     (nanoGPT's settings, dropout 0, no biases) on tiny-Shakespeare characters in non-overlapping windows;
     `python -m host.experiments.sample <run dir>` prints text from a run. Results in docs/benchmarks.md.
+- **Less waiting on the network (user confirmed 2026-11-10;** design in
+  `docs/superpowers/specs/2026-11-10-network-design.md`, plan in `docs/superpowers/plans/2026-11-10-network.md`).
+  - **Lossless only:** decoded data and weights are bit-identical, and every job starts from the newest weights at
+    the moment it starts (a "speculative start" from weights fetched during the previous job was declined).
+  - **Protocol 3:** the host serves tensor sets with float32 tensors byte-shuffled (spec/encoding.md) and keeps a
+    zstd copy (level 3) next to the gzip copy, each only if it saves 10%; `GET /obj` picks by `Accept-Encoding`.
+    Devices upload unshuffled, uncompressed sets.
+  - **Weights cache:** a device keeps its latest probe's weights if they fit the `cache_bytes` it reports in `hello`
+    (Chrome's JS heap limit / 4, else device memory / 8, else 256 MB), one set at most, in memory only; the host
+    follows the same rule so its byte counts stay exact. A `welcome` empties it.
+  - **Async prefetch:** when the host sends a job it reserves the device's next job (samples and job number, sized
+    from the current probe and the device's history) and sends `prefetch`; the device downloads that job's probe
+    batch and first chunk part (about 4 MiB at most) while it trains. Unused reservations return their samples.
+    Chunks are therefore sized one probe earlier than without prefetch. Sync mode is unchanged.
+  - **Memory:** an allocation error on a probe drops the cache and prefetch and retries once, then reports
+    `limit_exceeded`. Nothing is written to disk.
 - **Asynchronous training (user confirmed 2026-11-10;** design in
   `docs/superpowers/specs/2026-11-10-async-design.md`, plan in `docs/superpowers/plans/2026-11-10-async.md`).
   - `mode = "async"` (default `"sync"`): each device runs its own probe -> train -> report loop with jobs sized to
