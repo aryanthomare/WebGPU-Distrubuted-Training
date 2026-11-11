@@ -39,7 +39,8 @@ class RunConfig:
     per_sample_s: float = 0.001
     port: int = 8443  # HTTPS port of the host server (build step 3b)
     verify_every: int = 10  # full M3 check of one device every K rounds; 0 = off (build step 5b)
-    verify_tolerance: float = 1e-4  # max |gpu - ref| / (1 + |ref|)
+    verify_tolerance: float = 1e-4  # quick checks (losses): max |gpu - ref| / (1 + |ref|)
+    round_tolerance: float = 0.05  # full checks (a round's weights): ||gpu - ref|| / ||ref - start||
 
 
 # TOML layout: top-level keys plus these sections, flattened into RunConfig fields
@@ -49,7 +50,7 @@ SECTIONS = {
               "server_beta2", "server_tau", "optimizer", "beta1", "beta2", "eps", "weight_decay", "momentum", "ns_steps",
               "muon_weight_decay"},
     "rounds": {"target_seconds", "deadline_factor", "min_devices", "max_rounds", "target_accuracy", "target_loss", "checkpoint_every",
-               "verify_every", "verify_tolerance"},
+               "verify_every", "verify_tolerance", "round_tolerance"},
     "timing_override": {"enabled", "fixed_s", "per_sample_s"},
     "server": {"port"},
 }

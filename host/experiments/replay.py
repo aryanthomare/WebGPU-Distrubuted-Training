@@ -8,7 +8,7 @@ import torch
 
 from host.coordinator.engine import build_run
 from host.coordinator.strategy import Result, make_strategy
-from host.coordinator.verify import _round, rel_err
+from host.coordinator.verify import _round, rel_err, round_err
 from host.experiments.config import RunConfig
 from host.experiments.runlog import load_optimizer, load_samples
 
@@ -50,11 +50,17 @@ def replay(run_dir: Path, upto: int | None = None, start_round: int = 0,
     return weights
 
 
+def initial(run_dir: Path) -> dict[str, torch.Tensor]:
+    """The run's initial weights (round 0, before any device trained)."""
+    return replay(run_dir, upto=0)
+
+
 def compare(run_dir: Path) -> dict:
-    """How far the run's weights are from an M3 replay, as max |run - replay| / (1 + |replay|):
-    - max_rel_err: the whole run up to its latest checkpoint (float differences compound over rounds);
-    - per_round: each round replayed alone from the run's own weights before it (needs both checkpoints),
-      the measure live verification uses."""
+    """How far the run's weights are from an M3 replay:
+    - max_rel_err: the whole run up to its latest checkpoint, max |run - replay| / (1 + |replay|) (float differences
+      compound over rounds);
+    - per_round: each round replayed alone from the run's own weights before it (needs both checkpoints), as
+      ||run - replay|| / ||replay - start||, the measure full checks use."""
     from host.encoding import decode_tensor_set
     ckpts = {int(f.stem.split("-")[1]): f for f in (Path(run_dir) / "checkpoints").glob("round-*.wgts")}
     load = lambda r: decode_tensor_set(ckpts[r].read_bytes())
@@ -65,8 +71,8 @@ def compare(run_dir: Path) -> dict:
     for r in sorted(ckpts):
         if r - 1 in ckpts or r == 1:
             start, state = (load(r - 1), opt_state(r - 1)) if r > 1 else (None, None)
-            per_round[str(r)] = rel_err(load(r), replay(run_dir, upto=r, start_round=r - 1, start_weights=start,
-                                                        start_state=state))
+            ref = replay(run_dir, upto=r, start_round=r - 1, start_weights=start, start_state=state)
+            per_round[str(r)] = round_err(load(r), ref, start if start is not None else initial(run_dir))
     return {"max_rel_err": rel_err(load(last), replay(run_dir, upto=last)), "round": last, "per_round": per_round}
 
 

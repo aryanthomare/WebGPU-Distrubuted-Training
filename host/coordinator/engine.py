@@ -163,7 +163,7 @@ class Coordinator:
         self.log.event("dropped", device=did, reason=reason, phase=phase)
 
     def _log_verify(self, r: int, did: str, level: str, steps: int, error: float) -> None:
-        error, ok = verdict(error, self.cfg.verify_tolerance)
+        error, ok = verdict(error, self.cfg.verify_tolerance if level == "quick" else self.cfg.round_tolerance)
         self.log.event("verify", round=r, device=did, level=level, steps=steps, error=error, ok=ok)
 
     async def _full_check(self, r: int, did: str, level: str, start: dict, probe: torch.Tensor,

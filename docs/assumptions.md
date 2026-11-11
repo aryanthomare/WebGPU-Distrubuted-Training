@@ -106,8 +106,13 @@ When an assumption gets confirmed or overturned, move or edit it here.
   3. **Occasional full check:** one device, rotating, every **K = 10** rounds (run config; can be turned off),
      to catch rare problems such as race conditions in kernels.
   - Replaces the earlier "full check of one device every round".
-  - **Tolerance:** relative, e.g. max |gpu − ref| ≤ 1e-4 × (1 + |ref|). The actual error is logged every time in M11;
-    how it grows with N on different GPUs is research data and guides the threshold.
+  - **Tolerance:** quick checks (losses): max |gpu − ref| ≤ 1e-4 × (1 + |ref|) (`verify_tolerance`). Full checks
+    (levels 2 and 3, a whole round's weights) measure the share of the round's update the device got wrong, over all
+    weights at once: ‖gpu − ref‖ / ‖ref − start‖ ≤ `round_tolerance` (user's choice, 2026-11-10, "option A"; replaces
+    the element-wise form for full checks). Why: AdamW and Muon turn float differences into weight differences that grow
+    with the steps, so element-wise errors of the same GPU code varied from 6e-7 to 2.9e-3 over ~100–170 steps; a
+    measure relative to how far the round moved stays meaningful for any optimizer and chunk length. The actual error
+    is logged every time in M11. `replay`'s `per_round` uses the same measure.
   - **On failure:** flag it in the log and on the dashboard, keep training, drop nothing (most likely a kernel bug).
     Excluding a failed device's update could become a config option later.
 - **Device report and identity (M8):**
@@ -379,15 +384,21 @@ When an assumption gets confirmed or overturned, move or edit it here.
 - **A download that fails twice is reported as `hash_mismatch`** (protocol.md has no separate download-failure code;
   the host's response is the same: drop the device from the round).
 - **The GPU-vs-M3 check in the end-to-end test is per round:** each round is replayed alone from the run's own weights
-  before it and compared with tolerance 1e-4 (the live-verification measure). Over a whole run the float differences
-  compound (RTX 5080, 5 rounds: 8e-5 to 1.25e-4 across runs, against 1.5e-5 to 3.5e-5 per round); that figure is
-  logged as research data. `python -m host.experiments.replay RUN_DIR` prints both.
+  before it and compared with the full-check measure and `round_tolerance` (0.05). Over a whole run the float
+  differences compound (element-wise, RTX 5080, 5 rounds: 8e-5 to 1.25e-4 across runs, against 1.5e-5 to 3.5e-5 per
+  round); that figure (`max_rel_err`, still element-wise) is logged as research data. `python -m host.experiments.replay RUN_DIR` prints both.
 - **Dashboards also get per-step `losses` summarized** (`n_losses`, `last_loss`), by the same reasoning as the
   sample lists: 26k numbers per device per round on the LAN. The run log keeps them (in binary files since 5e).
 - **Live verification, build choices (5b):**
   - Event: `verify` `{round, device, level: quick|join|periodic, steps, error, ok}`. `round` is the round whose work
     was checked (a full check can finish during a later round). `error` is `null` when not finite, and then `ok` is false.
-  - Config: `verify_every` (K, default 10, 0 = off) and `verify_tolerance` (1e-4) in `[rounds]`; levels 1 and 2 are always on.
+  - Config: `verify_every` (K, default 10, 0 = off), `verify_tolerance` (1e-4, quick checks) and `round_tolerance`
+    (full checks) in `[rounds]`; levels 1 and 2 are always on.
+- **`round_tolerance` = 0.05 (5% of the round's update)**, measured on the RTX 5080 with a 2-layer GPT and AdamW
+  (configs/gpt-e2e.toml, ~75–165 steps per round): GPU vs M3 was 8e-6 to 1.6e-2 across runs; SGD on the spiral
+  4e-6 to 7e-5. Real mistakes on the same rounds (M3 against M3 with lr ×1.02, beta1 0.89, beta2 0.995, no weight
+  decay, eps 1e-6) scored 0.10 to 0.45: Adam magnifies those too. Longer rounds may need it raised; watch the logged
+  errors on the LAN runs.
   - "First joins" = the first round a device ID trains in this run. A resumed run checks every device again.
   - Level 3 picks `sorted(devices with a result)[(round // K) % n]` in rounds divisible by K; a device that already
     gets a join check that round isn't checked twice.

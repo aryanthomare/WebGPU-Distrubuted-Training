@@ -1,5 +1,6 @@
 """Live verification (build step 5b): redo a device's GPU work with M3 and measure how far apart they are.
-Error = max |gpu - ref| / (1 + |ref|), compared with the run's tolerance (docs/assumptions.md, "Live verification")."""
+Quick checks (losses): max |gpu - ref| / (1 + |ref|) against verify_tolerance. Full checks (a whole round's weights):
+||gpu - ref|| / ||ref - start|| against round_tolerance (docs/assumptions.md, "Live verification")."""
 import math
 
 import torch
@@ -10,6 +11,15 @@ from host.interp import run_chunk
 def rel_err(got: dict[str, torch.Tensor], ref: dict[str, torch.Tensor]) -> float:
     # torch's max keeps a NaN from any tensor (Python's max() drops one unless it comes first)
     return torch.stack([((got[k] - ref[k]).abs() / (1 + ref[k].abs())).max() for k in ref]).max().item()
+
+
+def round_err(got: dict[str, torch.Tensor], ref: dict[str, torch.Tensor], start: dict[str, torch.Tensor]) -> float:
+    """The share of the round's update the device got wrong, over all weights at once (L2). Element-wise errors can't
+    verify adaptive optimizers: Adam turns float differences into weight differences that grow with the steps.
+    0 when nothing should move and nothing did; inf when nothing should move but something did; NaN stays NaN."""
+    sq = lambda a, b: torch.stack([(a[k].double() - b[k].double()).square().sum() for k in ref]).sum().sqrt()
+    diff, move = sq(got, ref), sq(ref, start)
+    return 0.0 if diff == 0 else (diff / move).item()
 
 
 def _round(ir: dict, weights: dict, probe_batch: dict, chunk_batch: dict, hyper: dict):
@@ -34,7 +44,7 @@ def full_check(ir: dict, weights: dict, probe_batch: dict, chunk_batch: dict, hy
                final_weights: dict) -> float:
     """The device's whole round (probe + every chunk step), compared on the final weights."""
     ref, _, _ = _round(ir, weights, probe_batch, chunk_batch, hyper)
-    return rel_err(final_weights, ref)
+    return round_err(final_weights, ref, weights)
 
 
 def verdict(error: float, tolerance: float) -> tuple[float | None, bool]:

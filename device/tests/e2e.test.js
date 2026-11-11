@@ -123,12 +123,13 @@ test('two Chrome clients train with the real host while the dashboard watches', 
   const evals = ev.filter((e) => e.event === 'eval');
   assert.ok(evals.at(-1).loss < evals[0].loss, `loss ${evals[0].loss} -> ${evals.at(-1).loss}`);
   const rep = JSON.parse(execFileSync(python(), ['-m', 'host.experiments.replay', runDir], { cwd: ROOT, encoding: 'utf8' }));
-  // each round replayed alone from the GPU's own starting weights (the live-verification measure, tolerance 1e-4);
+  // each round replayed alone from the GPU's own starting weights, as full checks measure it: the share of the
+  // round's update that differs, ||run - replay|| / ||replay - start|| (round_tolerance 0.05);
   // the whole-run figure compounds float differences over rounds and is logged as research data
   const perRound = Object.values(rep.per_round);
   console.log(`GPU vs M3: per round ${JSON.stringify(rep.per_round)}; whole run (${rep.round} rounds) ${rep.max_rel_err}`);
   assert.equal(perRound.length, 5);
-  assert.ok(Math.max(...perRound) <= 1e-4, `per-round error ${JSON.stringify(rep.per_round)}`);
+  assert.ok(Math.max(...perRound) <= 0.05, `per-round error ${JSON.stringify(rep.per_round)}`);
 });
 
 test('dashboard Stop ends the run gracefully', { timeout: 180_000 }, async () => {
@@ -204,6 +205,6 @@ test('two Chrome clients train a GPT with AdamW through the real host (graph ver
   assert.ok(evals.at(-1).loss < evals[0].loss, `loss ${evals[0].loss} -> ${evals.at(-1).loss}`);
   const rep = JSON.parse(execFileSync(python(), ['-m', 'host.experiments.replay', runDir], { cwd: ROOT, encoding: 'utf8' }));
   console.log(`GPT, GPU vs M3: per round ${JSON.stringify(rep.per_round)}; whole run ${rep.max_rel_err}`);
-  // AdamW turns float differences into whole steps, so its tolerance is 1e-3 (configs/gpt-e2e.toml, docs/issues.md)
-  assert.ok(Math.max(...Object.values(rep.per_round)) <= 1e-3, `per-round error ${JSON.stringify(rep.per_round)}`);
+  // the share of each round's update that differs (round_tolerance 0.05; AdamW float noise is ~2%)
+  assert.ok(Math.max(...Object.values(rep.per_round)) <= 0.05, `per-round error ${JSON.stringify(rep.per_round)}`);
 });

@@ -41,12 +41,22 @@ def test_full_check_matches_and_catches(setup):
     w, _ = run_chunk(setup.ir, setup.weights, probe, HYPER)
     final, _ = run_chunk(setup.ir, w, chunk, HYPER)
     assert full_check(setup.ir, setup.weights, probe, chunk, HYPER, final) == 0.0
+    # the share of the round's update the device got wrong: ||got - ref|| / ||ref - start||
+    over = {k: setup.weights[k] + 1.02 * (final[k] - setup.weights[k]) for k in final}  # 2% too far
+    assert full_check(setup.ir, setup.weights, probe, chunk, HYPER, over) == pytest.approx(0.02, rel=1e-3)
+    move = torch.stack([(final[k] - setup.weights[k]).double().norm() for k in final]).norm().item()
     bad = {k: v.clone() for k, v in final.items()}
-    name = next(iter(bad))
-    bad[name].view(-1)[0] += 1e-3
-    err = full_check(setup.ir, setup.weights, probe, chunk, HYPER, bad)
-    assert err > 1e-4
-    assert err >= 1e-3 / (1 + abs(final[name].view(-1)[0].item())) * 0.999
+    bad[next(iter(bad))].view(-1)[0] += 1e-2
+    assert full_check(setup.ir, setup.weights, probe, chunk, HYPER, bad) == pytest.approx(1e-2 / move, rel=1e-3)
+
+
+def test_round_err_edge_cases():
+    from host.coordinator.verify import round_err
+    w = {"a": torch.ones(3)}
+    assert round_err(w, w, w) == 0.0                                          # nothing moved, nothing wrong
+    assert verdict(round_err({"a": torch.zeros(3)}, w, w), 0.05)[1] is False  # nothing should have moved
+    nan = {"a": torch.tensor([1.0, float("nan"), 1.0])}
+    assert verdict(round_err(nan, w, {"a": torch.zeros(3)}), 0.05) == (None, False)
 
 
 def test_verdict_nan():
@@ -58,10 +68,19 @@ def test_verdict_nan():
 
 def test_config_verify_keys(tmp_path):
     p = tmp_path / "c.toml"
-    p.write_text("[rounds]\nverify_every = 0\nverify_tolerance = 2e-4\n", encoding="utf-8")
+    p.write_text("[rounds]\nverify_every = 0\nverify_tolerance = 2e-4\nround_tolerance = 0.1\n", encoding="utf-8")
     cfg = load_config(p)
-    assert (cfg.verify_every, cfg.verify_tolerance) == (0, 2e-4)
-    assert (RunConfig().verify_every, RunConfig().verify_tolerance) == (10, 1e-4)
+    assert (cfg.verify_every, cfg.verify_tolerance, cfg.round_tolerance) == (0, 2e-4, 0.1)
+    assert (RunConfig().verify_every, RunConfig().verify_tolerance, RunConfig().round_tolerance) == (10, 1e-4, 0.05)
+
+
+def test_full_checks_use_the_round_tolerance(tmp_path, monkeypatch):
+    monkeypatch.setattr(engine, "full_check", lambda *a: 0.03)  # above verify_tolerance, below round_tolerance
+    ev = _events(Coordinator(BASE, _devices(), tmp_path / "a").run())
+    assert [(e["error"], e["ok"]) for e in _verifies(ev, "join")] == [(0.03, True)] * 2
+    ev = _events(Coordinator(replace(BASE, round_tolerance=0.02), _devices(), tmp_path / "b").run())
+    assert [e["ok"] for e in _verifies(ev, "join")] == [False] * 2
+    assert all(e["ok"] for e in _verifies(ev, "quick"))
 
 
 # ---- the engine runs the three levels (sim devices train with M3, so their errors are exactly 0) ----
@@ -146,7 +165,7 @@ class RecordingDevice(SimDevice):                        # keeps what it sent; `
             r.losses[0] += 1e-2
             name = next(iter(r.weights))
             r.weights = {k: v.clone() for k, v in r.weights.items()}
-            r.weights[name].view(-1)[0] += 1e-2
+            r.weights[name].view(-1)[0] += 1.0  # a wrong weight, not float noise: well past 5% of the round's update
         self.sent = self.__dict__.setdefault("sent", {})
         self.sent[rnd] = r
         return r

@@ -24,7 +24,8 @@ max_rounds = 200
 target_loss = 2.0       # nanoGPT's baby GPT reaches about 1.88 validation loss; stop at 2.0
 checkpoint_every = 10
 verify_every = 10
-verify_tolerance = 1e-3 # AdamW/Muon amplify float differences: 170 GPU steps differed from M3 by 1.2e-4 (docs/issues.md)
+verify_tolerance = 1e-4 # quick checks: max |gpu - ref| / (1 + |ref|) on the 2 checked losses
+round_tolerance = 0.05  # full checks: ||gpu - ref|| / ||ref - start|| on a round's weights (AdamW: float noise ~2%, mistakes >10%)
 
 [timing_override]
 enabled = false
