@@ -287,7 +287,7 @@ export async function bigKernel(n) {
  * mm / addmm on random matrices against a float64 reference. `ta` / `tb`: the operand is stored transposed and
  * read in place (what lower.js does with a permute). Returns the largest |got - want| / (1 + |want|).
  */
-export async function matmulCase({ M, K, N, ta = false, tb = false, bias = false, matmul = 'tiled' }) {
+export async function matmulCase({ M, K, N, ta = false, tb = false, bias = false, matmul = 'tiled', split = 1 }) {
   let seed = 12345; // a fixed sequence, so a failure repeats
   const rand = (n) => Float32Array.from({ length: n }, () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 31 - 1; });
   const a = rand(M * K), b = rand(K * N), c = rand(N); // logical row-major a[M,K], b[K,N]
@@ -300,17 +300,18 @@ export async function matmulCase({ M, K, N, ta = false, tb = false, bias = false
   const env = new Map([['a', stored(a, M, K, ta)], ['b', stored(b, K, N, tb)], ['c', { dtype: 'float32', shape: [N], data: c }]]);
   const operands = [{ ref: 'a', ...(ta && { t: true }) }, { ref: 'b', ...(tb && { t: true }) }];
   const node = { name: 'mat', op: bias ? 'aten.addmm.default' : 'aten.mm.default', args: bias ? [{ ref: 'c' }, ...operands] : operands,
-    kwargs: {}, out: { dtype: 'float32', shape: [M, N] }, matmul };
+    kwargs: {}, out: { dtype: 'float32', shape: split > 1 ? [split, M, N] : [M, N] }, matmul, ...(split > 1 && { split }) };
   const got = await runNode(await getDevice(), node, env, (r) => env.get(r));
+  const total = (i) => { let v = 0; for (let p = 0; p < split; p++) v += got.data[p * M * N + i]; return v; }; // split-K partials
   let worst = 0;
   for (let m = 0; m < M; m++) {
     for (let n = 0; n < N; n++) {
       let want = bias ? c[n] : 0;
       for (let k = 0; k < K; k++) want += a[m * K + k] * b[k * N + n];
-      worst = Math.max(worst, Math.abs(got.data[m * N + n] - want) / (1 + Math.abs(want)));
+      worst = Math.max(worst, Math.abs(total(m * N + n) - want) / (1 + Math.abs(want)));
     }
   }
-  return got.data.length === M * N ? worst : Infinity;
+  return got.data.length === split * M * N ? worst : Infinity;
 }
 
 /** The same probe + chunk on a fused and an unfused runtime: kernel counts, and where losses or weights differ. */
@@ -399,7 +400,7 @@ export async function softmaxCase({ shape, dim, log = false }) {
  * bmm on random [B,M,K] x [B,K,N] against a float64 reference. `ta` / `tb`: the operand is stored with its last two
  * dims swapped and read in place (what lower.js does with a permute). Returns the largest |got - want| / (1 + |want|).
  */
-export async function bmmCase({ B, M, K, N, ta = false, tb = false, matmul = 'tiled' }) {
+export async function bmmCase({ B, M, K, N, ta = false, tb = false, matmul = 'tiled', split = 1 }) {
   let seed = 777;
   const rand = (n) => Float32Array.from({ length: n }, () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 31 - 1; });
   const a = rand(B * M * K), b = rand(B * K * N);
@@ -411,13 +412,14 @@ export async function bmmCase({ B, M, K, N, ta = false, tb = false, matmul = 'ti
   };
   const env = new Map([['a', stored(a, M, K, ta)], ['b', stored(b, K, N, tb)]]);
   const node = { name: 'bmm', op: 'aten.bmm.default', args: [{ ref: 'a', ...(ta && { t: true }) }, { ref: 'b', ...(tb && { t: true }) }],
-    kwargs: {}, out: { dtype: 'float32', shape: [B, M, N] }, matmul };
+    kwargs: {}, out: { dtype: 'float32', shape: split > 1 ? [split, B, M, N] : [B, M, N] }, matmul, ...(split > 1 && { split }) };
   const got = await runNode(await getDevice(), node, env, (r) => env.get(r));
+  const total = (i) => { let v = 0; for (let p = 0; p < split; p++) v += got.data[p * B * M * N + i]; return v; }; // split-K partials
   let worst = 0;
   for (let q = 0; q < B; q++) for (let m = 0; m < M; m++) for (let n = 0; n < N; n++) {
     let want = 0;
     for (let k = 0; k < K; k++) want += a[q * M * K + m * K + k] * b[q * K * N + k * N + n];
-    worst = Math.max(worst, Math.abs(got.data[q * M * N + m * N + n] - want) / (1 + Math.abs(want)));
+    worst = Math.max(worst, Math.abs(total(q * M * N + m * N + n) - want) / (1 + Math.abs(want)));
   }
-  return got.data.length === B * M * N ? worst : Infinity;
+  return got.data.length === split * B * M * N ? worst : Infinity;
 }

@@ -82,6 +82,15 @@ for (const matmul of ['tiled', 'reg8']) {
       }
     }
   });
+
+  test(`bmm (${matmul}) split-K: partial sums per batch entry add up`, async () => {
+    for (const [B, M, K, N, split] of [[2, 65, 300, 130, 3], [3, 5, 7, 9, 2]]) {
+      for (const [ta, tb] of [[false, false], [true, false], [false, true], [true, true]]) {
+        const err = await inPage('bmmCase', { B, M, K, N, ta, tb, matmul, split });
+        assert.ok(err <= 1e-5, `bmm ${B}x${M}x${K}x${N} split ${split} ta=${ta} tb=${tb}: error ${err}`);
+      }
+    }
+  });
 }
 
 test('embedding looks rows up by index', async () => {

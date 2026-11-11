@@ -256,6 +256,15 @@ for (const matmul of ['tiled', 'reg8']) {
     }
   });
 
+  test(`${matmul} matmul split-K: partial sums over K chunks add up, including uneven and empty chunks`, async () => {
+    for (const [M, K, N, split] of [[65, 300, 130, 2], [8, 1000, 10, 6], [3, 7, 5, 6], [70, 33, 65, 3]]) {
+      for (const [ta, tb] of [[false, false], [true, false], [false, true], [true, true]]) {
+        const err = await inPage('matmulCase', { M, K, N, ta, tb, matmul, split });
+        assert.ok(err <= 1e-5, `mm ${M}x${K}x${N} split ${split} ta=${ta} tb=${tb}: error ${err}`);
+      }
+    }
+  });
+
   test(`${matmul} matmul: a very long inner dimension (a weight gradient over 16,384 rows)`, async () => {
     const err = await inPage('matmulCase', { M: 4, K: 16384, N: 4, ta: true, matmul });
     assert.ok(err <= 1e-4, `error ${err}`);

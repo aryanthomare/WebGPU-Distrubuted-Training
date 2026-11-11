@@ -26,3 +26,12 @@ test('node.matmul picks the kernel (tiled when unset); an unknown kernel is refu
   for (const key of ['refs', 'numel', 'workgroups', 'out']) assert.deepEqual(reg8[key], tiled[key], key);
   assert.throws(() => generateNode(mm({ matmul: 'fast' }), (r) => metas.get(r)), /unknown matmul kernel "fast"/);
 });
+
+test('split: S partial results over K chunks, one workgroup layer per (batch, split)', () => {
+  const g = generateNode(mm({ split: 3, out: f32([3, 70, 65]) }), (r) => metas.get(r))[0];
+  assert.deepEqual(g.workgroups, [2, 2, 3]);
+  assert.equal(g.numel, 3 * 70 * 65);
+  assert.match(g.code, /kEnd/);
+  const addmm = { ...mm({ split: 2, out: f32([2, 70, 65]) }), op: 'aten.addmm.default', args: [{ ref: 'c' }, { ref: 'a' }, { ref: 'b' }] };
+  assert.throws(() => generateNode(addmm, (r) => (r === 'c' ? f32([65]) : metas.get(r))), /split-K needs mm or bmm/);
+});
