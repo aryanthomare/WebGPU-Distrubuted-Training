@@ -128,3 +128,69 @@ def test_chunk_parts_train_and_replay_exactly(tmp_path, monkeypatch):
     assert max(e.get("chunk_parts", 0) for e in ev if e["event"] == "sent") > 1
     replayed = replay(s.run_dir)
     assert all(torch.equal(replayed[k], c.weights[k]) for k in c.weights)
+
+
+# ---- zstd and shuffled downloads (network design, sections 2-3) ----
+def test_obj_serves_zstd_gzip_or_raw(tmp_path):
+    import compression.zstd as zstd
+    import gzip
+    import os
+    from host.coordinator.store import compress_if_smaller
+    text, noise = b"the quick brown fox " * 5000, os.urandom(20_000)
+
+    async def main():
+        c, server, base = await start(NET, tmp_path)
+        store = server.wgdt.store
+        gz, zst = compress_if_smaller(text)
+        ids = {"text": store.put(text, gz=gz, zst=zst), "noise": store.put(noise)}
+        got = {}
+        async with aiohttp.ClientSession(auto_decompress=False) as http:
+            for what, cid in ids.items():
+                for enc in ("gzip, deflate, br, zstd", "gzip, deflate", "identity"):
+                    async with http.get(base + "obj/" + cid, headers={"Accept-Encoding": enc}) as r:
+                        got[what, enc] = (r.headers.get("Content-Encoding"), await r.read())
+        c.stop()
+        await c.run_async()
+        await server.close()
+        return got
+
+    got = asyncio.run(main())
+    enc, body = got["text", "gzip, deflate, br, zstd"]
+    assert enc == "zstd" and zstd.decompress(body) == text
+    enc, body = got["text", "gzip, deflate"]
+    assert enc == "gzip" and gzip.decompress(body) == text
+    assert got["text", "identity"] == (None, text)
+    assert all(got["noise", e] == (None, noise) for e in ("gzip, deflate, br, zstd", "gzip, deflate", "identity"))
+
+
+class RawKeeper(NetClient):
+    async def on_probe(self, msg):
+        self.raw = getattr(self, "raw", []) + [await self.get(msg["weights_id"])]
+        await super().on_probe(msg)
+
+
+def test_served_weights_are_shuffled_and_decode_identically(tmp_path):
+    import json
+    import struct
+    from host.coordinator.engine import build_run
+    from host.encoding import decode_tensor_set
+    from host.experiments.replay import compare
+
+    async def main():
+        c, server, base = await start(NET, tmp_path)
+        clients = [RawKeeper(base, "dev-a", encodings="zstd"), RawKeeper(base, "dev-b", encodings="identity")]
+        tasks = [asyncio.create_task(cl.run()) for cl in clients]
+        s = await c.run_async()
+        await asyncio.wait_for(asyncio.gather(*tasks), 10)
+        await server.close()
+        return s, clients
+
+    s, clients = asyncio.run(main())
+    start_weights = build_run(NET).weights
+    for cl in clients:
+        raw = cl.raw[0]  # round 1: the run's initial weights
+        hlen = struct.unpack_from("<I", raw, 8)[0]
+        assert all(e.get("shuffle") == 4 for e in json.loads(raw[12:12 + hlen])["tensors"])
+        got = decode_tensor_set(raw)
+        assert all(torch.equal(got[k], start_weights[k]) for k in start_weights)
+    assert compare(s.run_dir)["max_rel_err"] == 0.0  # training through shuffled, compressed downloads is exact

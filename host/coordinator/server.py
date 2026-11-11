@@ -274,8 +274,11 @@ class Server:
         if data is None:
             raise web.HTTPNotFound()
         headers = {"Cache-Control": "public, max-age=31536000, immutable"}
-        gz = self.store.get_gzip(cid)
-        if gz is not None and "gzip" in request.headers.get("Accept-Encoding", ""):
+        accepts = request.headers.get("Accept-Encoding", "")
+        gz, zst = self.store.get_gzip(cid), self.store.get_zstd(cid)
+        if zst is not None and "zstd" in accepts:
+            data, headers["Content-Encoding"] = zst, "zstd"
+        elif gz is not None and "gzip" in accepts:
             data, headers["Content-Encoding"] = gz, "gzip"
         return web.Response(body=data, content_type="application/octet-stream", headers=headers)
 
@@ -310,7 +313,7 @@ class Server:
         self._event("uploaded", device=dev.device_id, round=rnd, bytes=len(body))
         return web.json_response({"id": wid})
 
-    async def _hello(self, ws: web.WebSocketResponse, msg: dict) -> NetDevice | None:
+    async def _hello(self, ws: web.WebSocketResponse, msg: dict, accepts: str = "") -> NetDevice | None:
         did = msg.get("device_id")
         reason = None
         if msg.get("role") != "device" or not isinstance(did, str) or not DEVICE_ID.match(did):
@@ -326,6 +329,7 @@ class Server:
             return None
         name = str(msg.get("name") or did)[:100]
         dev = NetDevice(did, name, msg, ws, self.store, self.graph_id, self.c.log)
+        dev.accepts_zstd = "zstd" in accepts  # the browser's downloads send the same Accept-Encoding
         await ws.send_json({"type": "welcome", "protocol": PROTOCOL, "accepted": True, "session_token": dev.token,
                             "run": {"name": self.c.cfg.name, "state": self.c.state or "waiting"}})
         await ws.send_json({"type": "run_state", "state": self.c.state or "waiting", "round": self.c.round})
@@ -359,7 +363,7 @@ class Server:
                     await self._dashboard(ws)
                     break
                 elif msg.get("type") == "hello":  # devices; anything else gets a refusal with its reason
-                    dev = await self._hello(ws, msg)
+                    dev = await self._hello(ws, msg, request.headers.get("Accept-Encoding", ""))
                     if dev is None:
                         break
                 else:

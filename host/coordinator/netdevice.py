@@ -48,6 +48,7 @@ class NetDevice:
         self._fut: asyncio.Future | None = None
         self._uploads: dict[str, dict] = {}  # weights_id -> weights uploaded this round
         self._probe_rows = 0
+        self.accepts_zstd = False  # from the WebSocket handshake's Accept-Encoding (server.py)
         self._graph_sent = False  # the device keeps its compiled graph across runs: its size counts once per connection
 
     @property
@@ -71,7 +72,7 @@ class NetDevice:
 
     async def probe(self, rnd: int, ir: dict, weights: dict, batch: dict, hyper: dict) -> ProbeResult:
         self._uploads.clear()
-        w, b = encode_tensor_set(weights), encode_tensor_set(batch)
+        w, b = encode_tensor_set(weights, shuffle=True), encode_tensor_set(batch, shuffle=True)
         wid, bid = await self.store.put_async(w, rnd), await self.store.put_async(b, rnd)
         self._probe_rows = _rows(batch)
         parts, ids = {"weights": len(w), "batch": len(b)}, [wid, bid]
@@ -88,7 +89,7 @@ class NetDevice:
         return ProbeResult(loss=float(reply["loss"]), seconds=seconds, gpu_ms=_gpu_ms(reply))
 
     async def train(self, rnd: int, chunk: dict, hyper: dict) -> TrainResult:
-        encoded = [encode_tensor_set(p) for p in split_chunk(chunk, self._probe_rows)]
+        encoded = [encode_tensor_set(p, shuffle=True) for p in split_chunk(chunk, self._probe_rows)]
         cids = [await self.store.put_async(p, rnd) for p in encoded]
         rows = _rows(chunk)
         self._sent(rnd, "job", {"chunk": sum(map(len, encoded))}, cids, chunk_parts=len(cids))
@@ -108,9 +109,9 @@ class NetDevice:
 
     def _sent(self, rnd: int, what: str, parts: dict, ids: list[str], **extra) -> None:
         """What the device is about to download, logged as the message goes out (for the dashboard's live map).
-        bytes: uncompressed; wire_bytes: over the network (gzip copies where kept)."""
+        bytes: uncompressed; wire_bytes: over the network (the zstd or gzip copy this device's browser accepts)."""
         self.log.event("sent", round=rnd, device=self.device_id, what=what, bytes=sum(parts.values()),
-                       wire_bytes=sum(self.store.wire_size(i) for i in ids), parts=parts, **extra)
+                       wire_bytes=sum(self.store.wire_size(i, self.accepts_zstd) for i in ids), parts=parts, **extra)
 
     def expects_upload(self, rnd: int) -> bool:
         return self.alive and self._expect == "result" and self._round == rnd

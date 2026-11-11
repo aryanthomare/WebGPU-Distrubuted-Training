@@ -25,11 +25,16 @@ Everything else follows decisions already in [docs/assumptions.md](../docs/assum
 Bulk objects are addressed by content ID = lowercase hex SHA-256 of their bytes. The device hashes every download
 and the host hashes every upload ([assumptions.md](../docs/assumptions.md)).
 
-**Compression (protocol 2).** When the host stores a bulk object it also compresses it with gzip (level 1) and keeps
-the compressed copy only if it is at least 10% smaller. `GET /obj/<id>` sends that copy with `Content-Encoding: gzip`
-when the request's `Accept-Encoding` includes `gzip`, and the raw bytes otherwise. The content ID is always the
-SHA-256 of the uncompressed bytes, which is what a client hashes (browsers decompress before the page sees the body).
-Uploads are not compressed.
+**Compression (protocol 2: gzip; protocol 3: zstd).** When the host stores a bulk object it also compresses it with
+gzip (level 1) and with zstd (level 3) and keeps each compressed copy only if it is at least 10% smaller than the raw
+bytes. `GET /obj/<id>` sends the zstd copy with `Content-Encoding: zstd` when one is kept and the request's
+`Accept-Encoding` includes `zstd`; otherwise the gzip copy with `Content-Encoding: gzip` when one is kept and `gzip` is
+accepted; otherwise the raw bytes. The content ID is always the SHA-256 of the uncompressed bytes, which is what a
+client hashes (browsers decompress before the page sees the body). Uploads are not compressed.
+
+**Shuffled tensor sets (protocol 3).** The tensor sets the host serves (weights, probe batches, chunk parts) store their
+float32 tensors byte-shuffled ([encoding.md](encoding.md), "Byte shuffle"), which is lossless and compresses better.
+Devices upload unshuffled sets.
 
 ## Messages
 Every WebSocket message is a JSON object with a `type` field. Unknown fields are ignored, so fields can be added

@@ -92,3 +92,48 @@ def test_split_chunk_whole_batches_in_order():               # chunks in parts (
     assert all(torch.equal(torch.cat([p[k] for p in parts]), chunk[k]) for k in chunk)
     assert [len(p["y"]) for p in split_chunk(chunk, 8, max_bytes=1)] == [8] * 5    # one batch over the limit
     assert len(split_chunk(chunk, 8, max_bytes=10**9)) == 1
+
+
+# ---- zstd copies (network design, section 2) ----
+def test_store_keeps_zstd_only_when_it_saves_10_percent():
+    import asyncio
+    import compression.zstd as zstd
+    import os
+    store = ObjectStore()
+    text = b"the quick brown fox " * 5000
+    cid = asyncio.run(store.put_async(text, 1))
+    assert zstd.decompress(store.get_zstd(cid)) == text and store.get_gzip(cid) is not None
+    nid = asyncio.run(store.put_async(os.urandom(50_000), 1))
+    assert store.get_zstd(nid) is None and store.get_gzip(nid) is None
+
+
+def test_wire_size_by_accepted_encoding():
+    import asyncio
+    import os
+    store = ObjectStore()
+    text = b"the quick brown fox " * 5000
+    cid = asyncio.run(store.put_async(text, 1))
+    assert store.wire_size(cid, zstd=True) == len(store.get_zstd(cid)) < store.wire_size(cid) == len(store.get_gzip(cid))
+    nid = asyncio.run(store.put_async(os.urandom(1000), 1))
+    assert store.wire_size(nid, zstd=True) == store.wire_size(nid) == 1000
+
+
+def test_sent_wire_bytes_follow_the_device():
+    import asyncio
+    from host.coordinator.netdevice import NetDevice
+
+    class Log:
+        events = []
+
+        def event(self, kind, **f):
+            self.events.append(f)
+
+    store, log = ObjectStore(), Log()
+    cid = asyncio.run(store.put_async(b"abcabcabd" * 20_000, 1))
+    for zstd in (True, False):
+        dev = NetDevice("d", "d", {}, None, store, "g", log)
+        dev.accepts_zstd = zstd
+        dev._sent(1, "job", {"chunk": 180_000}, [cid])
+    with_zstd, without = log.events
+    assert with_zstd["bytes"] == without["bytes"] == 180_000
+    assert with_zstd["wire_bytes"] == len(store.get_zstd(cid)) < without["wire_bytes"] == len(store.get_gzip(cid))

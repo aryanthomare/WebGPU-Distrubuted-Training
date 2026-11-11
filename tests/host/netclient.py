@@ -1,5 +1,7 @@
 """A test device that speaks spec/protocol.md over a real WebSocket and HTTP, and trains with M3.
 Tests subclass it and override on_probe/on_job to misbehave."""
+import compression.zstd
+import gzip
 import hashlib
 import json
 
@@ -10,8 +12,13 @@ from host.interp import run_chunk
 
 
 class NetClient:
-    def __init__(self, base_url: str, device_id: str, ssl=True, name: str | None = None, stay: bool = False):
-        """stay: keep the connection after run_state done (the host may start another run)."""
+    def __init__(self, base_url: str, device_id: str, ssl=True, name: str | None = None, stay: bool = False,
+                 encodings: str = "gzip"):
+        """stay: keep the connection after run_state done (the host may start another run).
+        encodings: the Accept-Encoding this device sends (on the WebSocket handshake and on downloads)."""
+        self.encodings = encodings
+        self.fetched: list[str] = []  # every /obj id downloaded, in order
+        self.wire = 0  # bytes downloaded as sent (compressed)
         self.base = base_url.rstrip("/")
         self.device_id, self.name, self.ssl = device_id, name or f"python {device_id}", ssl
         self.token = self.welcome = None
@@ -30,8 +37,9 @@ class NetClient:
                 "refusal": None}
 
     async def run(self) -> None:
-        async with aiohttp.ClientSession() as self.http:
-            async with self.http.ws_connect(f"{self.base}/ws", ssl=self.ssl) as self.ws:
+        async with aiohttp.ClientSession(auto_decompress=False) as self.http:
+            async with self.http.ws_connect(f"{self.base}/ws", ssl=self.ssl,
+                                            headers={"Accept-Encoding": self.encodings}) as self.ws:
                 await self.ws.send_json(self.hello())
                 async for m in self.ws:
                     if m.type != aiohttp.WSMsgType.TEXT:
@@ -52,9 +60,14 @@ class NetClient:
             self.close_code = self.ws.close_code
 
     async def get(self, oid: str) -> bytes:
-        async with self.http.get(f"{self.base}/obj/{oid}", ssl=self.ssl) as r:
+        self.fetched.append(oid)
+        async with self.http.get(f"{self.base}/obj/{oid}", ssl=self.ssl,
+                                 headers={"Accept-Encoding": self.encodings}) as r:
             r.raise_for_status()
             data = await r.read()
+            self.wire += len(data)
+            enc = r.headers.get("Content-Encoding")
+            data = gzip.decompress(data) if enc == "gzip" else compression.zstd.decompress(data) if enc == "zstd" else data
         assert hashlib.sha256(data).hexdigest() == oid
         return data
 
