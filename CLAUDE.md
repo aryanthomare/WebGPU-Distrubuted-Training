@@ -21,7 +21,9 @@ comparison: `python -m host.experiments.compare <config> --profile lan`.
 Network (protocol 3, lossless): byte-shuffled float tensors and zstd on downloads, a weights cache within the memory
 budget a device reports, and in async mode the next job's data fetched while the current job trains
 (`python -m scripts.measure_network nanogpt-baby 12 200`; docs/benchmarks.md, "Network").
-Next: async vs sync on the LAN (with network timings), nanoGPT over the LAN, then smaller weight transfers.
+LAN, 2026-11-11: sync vs async for LeNet-5 and Baby GPT on Windows + Mac + iPhone (docs/benchmarks.md); devices
+needed can be set from the dashboard.
+Next: a longer LAN comparison (lower target loss), `nanogpt-char` over the LAN, then smaller weight transfers.
 Each step is planned in `docs/superpowers/plans/`, built test-first, reviewed, then tested on the Mac.
 Run: `python -m host.serve configs/spiral-lan.toml`, then open the printed join URL in Chrome on each device and
 the printed dashboard URL to watch, restart (New run / Continue) or stop. The host stays up between runs
