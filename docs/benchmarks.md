@@ -233,3 +233,36 @@ What it shows:
 - **Verification**: 579 of 580 checks passed (all quick checks, 37 of 38 full checks). One periodic full check failed:
   Windows, async buffer 3, job 30 (1,563 steps), error 0.40 against a limit of 0.05, while the other long Windows jobs
   checked at 1.5e-4 to 5e-4. See docs/issues.md ("One failed full check on the LAN").
+
+## Phones: where the time goes, and zero-copy views (2026-11-11)
+
+iPhone (iOS 26.5, Chrome) against the RTX 5080, Baby GPT steps from the bench page (`?graph=nanogpt-baby_b<B>.json`).
+
+Bigger batches don't help the phone: its step time grows in proportion to the batch, so its samples per second are
+flat (~244/s), while the RTX is held back by per-kernel overhead at batch 12 and gains 2.1x by batch 192.
+
+| Batch | iPhone ms/step | iPhone samples/s | RTX ms/step | RTX samples/s |
+|---|---|---|---|---|
+| 12 | 49.3 | 244 | 3.94 | 3,046 |
+| 24 | 98.4 | 244 | 5.75 | 4,174 |
+| 48 | 192.7 | 249 | 9.18 | 5,229 |
+| 96 | 381.8 | 251 | 16.33 | 5,879 |
+| 192 | 792.9 | 242 | 30.49 | 6,297 |
+
+On the phone, matrix multiplies are 49% (batch 12) to 60% (batch 96) of kernel time, and every one of them runs at
+~90-160 GFLOP/s whatever the shape or operand layout (`device/bench/mm.html` on the `spike/mobile-matmul` branch):
+- not too few workgroups: 32x32 tiles (4x the workgroups) were slightly slower;
+- not scattered reads of transposed operands: all four plain/transposed combinations ran the same;
+- an unrolled kernel was 20-40% slower; an 8x8-per-thread kernel with vec4 reads of workgroup memory (`reg8`) was
+  +33-36% on the large shapes (221 GFLOP/s forward at batch 96) but no faster at Baby GPT's batch 12, and on the RTX
+  it is +18% forward and -40% on weight gradients. The best kernel depends on the shape and the device.
+
+Zero-copy `view` / `squeeze` / `unsqueeze` (graph values are packed, so these share their source's buffer):
+
+| Baby GPT | Kernels/step | RTX b12 | RTX b48 | RTX b96 | iPhone b12 | iPhone b96 |
+|---|---|---|---|---|---|---|
+| copies | 655 | 3.94 ms | 9.18 ms | 16.33 ms | 49.3-49.8 ms | 381.8-407.8 ms |
+| zero-copy views | 498 | 3.66 ms | 8.35 ms | 14.69 ms | 46.9 ms | 363.5 ms |
+
+About 5-10% on both. A phone is still ~7x slower than an M4 per sample; kernel work buys 10-35% at most, so for
+phones the bigger lever is how their results are combined (docs/issues.md, "Slow devices in sync rounds").

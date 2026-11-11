@@ -62,6 +62,16 @@ doesn't triple transfer (assumptions.md, "Transformers"). Bias correction covers
 
 **Brings it back:** runs where short rounds make Adam restart too often to converge well (compare loss per step
 against one-device training), or a protocol change that already moves more state.
+Simulated 2026-11-11 (each device keeping its own state between jobs, sync Baby GPT): no gain (2 Macs + 2 phones:
+loss 1.428 vs 1.432 at 90 s; 2 Macs: 1.426 vs 1.418), so restarting Adam is not what limits these runs.
+
+## Tiers: sync within groups of similar devices, async between them
+**Idea:** classify devices by speed and reliability (job time against the prediction, missed deadlines, drops), run
+synchronous rounds inside each group and combine the groups asynchronously (FedAT, Chai et al. 2021).
+**Why it's parked:** with 2 Macs and 2 phones the phones' work is too small to matter (simulated 2026-11-11: the 2 Macs
+alone beat all four); leaving slow devices out gets the same result with no new engine.
+**Brings it back:** many phones (a phone-only group has no drag from faster devices), or fast but unreliable devices
+whose work is worth keeping.
 
 ## Random-offset training windows
 **Idea:** cut the token data at a random offset each epoch (or sample windows at any position, as nanoGPT does)
@@ -104,7 +114,17 @@ host's certificate from it, so Chrome shows no warning at all.
 kernel has to handle strides. In the spiral MLP these are 14 of 62 nodes but on tiny tensors.
 
 **Brings it back:** the performance sub-project, or copies showing up as a real share of GPU time for bigger models.
-A cheap middle step: treat `view`/`squeeze`/`unsqueeze` on packed tensors as free (same bytes, new shape) and only copy for `permute`.
+The cheap middle step was built 2026-11-11: `view`/`squeeze`/`unsqueeze` on packed tensors are free (same bytes, new
+shape; lower.js, plan.js), 655 -> 498 kernels per Baby GPT step, 5-10% faster (docs/benchmarks.md, "Phones").
+What remains is `permute` (40 copies per Baby GPT step), which needs strided kernels.
+
+## Matmul kernel chosen per shape and device
+**Idea:** compile both the current tiled kernel and an 8x8-per-thread one (`reg8`, `spike/mobile-matmul` branch) for
+each matmul and keep whichever is faster on this device, timed when the graph loads.
+**Why it's parked:** at Baby GPT's batch 12 `reg8` is no faster on the phone (+33-36% only on large shapes), so it
+buys ~10% of a phone's step; on the RTX it wins on forward shapes and loses on weight gradients.
+**Brings it back:** bigger models (`nanogpt-char`: large matrices, where `reg8` wins) or phones becoming a large share
+of the devices.
 
 ## Pipelining transfers with training
 **Idea:** hide transfer time by downloading data while the GPU is busy.
@@ -148,7 +168,9 @@ detect bad or malicious weight updates (e.g. robust averaging, more verification
 ## Other round strategies
 **Idea:** more implementations of M7's swappable round strategy, compared against federated averaging with M11:
 - **FedNova-style step normalisation:** scale each device's weight change by its step count before averaging,
-  removing the bias toward devices that took more local steps.
+  removing the bias toward devices that took more local steps. Simulated 2026-11-11 (sync Baby GPT, AdamW, 2 Macs +
+  2 phones): worse than plain averaging (loss 1.463 and 1.499 at 90 s for tau_eff = mean / max, vs 1.432): with AdamW a
+  device's change doesn't grow in proportion to its steps, so dividing by steps gives the phones' short jobs more say.
 - **Equal weighting:** every device counts the same, as a baseline.
 - **Synchronous gradient averaging:** each device computes gradients for one step; the host averages them and
   updates every step. Classic data-parallel training; far more communication per sample.

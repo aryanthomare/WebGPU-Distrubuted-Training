@@ -36,6 +36,12 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 - Mac dev setup needs Node 20+ (brew node@20 is keg-only: add its bin to PATH), Google Chrome, and a `.venv` with torch 2.13.0 + numpy + aiohttp + cryptography + pytest (Homebrew Python refuses system pip installs, PEP 668).
 
 **M7 Coordinator**
+- **Slow devices in sync rounds** (simulated 2026-11-11, Baby GPT, sync): phones ~7.6x slower than an M4 make
+  averaging worse even when they behave (2 Macs + 2 phones: loss 1.432 at 90 s, 2 Macs alone 1.418, 17% slower to
+  1.5): their short jobs' results take a share of the average from the Macs'. Erratic phones (slowdowns, 1 stall in 5
+  jobs) made it 3x slower to 1.6, from rounds waiting out the 15 s deadline. FedNova and keeping optimizer state didn't
+  help (future.md). Open: leave out or down-weight devices much slower than the fastest, or that keep missing
+  deadlines, and/or a shorter deadline (simulate first); check on the LAN that the iPhone hurts sync.
 - Evaluation, averaging and checkpoints run on the server's event loop. Fine for the spiral MLP; for bigger models
   move them off the loop, or the 5 s heartbeat could miss while the host is busy.
 - Measure on real hardware: how much do fast devices idle waiting for the slowest probe each round?

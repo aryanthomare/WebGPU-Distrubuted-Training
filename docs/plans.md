@@ -187,6 +187,8 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   downloads (token chunks 4.2x smaller, weights 82-85% of raw), a weights cache within a memory budget the device
   reports, and in async mode the next job's data downloaded while the current job trains (88-96% of jobs).
   The weights cache rarely hits when `buffer` ≤ the device count (docs/benchmarks.md, "Network").
+- [x] Zero-copy views (2026-11-11): `view`/`squeeze`/`unsqueeze` share their source's buffer; Baby GPT 655 -> 498
+  kernels per step, 5-10% faster on the RTX and the iPhone (docs/benchmarks.md, "Phones").
 - [x] Devices needed set from the dashboard (2026-11-11): a waiting run starts, a running one pauses; the value holds
   for later runs until the host quits (spec/protocol.md, `min_devices`).
 - [x] Async vs sync on the LAN, with the network timings (2026-11-11, one run each): sync 1.57x faster for Baby GPT;
