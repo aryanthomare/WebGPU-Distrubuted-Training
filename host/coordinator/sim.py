@@ -1,5 +1,7 @@
 """Simulated devices: train with M3 and report simulated seconds (fixed + per_sample * rows), so runs are
 deterministic and fast. Build step 3b replaces them with devices over the network behind the same interface."""
+import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import torch
@@ -34,6 +36,8 @@ class SimDevice:
     per_sample_s: float
     drop_rounds: set[int] = field(default_factory=frozenset)
     drop_phase: str = "probe"  # "probe" or "train"
+    wait: bool = False  # sleep the simulated seconds on the running loop (the virtual clock: simclock.py)
+    stalls: Callable[[], float] | None = None  # called once per probe: seconds to stall first (0 = none)
 
     def _rows(self, batch: dict) -> int:
         return next(iter(batch.values())).shape[0]
@@ -44,12 +48,16 @@ class SimDevice:
 
     async def probe(self, rnd: int, ir: dict, weights: dict, batch: dict, hyper: dict) -> ProbeResult:
         self._maybe_drop(rnd, "probe")
+        if self.stalls is not None and (stall := self.stalls()) > 0:
+            await asyncio.sleep(stall)  # a paused app: the host's deadline sees it
         self._ir = ir
         self._state = {}  # optimizer state starts from zero every round, as on a real device
         self._weights, losses = run_chunk(ir, weights, batch, hyper, state=self._state)
         self._consts = {k: v for k, v in weights.items() if k not in self._weights}
         self._probe_rows = self._rows(batch)
         seconds = self.fixed_s + self.per_sample_s * self._probe_rows
+        if self.wait:
+            await asyncio.sleep(seconds)
         return ProbeResult(loss=losses[0], seconds=seconds, gpu_ms=seconds * 1000)  # simulated: all GPU
 
     async def train(self, rnd: int, chunk: dict, hyper: dict) -> TrainResult:
@@ -58,5 +66,7 @@ class SimDevice:
         weights, losses = run_chunk(self._ir, {**self._weights, **self._consts}, chunk, hyper, state=self._state)
         rows = self._rows(chunk)
         seconds = self.fixed_s + self.per_sample_s * rows
+        if self.wait:
+            await asyncio.sleep(seconds)
         return TrainResult(weights=weights, losses=losses, samples=self._probe_rows + rows, seconds=seconds,
                            gpu_ms=seconds * 1000)

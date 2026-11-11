@@ -10,6 +10,7 @@ from pathlib import Path
 import torch
 
 from host.coordinator.evaluate import evaluate
+from host.coordinator.simclock import offload
 from host.coordinator.sim import DeviceDropped
 from host.coordinator.sizing import chunk_rows, first_round, fit_timing
 from host.coordinator.strategy import Result, make_strategy
@@ -171,7 +172,7 @@ class Coordinator:
         """Off the event loop (a full replay can take longer than a round); the event is logged on the loop."""
         hyper = {"lr": self.cfg.lr}
         try:
-            error = await asyncio.get_running_loop().run_in_executor(
+            error = await offload(
                 self._verifier, full_check, self.ir, start, self._batch(probe), self._batch(chunk), hyper, final)
         except Exception:  # a failed check is a failed verification, never the end of the run
             error = float("nan")
@@ -259,8 +260,8 @@ class Coordinator:
             self.last_chunk[did] = (len(chunk_idx[did]), t.seconds)
             results.append(Result(did, t.weights, t.samples, t.losses))
             try:  # 2 M3 steps off the event loop (seconds for a big GPT); a failed check never ends the run
-                error = await asyncio.to_thread(
-                    quick_check, self.ir, start, self._batch(probe_idx[did]), self._batch(chunk_idx[did][:b]),
+                error = await offload(
+                    None, quick_check, self.ir, start, self._batch(probe_idx[did]), self._batch(chunk_idx[did][:b]),
                     hyper, probes[did].loss, t.losses[0])
             except Exception:
                 error = float("nan")
@@ -269,8 +270,8 @@ class Coordinator:
         self._schedule_full_checks(r, start, results, probe_idx, chunk_idx)
 
         self.weights = self.strategy.combine(self.weights, results)
-        metrics = await asyncio.to_thread(  # off the event loop: heartbeats keep going
-            evaluate, self.model, self.loss_fn, self.weights, self.test_x, self.test_y)
+        metrics = await offload(  # off the event loop: heartbeats keep going
+            None, evaluate, self.model, self.loss_fn, self.weights, self.test_x, self.test_y)
         self.log.event("eval", round=r, **metrics)
         if r % cfg.checkpoint_every == 0:
             self._checkpoint()
@@ -294,8 +295,8 @@ class Coordinator:
 
     async def _run(self) -> RunSummary:
         cfg = self.cfg
-        metrics = await asyncio.to_thread(  # off the event loop: heartbeats keep going
-            evaluate, self.model, self.loss_fn, self.weights, self.test_x, self.test_y)
+        metrics = await offload(  # off the event loop: heartbeats keep going
+            None, evaluate, self.model, self.loss_fn, self.weights, self.test_x, self.test_y)
         self.log.event("run_start", round=self.round, devices=sorted(self.active))
         while True:
             if self.round >= cfg.max_rounds:
