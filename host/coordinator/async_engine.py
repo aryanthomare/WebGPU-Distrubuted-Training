@@ -1,0 +1,246 @@
+"""Asynchronous training (docs/superpowers/specs/2026-11-10-async-design.md): every device runs its own probe ->
+train -> report loop; results are buffered and every `buffer` of them is applied through the strategy, each change
+scaled by 1/sqrt(1 + staleness) (FedBuff). `round` is the version: the number of updates applied."""
+import asyncio
+import math
+from dataclasses import dataclass
+
+import torch
+
+from host.coordinator.engine import Coordinator, RunSummary
+from host.coordinator.evaluate import evaluate
+from host.coordinator.simclock import offload
+from host.coordinator.strategy import Result
+from host.coordinator.verify import quick_check, verdict
+from host.experiments.config import RunConfig, buffer_size
+
+
+def staleness_weight(s: int) -> float:
+    return 1 / math.sqrt(1 + s)
+
+
+def make_coordinator(cfg: RunConfig, devices: list, runs_root, **kw) -> Coordinator:
+    return (AsyncCoordinator if cfg.mode == "async" else Coordinator)(cfg, devices, runs_root, **kw)
+
+
+@dataclass
+class _Done:
+    """A reported job waiting in the buffer."""
+    job: int
+    device: str
+    version: int
+    start: dict  # the start version's params + consts
+    probe: torch.Tensor
+    chunk: torch.Tensor
+    weights: dict
+    samples: int
+    losses: list
+
+
+class AsyncCoordinator(Coordinator):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.versions: dict[int, dict] = {}  # start weights of versions that unfinished jobs started from
+        self._holds: dict[int, int] = {}  # version -> unfinished jobs started from it
+        self._inflight: dict[int, torch.Tensor] = {}  # job -> its samples, until applied, dropped or discarded
+        self._buffer: list[_Done] = []
+        self._loops: dict[str, asyncio.Task] = {}
+        self._job = 0
+        self._end: str | None = None  # why the run ends, once decided
+        self._apply_lock = asyncio.Lock()
+
+    # ---- plumbing ----
+    def leave(self, device) -> None:
+        super().leave(device)
+        self._wake.set()
+
+    def _accepting(self) -> bool:
+        return self._end is None and not self._stop and len(self.active) >= self.cfg.min_devices
+
+    def _hold(self, v: int) -> dict:
+        if v not in self.versions:
+            self.versions[v] = {**self.weights, **self.consts}
+        self._holds[v] = self._holds.get(v, 0) + 1
+        return self.versions[v]
+
+    def _release(self, v: int) -> None:
+        self._holds[v] -= 1
+        if not self._holds[v]:
+            del self._holds[v], self.versions[v]
+
+    def _pool_state(self) -> dict:
+        """Samples of unapplied jobs go back at the front, so a resumed run serves them again."""
+        state = self.pool.state()
+        pending = [i for idx in self._inflight.values() for i in idx.tolist()]
+        return {**state, "remaining": pending + state["remaining"]}
+
+    def _log_verify(self, job: int, did: str, level: str, steps: int, error: float) -> None:
+        error, ok = verdict(error, self.cfg.verify_tolerance if level == "quick" else self.cfg.round_tolerance)
+        self.log.event("verify", job=job, round=self.round, device=did, level=level, steps=steps, error=error, ok=ok)
+
+    def _full(self, d: _Done, level: str) -> None:
+        task = asyncio.create_task(self._full_check(d.job, d.device, level, d.start, d.probe, d.chunk, d.weights))
+        self._checks.add(task)
+        task.add_done_callback(self._checks.discard)
+
+    def _drop_job(self, j: int, did: str, dev, reason: str, phase: str) -> None:
+        self.pool.give_back(self._inflight.pop(j))
+        if not getattr(dev, "alive", False) and self.devices.get(did) is dev:
+            self.active.discard(did)
+        self.log.event("dropped", job=j, device=did, reason=reason, phase=phase)
+
+    def _discard(self, d: _Done, reason: str) -> None:
+        self.pool.give_back(self._inflight.pop(d.job))
+        self.log.event("discarded", job=d.job, device=d.device, reason=reason)
+
+    # ---- one device ----
+    async def _device_loop(self, did: str) -> None:
+        dev = self.devices[did]
+        try:
+            while self._accepting() and self.devices.get(did) is dev and did in self.active:
+                await self._one_job(did, dev)
+        finally:
+            self._wake.set()
+
+    async def _one_job(self, did: str, dev) -> None:
+        cfg, b = self.cfg, self.cfg.batch_size
+        self._job += 1
+        j, v, hyper = self._job, self.round, {"lr": cfg.lr}
+        deadline = cfg.deadline_factor * cfg.target_seconds
+        start = self._hold(v)
+        try:
+            self.log.event("job_start", job=j, device=did, round=v)
+            probe_idx = self.pool.take(b)
+            self._inflight[j] = probe_idx
+            p = await self._phase(lambda: dev.probe(j, self.ir, start, self._batch(probe_idx), hyper), deadline)
+            if isinstance(p, str) or p.seconds > deadline:
+                return self._drop_job(j, did, dev, p if isinstance(p, str) else "deadline", "probe")
+            self.log.event("probe", job=j, device=did, samples=probe_idx, loss=p.loss, seconds=p.seconds,
+                           gpu_ms=p.gpu_ms)
+            rows = self._rows_for(did, p, deadline)
+            chunk_idx = self.pool.take(rows)
+            self._inflight[j] = torch.cat([probe_idx, chunk_idx])
+            self.log.event("job", job=j, device=did, samples=chunk_idx, steps=rows // b)
+            t = await self._phase(lambda: dev.train(j, self._batch(chunk_idx), hyper), deadline)
+            if isinstance(t, str):
+                return self._drop_job(j, did, dev, t, "train")
+            if p.seconds + t.seconds > deadline:
+                return self._drop_job(j, did, dev, "deadline", "train")
+            if self.devices.get(did) is not dev:  # a newer connection with this ID took over
+                return self._drop_job(j, did, dev, "replaced", "train")
+            self.log.event("result", job=j, device=did, samples_trained=t.samples, losses=t.losses,
+                           seconds=t.seconds, gpu_ms=t.gpu_ms)
+            self.last_chunk[did] = (rows, t.seconds)
+            try:  # 2 M3 steps off the event loop; a failed check never ends the run
+                error = await offload(None, quick_check, self.ir, start, self._batch(probe_idx),
+                                      self._batch(chunk_idx[:b]), hyper, p.loss, t.losses[0])
+            except Exception:
+                error = float("nan")
+            self._log_verify(j, did, "quick", 2, error)
+            d = _Done(j, did, v, start, probe_idx, chunk_idx, t.weights, t.samples, t.losses)
+            if did not in self._checked:
+                self._checked.add(did)
+                self._full(d, "join")
+            if self._end is not None and self._end != "stop":
+                return self._discard(d, "run_end")
+            self._buffer.append(d)
+        finally:
+            self._release(v)
+        if self._end is None:
+            await self._apply(force=False)
+
+    # ---- applying results ----
+    async def _apply(self, force: bool) -> None:
+        """Apply every `buffer` results (all of them when forced, at a stop), then evaluate and check targets."""
+        k = buffer_size(self.cfg)
+        async with self._apply_lock:
+            while self._buffer and (force or len(self._buffer) >= k) and (force or self._end is None):
+                take = len(self._buffer) if force else k
+                done, self._buffer = self._buffer[:take], self._buffer[take:]
+                self._combine(done)
+                metrics = await offload(None, evaluate, self.model, self.loss_fn, self.weights, self.test_x,
+                                        self.test_y)
+                self._metrics = metrics
+                self.log.event("eval", round=self.round, **metrics)
+                kv = self.cfg.verify_every
+                if kv and self.round % kv == 0:
+                    ids = sorted({d.device for d in done})
+                    pick = ids[(self.round // kv) % len(ids)]
+                    self._full(next(d for d in done if d.device == pick), "periodic")
+                if self.round % self.cfg.checkpoint_every == 0:
+                    self._checkpoint()
+                self._check_end(metrics)
+                if force:
+                    break
+
+    def _combine(self, done: list[_Done]) -> None:
+        g, results, jobs = self.weights, [], []
+        for d in done:
+            s = self.round - d.version
+            w = staleness_weight(s)
+            results.append(Result(d.device, {k: g[k] + w * (d.weights[k] - d.start[k]) for k in g}, d.samples,
+                                  d.losses))
+            jobs.append({"job": d.job, "device": d.device, "version": d.version, "staleness": s, "weight": w})
+            del self._inflight[d.job]
+        self.weights = self.strategy.combine(g, results)
+        self.round += 1
+        self.log.event("apply", round=self.round, jobs=jobs)
+
+    def _check_end(self, metrics: dict) -> None:
+        cfg = self.cfg
+        if self._end is not None:
+            return
+        if self.round >= cfg.max_rounds:
+            self._end = "max_rounds"
+        elif cfg.target_accuracy > 0 and metrics["accuracy"] >= cfg.target_accuracy:
+            self._end = "target_accuracy"
+        elif cfg.target_loss > 0 and metrics["loss"] <= cfg.target_loss:
+            self._end = "target_loss"
+        if self._end is not None:
+            self._wake.set()
+
+    # ---- the run ----
+    async def _run(self) -> RunSummary:
+        cfg = self.cfg
+        self._metrics = await offload(None, evaluate, self.model, self.loss_fn, self.weights, self.test_x,
+                                      self.test_y)
+        self.log.event("run_start", round=self.round, devices=sorted(self.active), mode="async",
+                       buffer=buffer_size(cfg))
+        if self.round >= cfg.max_rounds:
+            self._end = "max_rounds"
+        paused = False
+        while self._end is None:
+            if self._stop:
+                self._end = "stop"
+                break
+            running = [t for t in self._loops.values() if not t.done()]
+            if len(self.active) < cfg.min_devices:
+                if not paused:
+                    self.log.event("paused", round=self.round, devices=sorted(self.active))
+                    paused = True
+                if not self.wait_for_devices and not running:  # in-process runs can't gain devices mid-run
+                    self._end = "no_devices"
+                    break
+                self._set_state("waiting" if self.round == 0 else "paused")
+            else:
+                paused = False
+                self._set_state("running")
+                for did in sorted(self.active):
+                    if did not in self._loops or self._loops[did].done():
+                        self._loops[did] = asyncio.create_task(self._device_loop(did))
+            self._wake.clear()
+            await self._wake.wait()
+        await asyncio.gather(*self._loops.values())  # jobs in flight finish (each under its deadline)
+        if self._end in ("stop", "no_devices"):
+            await self._apply(force=True)
+        else:
+            for d in self._buffer:
+                self._discard(d, "run_end")
+            self._buffer = []
+        if self.checkpoint_round != self.round:  # the final checkpoint is always written
+            self._checkpoint()
+        await asyncio.gather(*self._checks)  # every verify event lands in the log before run_end
+        m = self._metrics
+        self.log.event("run_end", round=self.round, stopped_by=self._end, mode="async", buffer=buffer_size(cfg), **m)
+        self._set_state("done")
+        return RunSummary(self.round, m["accuracy"], m["loss"], self._end, self.log.dir)

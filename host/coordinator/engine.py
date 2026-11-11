@@ -140,11 +140,28 @@ class Coordinator:
         return {"x": self.x[idx], "y": self.y[idx]}
 
     def _checkpoint(self) -> None:
-        state = {"round": self.round, "pool": self.pool.state(), "active": sorted(self.active),
+        state = {"round": self.round, "pool": self._pool_state(), "active": sorted(self.active),
                  "last_chunk": {d: list(v) for d, v in self.last_chunk.items()}, "server_steps": self.strategy.steps}
         self.log.checkpoint(self.round, self.weights, state, optimizer=self.strategy.state())
         self.checkpoint_round = self.round
         self.log.event("checkpoint", round=self.round)
+
+    def _rows_for(self, did: str, p, deadline: float) -> int:
+        """Chunk rows for one device after its probe `p`: fills target_seconds (assumptions.md, sizing model)."""
+        cfg, b = self.cfg, self.cfg.batch_size
+        last = None if cfg.timing_override else self.last_chunk.get(did)
+        first = None if cfg.timing_override or last else first_round(b, p.gpu_ms, cfg.target_seconds, p.seconds,
+                                                                     deadline)
+        if first:  # a device's first chunk: sized from the probe's GPU time
+            fixed, per, budget = first
+        else:
+            fixed, per = (cfg.fixed_s, cfg.per_sample_s) if cfg.timing_override else fit_timing((b, p.seconds), last)
+            # the chunk fills the time left after the probe; deterministic mode uses the predicted probe time
+            budget = cfg.target_seconds - (fixed + per * b if cfg.timing_override else p.seconds)
+        return chunk_rows(fixed, per, budget, b, last)
+
+    def _pool_state(self) -> dict:
+        return self.pool.state()
 
     @staticmethod
     async def _phase(call, timeout: float):
@@ -228,17 +245,7 @@ class Coordinator:
         # size and take chunks in device-ID order, once every probe is in
         chunk_idx = {}
         for did, p in probes.items():
-            last = None if cfg.timing_override else self.last_chunk.get(did)
-            first = None if cfg.timing_override or last else first_round(b, p.gpu_ms, cfg.target_seconds,
-                                                                                 p.seconds, deadline)
-            if first:  # a device's first chunk: sized from the probe's GPU time
-                fixed, per, budget = first
-            else:
-                fixed, per = ((cfg.fixed_s, cfg.per_sample_s) if cfg.timing_override
-                              else fit_timing((b, p.seconds), last))
-                # the chunk fills the time left after the probe; deterministic mode uses the predicted probe time
-                budget = cfg.target_seconds - (fixed + per * b if cfg.timing_override else p.seconds)
-            rows = chunk_rows(fixed, per, budget, b, last)
+            rows = self._rows_for(did, p, deadline)
             chunk_idx[did] = self.pool.take(rows)
             self.log.event("job", device=did, samples=chunk_idx[did], steps=rows // b)
 

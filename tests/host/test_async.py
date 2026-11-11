@@ -1,7 +1,18 @@
 """Asynchronous training (docs/superpowers/specs/2026-11-10-async-design.md): config, engine, replay, resume."""
-import pytest
+import asyncio
+import json
+from dataclasses import replace
 
+import pytest
+import torch
+
+from host.coordinator.engine import Coordinator, build_run
+from host.coordinator.sim import SimDevice
+from host.coordinator.simclock import run_virtual
+from host.coordinator.verify import _round
+from host.encoding import decode_tensor_set
 from host.experiments.config import RunConfig, buffer_size, load_config
+from host.experiments.runlog import load_samples
 
 
 def _write(tmp_path, text):
@@ -23,3 +34,176 @@ def test_config_mode_and_buffer(tmp_path):
             load_config(_write(tmp_path, f'[rounds]\nmode = "async"\nbuffer = {bad}\n'))
     with pytest.raises(ValueError, match="buffer"):
         load_config(_write(tmp_path, '[rounds]\nbuffer = 2\n'))  # sync mode has no buffer
+
+
+# ---- the async engine (simulated devices on the virtual clock) ----
+from host.coordinator.async_engine import AsyncCoordinator, make_coordinator, staleness_weight  # noqa: E402
+
+A = RunConfig(name="async", mode="async", buffer=2, target_seconds=0.3, max_rounds=3, timing_override=True,
+              fixed_s=0.05, per_sample_s=1e-3, min_devices=2, checkpoint_every=2, verify_every=2)
+
+
+def dev(name, per=1e-3, cls=SimDevice, **kw):
+    return cls(name, 0.05, per, wait=True, **kw)
+
+
+def run(cfg, devices, path, **kw):
+    c = make_coordinator(cfg, devices, path, **kw)
+    for d in devices:
+        if hasattr(d, "coordinator"):
+            d.coordinator = c
+    summary, seconds = run_virtual(c.run_async())
+    ev = [json.loads(line) for line in (summary.run_dir / "events.jsonl").read_text().splitlines()]
+    return c, summary, ev
+
+
+def of(ev, kind):
+    return [e for e in ev if e["event"] == kind]
+
+
+def test_make_coordinator_picks_by_mode(tmp_path):
+    assert type(make_coordinator(RunConfig(), [], tmp_path / "s")) is Coordinator
+    assert type(make_coordinator(A, [], tmp_path / "a")) is AsyncCoordinator
+
+
+def test_k_results_make_one_version(tmp_path):
+    c, s, ev = run(A, [dev("a"), dev("b")], tmp_path)
+    applies = of(ev, "apply")
+    assert [a["round"] for a in applies] == [1, 2, 3] and all(len(a["jobs"]) == 2 for a in applies)
+    assert [e["round"] for e in of(ev, "eval")] == [1, 2, 3]
+    assert s.stopped_by == "max_rounds" and s.rounds == 3 and c.round == 3
+    assert of(ev, "run_start")[0]["mode"] == "async" and of(ev, "run_start")[0]["buffer"] == 2
+
+
+def test_staleness_weights_are_applied(tmp_path):
+    assert staleness_weight(0) == 1.0 and staleness_weight(3) == 0.5
+    cfg = replace(A, buffer=1, max_rounds=6, checkpoint_every=1, strategy="fedavg")
+    c, s, ev = run(cfg, [dev("a"), dev("b", 2.5e-3)], tmp_path)
+    jobs = {}
+    for e in ev:
+        if e["event"] in ("probe", "job"):
+            jobs.setdefault(e["job"], {})[e["event"]] = load_samples(s.run_dir, e)
+    stale = [(a["round"], j) for a in of(ev, "apply") for j in a["jobs"] if j["staleness"] > 0]
+    assert any(j["device"] == "b" and j["staleness"] >= 2 for _, j in stale)  # the slow device lags most
+    setup = build_run(cfg)
+    ckpt = lambda r: setup.weights if r == 0 else decode_tensor_set(  # noqa: E731
+        (s.run_dir / "checkpoints" / f"round-{r:05d}.wgts").read_bytes())
+    version, j = stale[0]
+    start, g = ckpt(j["version"]), ckpt(version - 1)
+    batch = lambda idx: {"x": setup.x[torch.tensor(idx)], "y": setup.y[torch.tensor(idx)]}  # noqa: E731
+    r, _, _ = _round(setup.ir, {**start, **setup.consts}, batch(jobs[j["job"]]["probe"]), batch(jobs[j["job"]]["job"]),
+                     {"lr": cfg.lr})
+    w = staleness_weight(j["staleness"])
+    assert j["weight"] == w
+    got = ckpt(version)
+    assert all(torch.equal(got[k], g[k] + w * (r[k] - start[k])) for k in got)
+
+
+def test_slow_device_does_fewer_jobs_and_reports_stale(tmp_path):
+    # fixed chunk sizes (timing_override): the 2.5x slower device can't keep up, and nobody waits for it
+    c, s, ev = run(replace(A, buffer=1, max_rounds=20), [dev("a"), dev("b", 2.5e-3)], tmp_path)
+    starts = [e["device"] for e in of(ev, "job_start")]
+    assert starts.count("a") >= 2 * starts.count("b") > 0
+
+
+def test_buffer_one_and_fedopt(tmp_path):
+    cfg = replace(A, buffer=1, max_rounds=5, strategy="fedopt", server_optimizer="momentum")
+    c, s, ev = run(cfg, [dev("a"), dev("b", 2e-3)], tmp_path)
+    assert s.stopped_by == "max_rounds" and len(of(ev, "apply")) == 5
+
+
+class LiveSim(SimDevice):
+    alive = True  # still connected after a drop (a network device's deadline miss)
+
+
+def test_drop_returns_samples_and_device_continues(tmp_path):
+    c, s, ev = run(replace(A, max_rounds=4), [dev("a"), dev("b", cls=LiveSim, drop_rounds={2}, drop_phase="train")],
+                   tmp_path)
+    (drop,) = of(ev, "dropped")
+    assert (drop["job"], drop["device"], drop["phase"]) == (2, "b", "train")
+    i = ev.index(drop)
+    dropped_samples = [x for e in ev[:i] if e["event"] in ("probe", "job") and e["job"] == 2
+                       for x in load_samples(s.run_dir, e)]
+    next_probe = next(e for e in ev[i:] if e["event"] == "probe")
+    assert load_samples(s.run_dir, next_probe) == dropped_samples[:A.batch_size]
+    assert any(e["device"] == "b" and e["job"] > 2 for e in of(ev, "job_start"))
+    assert c.versions == {} and s.stopped_by == "max_rounds"
+
+
+class Leaver(SimDevice):
+    coordinator = None
+
+    async def train(self, rnd, chunk, hyper):
+        if rnd == 1:
+            self.coordinator.leave(self)
+            asyncio.get_running_loop().call_later(5.0, self.coordinator.join, self)
+        return await super().train(rnd, chunk, hyper)
+
+
+def test_pause_below_min_devices(tmp_path):
+    c, s, ev = run(replace(A, max_rounds=3), [dev("a", cls=Leaver), dev("b")], tmp_path, wait_for_devices=True)
+    kinds = [e["event"] for e in ev]
+    paused, joined = kinds.index("paused"), kinds.index("joined")
+    assert paused < joined and "job_start" not in kinds[paused:joined]
+    assert "job_start" in kinds[joined:] and s.stopped_by == "max_rounds"
+
+
+class Stopper(SimDevice):
+    coordinator = None
+
+    async def train(self, rnd, chunk, hyper):
+        if rnd == 2:
+            self.coordinator.stop()
+        return await super().train(rnd, chunk, hyper)
+
+
+def test_stop_applies_partial_buffer(tmp_path):
+    c, s, ev = run(replace(A, buffer=3, max_rounds=10), [dev("a"), dev("b", cls=Stopper)], tmp_path)
+    applies = of(ev, "apply")
+    assert len(applies) == 1 and len(applies[0]["jobs"]) == 2
+    kinds = [e["event"] for e in ev]
+    assert kinds.index("apply") < kinds.index("checkpoint") < kinds.index("run_end")
+    assert s.stopped_by == "stop" and of(ev, "checkpoint")[-1]["round"] == 1
+    saved = decode_tensor_set((s.run_dir / "checkpoints" / "round-00001.wgts").read_bytes())
+    assert all(torch.equal(saved[k], c.weights[k]) for k in c.weights)
+
+
+def test_target_stop_discards_in_flight(tmp_path):
+    c, s, ev = run(replace(A, target_loss=10.0, max_rounds=10), [dev("a"), dev("b")], tmp_path)
+    assert s.stopped_by == "target_loss" and len(of(ev, "apply")) == 1
+    discarded = of(ev, "discarded")
+    assert discarded and all(e["reason"] == "run_end" for e in discarded)
+    kinds = [e["event"] for e in ev]
+    assert "apply" not in kinds[kinds.index("eval"):]
+
+
+def test_verification_per_job(tmp_path):
+    c, s, ev = run(replace(A, max_rounds=4), [dev("a"), dev("b")], tmp_path)
+    verifies = of(ev, "verify")
+    quick = [e for e in verifies if e["level"] == "quick"]
+    assert sorted(e["job"] for e in quick) == sorted(e["job"] for e in of(ev, "result"))
+    assert sorted(e["device"] for e in verifies if e["level"] == "join") == ["a", "b"]
+    assert len([e for e in verifies if e["level"] == "periodic"]) == 2  # versions 2 and 4
+    assert all(e["ok"] for e in verifies)
+
+
+class Rejoiner(SimDevice):
+    coordinator = None
+
+    async def train(self, rnd, chunk, hyper):
+        if rnd == 1:  # a new connection with the same ID arrives while this job is still running
+            self.coordinator.join(SimDevice("a", 0.05, 1e-3, wait=True))
+        return await super().train(rnd, chunk, hyper)
+
+
+def test_rejoin_does_not_start_a_second_loop(tmp_path):
+    c, s, ev = run(replace(A, max_rounds=3), [dev("a", cls=Rejoiner), dev("b")], tmp_path)
+    open_jobs = {}
+    for e in ev:
+        if e["event"] == "job_start":
+            assert e["device"] not in open_jobs, f"two jobs at once for {e['device']}"
+            open_jobs[e["device"]] = e["job"]
+        elif e["event"] in ("result", "dropped") and open_jobs.get(e["device"]) == e["job"]:
+            del open_jobs[e["device"]]
+    assert any(e["device"] == "a" and e["job"] == 1 and e["reason"] == "replaced" for e in of(ev, "dropped"))
+    assert s.stopped_by == "max_rounds"
