@@ -17,6 +17,16 @@ export const DTYPES = {
 const align = (n) => Math.ceil(n / ALIGN) * ALIGN;
 const isCount = (d) => Number.isInteger(d) && d >= 0;
 
+/** Undo the byte shuffle (spec/encoding.md): 4 planes of n bytes back to n little-endian 4-byte values. */
+function unshuffle(planes) {
+  const n = planes.length / 4, out = new Uint8Array(planes.length);
+  for (let k = 0; k < 4; k++) {
+    const plane = planes.subarray(k * n, (k + 1) * n);
+    for (let i = 0, j = k; i < n; i++, j += 4) out[j] = plane[i];
+  }
+  return out;
+}
+
 /** @param {ArrayBuffer|Uint8Array} input @returns {Map<string, {dtype:string, shape:number[], data:ArrayLike<number>}>} */
 export function decodeTensorSet(input) {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
@@ -39,7 +49,7 @@ export function decodeTensorSet(input) {
   const out = new Map();
   for (const e of entries) {
     if (e === null || typeof e !== 'object') throw new Error(`header entry ${JSON.stringify(e)} is not an object`);
-    const { name, dtype, wire_dtype: wire, shape, nbytes, offset } = e;
+    const { name, dtype, wire_dtype: wire, shape, nbytes, offset, shuffle } = e;
     if (typeof name !== 'string') throw new Error(`tensor name ${JSON.stringify(name)} is not a string`);
     if (!Array.isArray(shape) || !shape.every(isCount)) throw new Error(`tensor "${name}": shape must be a list of non-negative integers`);
     if (out.has(name)) throw new Error(`duplicate tensor name "${name}"`);
@@ -50,8 +60,12 @@ export function decodeTensorSet(input) {
     if (!Number.isInteger(offset) || offset < 0 || offset % ALIGN) throw new Error(`tensor "${name}": offset ${offset} is not a multiple of ${ALIGN}`);
     const start = dataStart + offset;
     if (start + nbytes > bytes.length) throw new Error(`tensor "${name}": data runs past the end of the file`);
+    if (shuffle !== undefined && (shuffle !== 4 || wire !== 'float32')) {
+      throw new Error(`tensor "${name}": shuffle ${JSON.stringify(shuffle)} is not allowed (4, on float32 only)`);
+    }
     // copy into a fresh, aligned buffer: the input may sit at any byte offset, and Node's Buffer.slice is a view
-    const data = new Ctor(new Uint8Array(bytes.subarray(start, start + nbytes)).buffer);
+    const raw = new Uint8Array(bytes.subarray(start, start + nbytes));
+    const data = new Ctor((shuffle ? unshuffle(raw) : raw).buffer);
     out.set(name, { dtype, shape, data });
   }
   return out;

@@ -4,6 +4,7 @@ import json
 import struct
 from collections.abc import Mapping
 
+import numpy as np
 import torch
 
 MAGIC = b"WGTS"
@@ -52,12 +53,25 @@ def _wire_bytes(name: str, t: torch.Tensor) -> tuple[str, bytes]:
     return logical, arr.astype(arr.dtype.newbyteorder("<")).tobytes()
 
 
-def encode_tensor_set(tensors: Mapping[str, torch.Tensor]) -> bytes:
+def _shuffle(raw: bytes) -> bytes:
+    """4 byte planes: byte 0 of every value, then byte 1, 2, 3 (spec/encoding.md, "Byte shuffle")."""
+    return np.frombuffer(raw, np.uint8).reshape(-1, 4).T.tobytes()
+
+
+def _unshuffle(raw: bytes) -> bytes:
+    return np.frombuffer(raw, np.uint8).reshape(4, -1).T.tobytes()
+
+
+def encode_tensor_set(tensors: Mapping[str, torch.Tensor], shuffle: bool = False) -> bytes:
+    """shuffle: store float32 tensors as byte planes (lossless; compresses better). Decoders undo it."""
     entries, blobs, offset = [], [], 0
     for name, t in tensors.items():
         logical, raw = _wire_bytes(name, t)
         entries.append({"dtype": logical, "name": name, "nbytes": len(raw), "offset": offset,
                         "shape": list(t.shape), "wire_dtype": DTYPES[logical][1]})
+        if shuffle and logical == "float32":
+            entries[-1]["shuffle"] = 4
+            raw = _shuffle(raw)
         blobs.append((offset, raw))
         offset = _align(offset + len(raw))
     header = json.dumps({"tensors": entries}, sort_keys=True, separators=(",", ":")).encode()
@@ -111,7 +125,11 @@ def decode_tensor_set(data: bytes) -> dict[str, torch.Tensor]:
         start = data_start + off
         if start + nbytes > len(data):
             raise EncodingError(f"tensor {name!r}: data runs past the end of the file")
-        wire = torch.frombuffer(bytearray(data[start:start + nbytes]), dtype=DTYPES[logical][2]) if nbytes else \
+        planes = e.get("shuffle")
+        if planes is not None and (planes != 4 or type(planes) is not int or wire_name != "float32"):
+            raise EncodingError(f"tensor {name!r}: shuffle {planes!r} is not allowed (4, on float32 only)")
+        raw = _unshuffle(data[start:start + nbytes]) if planes else data[start:start + nbytes]
+        wire = torch.frombuffer(bytearray(raw), dtype=DTYPES[logical][2]) if nbytes else \
             torch.empty(0, dtype=DTYPES[logical][2])
         t = wire.reshape(shape)
         out[name] = t != 0 if logical == "bool" else t.to(DTYPES[logical][0])

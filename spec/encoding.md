@@ -56,6 +56,22 @@ The header:
   A tensor with a zero dimension has `nbytes: 0`.
 - Data is **row-major (C order), packed, little-endian**.
 
+## Byte shuffle (lossless, optional per tensor)
+Float weights barely compress as they are: the bytes of neighbouring values look unrelated. Grouping the bytes by
+position makes the sign/exponent bytes of all values sit together, which a compressor can use (measured on nanoGPT
+weights with zstd: 92.7% -> 85.8% of raw).
+
+- A header entry may carry `"shuffle": 4`. It is allowed only on tensors whose wire dtype is `float32`. The
+  tensor's `nbytes` bytes are then stored as 4 planes of `nbytes / 4` bytes each: plane k (k = 0..3) holds byte k of
+  every value, in element order. So value i's little-endian bytes are `data[i]`, `data[n + i]`, `data[2n + i]`,
+  `data[3n + i]` with n = the element count.
+- Decoders undo it; the decoded tensor is bit-identical to the unshuffled one. Any other `shuffle` value, or
+  `shuffle` on another wire dtype, is a decode error.
+- The host shuffles the float tensors of the sets it serves (weights, probe batches, chunk parts). Devices upload
+  unshuffled sets; the host decodes both.
+- A shuffled set is a different byte string, so it has its own content ID. An encoder is still deterministic: the
+  same tensors and the same shuffle choice give the same bytes.
+
 ## Deterministic encoding
 The same tensors must always produce byte-identical files:
 - The tensor order is the order given by the caller: `state_dict` order for weights, `x` then `y` for batches.

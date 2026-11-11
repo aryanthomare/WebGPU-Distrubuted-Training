@@ -90,3 +90,37 @@ test('contentId is the sha256 hex of the bytes', async () => {
   assert.equal(await contentId(new TextEncoder().encode('abc')),
     'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
 });
+
+test('decodes a Python-shuffled tensor set to the same tensors', () => {
+  const plain = decodeTensorSet(fixture('fixtures/ir/spiral_mlp/weights.wgts'));
+  const shuffled = decodeTensorSet(fixture('fixtures/ir/spiral_mlp/weights.shuffled.wgts'));
+  assert.deepEqual([...shuffled.keys()], [...plain.keys()]);
+  for (const [name, t] of plain) {
+    const s = shuffled.get(name);
+    assert.deepEqual(s.shape, t.shape);
+    assert.deepEqual(new Uint8Array(s.data.buffer), new Uint8Array(t.data.buffer), name); // bit for bit
+  }
+});
+
+test('refuses a bad shuffle', () => {
+  const bytes = new Uint8Array(fixture('fixtures/ir/spiral_mlp/weights.shuffled.wgts'));
+  const hlen = new DataView(bytes.buffer, bytes.byteOffset).getUint32(8, true);
+  const text = new TextDecoder().decode(bytes.subarray(12, 12 + hlen));
+  const patched = (from, to) => {
+    const out = bytes.slice();
+    out.set(new TextEncoder().encode(text.replace(from, to)), 12); // same length: offsets stay
+    return out;
+  };
+  assert.throws(() => decodeTensorSet(patched('"shuffle":4', '"shuffle":2')), /shuffle/);
+  assert.throws(() => decodeTensorSet(patched('"wire_dtype":"float32"', '"wire_dtype":"float33"')), /dtype/);
+  const probe = new Uint8Array(fixture('fixtures/ir/spiral_mlp/probe.wgts')); // y is int64 on the wire as int32
+  const ph = new DataView(probe.buffer, probe.byteOffset).getUint32(8, true);
+  const ptext = new TextDecoder().decode(probe.subarray(12, 12 + ph));
+  const bad = ptext.replace('"name":"y","nbytes":32,"offset":256,"shape":[8],', '"name":"y","nbytes":32,"offset":256,"shape":[8],"shuffle":4,');
+  assert.notEqual(bad, ptext);
+  const grown = new Uint8Array(probe.length);
+  grown.set(probe);
+  grown.set(new TextEncoder().encode(bad), 12); // the header still fits before the data (256-byte padding)
+  new DataView(grown.buffer).setUint32(8, new TextEncoder().encode(bad).length, true);
+  assert.throws(() => decodeTensorSet(grown), /shuffle/);
+});

@@ -106,3 +106,61 @@ def _bad_offset(h):
 def test_decoder_rejects(corrupt, message):
     with pytest.raises(EncodingError, match=message):
         decode_tensor_set(corrupt(encode_tensor_set(probe())))
+
+
+# ---- byte shuffle (spec/encoding.md) ----
+from pathlib import Path  # noqa: E402
+
+FIX = Path(__file__).resolve().parents[2] / "fixtures" / "ir" / "spiral_mlp"
+
+
+def _header(data):
+    hlen = struct.unpack_from("<I", data, 8)[0]
+    return json.loads(data[12:12 + hlen]), hlen
+
+
+def _patch_header(data, change):
+    header, hlen = _header(data)
+    change(header["tensors"])
+    new = json.dumps(header, sort_keys=True, separators=(",", ":")).encode()
+    assert (12 + len(new) + 255) // 256 == (12 + hlen + 255) // 256, "the patched header must keep the data offset"
+    start = (12 + hlen + 255) // 256 * 256
+    return data[:8] + struct.pack("<I", len(new)) + new + bytes(start - 12 - len(new)) + data[start:]
+
+
+def test_shuffle_round_trip_is_bit_identical():
+    odd = torch.tensor([float("nan"), -0.0, 0.0, float("inf"), 1e-45, -3.5], dtype=torch.float32)
+    odd.view(torch.int32)[0] = 0x7FC12345  # a NaN with a payload
+    tensors = {"w": torch.randn(7, 5), "odd": odd, "empty": torch.zeros(0, 3), "scalar": torch.tensor(2.5),
+               "ids": torch.arange(10), "mask": torch.tensor([True, False, True])}
+    data = encode_tensor_set(tensors, shuffle=True)
+    entries, _ = _header(data)
+    assert {e["name"]: e.get("shuffle") for e in entries["tensors"]} == {
+        "w": 4, "odd": 4, "empty": 4, "scalar": 4, "ids": None, "mask": None}
+    got = decode_tensor_set(data)
+    assert list(got) == list(tensors)
+    for k, t in tensors.items():
+        assert got[k].dtype == t.dtype and got[k].shape == t.shape
+        same = torch.equal(got[k].view(torch.int32), t.view(torch.int32)) if t.dtype == torch.float32 else \
+            torch.equal(got[k], t)
+        assert same, k
+    assert len(data) == len(encode_tensor_set(tensors))
+    assert data != encode_tensor_set(tensors) and encode_tensor_set(tensors, shuffle=True) == data
+
+
+def test_shuffle_default_is_unchanged():
+    data = (FIX / "weights.wgts").read_bytes()
+    assert encode_tensor_set(decode_tensor_set(data)) == data
+
+
+def test_shuffled_fixture_is_current():
+    weights = decode_tensor_set((FIX / "weights.wgts").read_bytes())
+    assert (FIX / "weights.shuffled.wgts").read_bytes() == encode_tensor_set(weights, shuffle=True)
+
+
+def test_bad_shuffle_is_refused():
+    data = encode_tensor_set({"w": torch.randn(4), "ids": torch.arange(4, dtype=torch.int32)}, shuffle=True)
+    with pytest.raises(EncodingError, match="shuffle"):
+        decode_tensor_set(_patch_header(data, lambda ts: ts[0].update(shuffle=2)))
+    with pytest.raises(EncodingError, match="shuffle"):
+        decode_tensor_set(_patch_header(data, lambda ts: ts[1].update(shuffle=4)))

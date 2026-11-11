@@ -46,6 +46,7 @@ def make_spiral_fixtures(out_dir: Path) -> None:
     files = {
         "graph.json": (json.dumps(res.ir, indent=1, allow_nan=False) + "\n").encode(),
         "weights.wgts": encode_tensor_set(res.weights),
+        "weights.shuffled.wgts": encode_tensor_set(res.weights, shuffle=True),  # the byte-shuffled form
         "probe.wgts": encode_tensor_set(probe),
         "chunk.wgts": encode_tensor_set(chunk),
         "after_probe.wgts": encode_tensor_set(after_probe),
