@@ -17,12 +17,14 @@ split-K. Nothing here is built or measured yet. Each idea needs a design and the
 
 | # | Idea | Expected gain | Size |
 |---|---|---|---|
-| 1 | Fuse scalar-shaped nodes into their readers | −81 kernels (b12), −117 (char); ~7-8% of a step | small (`lower.js`) |
+| 1 | ~~Fuse scalar-shaped nodes into their readers~~ **done** | −87 kernels (b12), −123 (char); RTX −6.5%, Mac −1.7% at b12 | small (`lower.js`) |
 | 2 | Cache compiled pipelines by shader text | ~4× fewer compiles at load; no step-time change | small (`gpu.js`) |
 | 3 | Multi-output fused kernels (optimizer update, layer norm) | −54 (optimizer) and −18 (layer norm) kernels at b12 | medium; new feature |
 | 4 | Make the phone's `auto` matmul choice stable | up to 25% on the iPhone when it picks wrong | small; needs a design |
 
-### 1. Fuse scalar-shaped nodes into their readers
+### 1. Fuse scalar-shaped nodes into their readers (done 2026-11-11)
+- **Result:** 527 → 440 kernels at b12 (735 → 612 for char); Baby GPT b12 6.5% faster on the RTX, 1.7% on the
+  Mac; `nanogpt-char` unchanged (docs/benchmarks.md, "Scalar fusion"). iPhone not measured yet.
 - **Problem:** AdamW computes three one-element values per parameter, each as its own kernel. Fusion skips them
   because their shape (`[]`) differs from the reader's (`fuseElementwise` in `device/lower.js` requires equal shapes).
   - `sub(1, mul(lr, 0.1))` (weight decay)

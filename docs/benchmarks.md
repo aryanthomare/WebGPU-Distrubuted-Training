@@ -353,3 +353,27 @@ The partial sums cost little on the RTX (`sum` group 0.21 -> 0.28 ms) and more o
 kernel is one thread per output looping over the S partials), still a net gain. The iPhone's two pairs ran with
 different `auto` kernel choices (see docs/issues.md, "Unstable matmul choice on the phone"), each pair compared with
 the same kernel.
+
+## Scalar fusion (2026-11-11)
+
+One-element element-wise nodes now fuse into their element-wise reader (`lower.js`), whatever the reader's shape:
+AdamW's per-parameter scalars (weight decay factor, the two bias corrections) and the loss-gradient scalars no longer
+run as kernels of their own. Each element of the reader recomputes the scalar expression.
+
+| Model | Kernels per step before | After |
+|---|---|---|
+| Baby GPT b12 | 527 | 440 |
+| `nanogpt-char` b64 | 735 | 612 |
+
+Step time, `main` -> branch, alternating runs (RTX: 3 pairs of 200 steps; Mac: 3 pairs of 200 steps for Baby GPT,
+1 pair of 30 steps for `nanogpt-char`), `--matmul tiled`:
+
+| Device | Model | Before | After |
+|---|---|---|---|
+| RTX 5080 | Baby GPT b12 | 2.00 ms | 1.87 ms (-6.5%) |
+| RTX 5080 | `nanogpt-char` b64 | 124.4 ms | 124.3 ms (no change) |
+| Mac M4 | Baby GPT b12 | 6.19 ms | 6.08 ms (-1.7%) |
+| Mac M4 | `nanogpt-char` b64 | 1,066 ms | 1,065 ms (no change) |
+
+The gain is dispatch overhead, so it shows only where steps are short. The iPhone was not measured (offline); its
+dispatches cost ~30 us each, so it should gain the most.

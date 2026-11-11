@@ -187,6 +187,8 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   downloads (token chunks 4.2x smaller, weights 82-85% of raw), a weights cache within a memory budget the device
   reports, and in async mode the next job's data downloaded while the current job trains (88-96% of jobs).
   The weights cache rarely hits when `buffer` ≤ the device count (docs/benchmarks.md, "Network").
+- [x] Scalar fusion (2026-11-11): one-element element-wise nodes fuse into their readers (`lower.js`); Baby GPT
+  b12 527 -> 440 kernels per step, 6.5% faster on the RTX, 1.7% on the Mac (docs/benchmarks.md, "Scalar fusion").
 - [x] Split-K for weight gradients (2026-11-11): matmuls with few output tiles and a long K run as partial matmuls
   plus a sum (`lower.js`); Baby GPT b12 31% faster on the RTX, 7% on the Mac, 10-25% on the iPhone (docs/benchmarks.md,
   "Split-K").
