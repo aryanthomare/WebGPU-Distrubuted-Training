@@ -45,6 +45,17 @@ test('layer norm: a constant row stays finite; weight and bias may be absent', a
   close(scaled, [1, 1, 1, 1, 1 - 1.5 * r, 1 - r, 1 + 1.5 * r, 1 + 6 * r], 'scaled');
 });
 
+for (const log of [false, true]) {
+  const name = log ? 'log_softmax' : 'softmax';
+  test(`${name}: rows of 1, 3, 64, 65 and 300 (longer than a workgroup), a middle dim, and 70,000 rows`, async () => {
+    const cases = [[[5, 1], -1], [[5, 3], -1], [[7, 64], -1], [[4, 65], 1], [[3, 300], -1], [[3, 7, 5], 1], [[2, 9, 4, 6], -2], [[70000, 2], -1]];
+    for (const [shape, dim] of cases) {
+      const err = await inPage('softmaxCase', { shape, dim, log });
+      assert.ok(err <= 1e-5, `${name} ${JSON.stringify(shape)} dim ${dim}: error ${err}`);
+    }
+  });
+}
+
 test('softmax: a row masked to one entry, and huge logits', async () => {
   const got = await inPage('runSynthetic', 'aten._softmax.default', [ref('x'), -1, false], f32([2, 4]),
     { x: t('float32', [2, 4], [-Infinity, -Infinity, 0, -Infinity, 1000, 1000, -1000, 999]) });

@@ -366,6 +366,36 @@ export async function viewCompare(fixture) {
 }
 
 /**
+ * _softmax / _log_softmax (`log`) of random values along `dim` against a float64 reference. Returns the largest
+ * |got - want| / (1 + |want|).
+ */
+export async function softmaxCase({ shape, dim, log = false }) {
+  let seed = 4242;
+  const n = shape.reduce((a, b) => a * b, 1);
+  const x = Float32Array.from({ length: n }, () => { seed = (seed * 1664525 + 1013904223) >>> 0; return (seed / 2 ** 31 - 1) * 8; });
+  const d = dim < 0 ? dim + shape.length : dim, len = shape[d];
+  const stride = shape.slice(d + 1).reduce((a, b) => a * b, 1);
+  const want = new Float64Array(n);
+  for (let row = 0; row < n / len; row++) {
+    const base = Math.floor(row / stride) * len * stride + (row % stride);
+    let m = -Infinity, total = 0;
+    for (let j = 0; j < len; j++) m = Math.max(m, x[base + j * stride]);
+    for (let j = 0; j < len; j++) total += Math.exp(x[base + j * stride] - m);
+    for (let j = 0; j < len; j++) {
+      const v = x[base + j * stride];
+      want[base + j * stride] = log ? v - m - Math.log(total) : Math.exp(v - m) / total;
+    }
+  }
+  const env = new Map([['x', { dtype: 'float32', shape, data: x }]]);
+  const node = { name: 'sm', op: log ? 'aten._log_softmax.default' : 'aten._softmax.default', args: [{ ref: 'x' }, dim, false],
+    kwargs: {}, out: { dtype: 'float32', shape } };
+  const got = await runNode(await getDevice(), node, env, (r) => env.get(r));
+  let worst = 0;
+  for (let i = 0; i < n; i++) worst = Math.max(worst, Math.abs(got.data[i] - want[i]) / (1 + Math.abs(want[i])));
+  return got.data.length === n ? worst : Infinity;
+}
+
+/**
  * bmm on random [B,M,K] x [B,K,N] against a float64 reference. `ta` / `tb`: the operand is stored with its last two
  * dims swapped and read in place (what lower.js does with a permute). Returns the largest |got - want| / (1 + |want|).
  */

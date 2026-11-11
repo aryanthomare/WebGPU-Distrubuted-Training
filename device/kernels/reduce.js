@@ -1,5 +1,6 @@
-// Reductions: one thread per output element, looping over the reduced elements with baked bounds.
-import { checkKwargs, coord, kernel, numel, storageType, strides } from './wgsl.js';
+// Reductions: one thread per output element, looping over the reduced elements with baked bounds; softmax and
+// log_softmax: one workgroup per row.
+import { bindings, checkKwargs, coord, kernel, numel, storageType, strides } from './wgsl.js';
 
 const norm = (d, rank) => (d < 0 ? d + rank : d);
 
@@ -37,28 +38,60 @@ ${close}
   return { code: kernel([inMeta], node.out, body), refs: [x.ref], numel: numel(node.out.shape) };
 }
 
-/** _log_softmax(x, dim, half_to_float): x - max - log(sum(exp(x - max))) along dim. */
-function logSoftmax(node, metaOf) {
+const ROW = 64; // threads per row (softmax): each takes every ROW-th element, then they combine in workgroup memory
+const MAX_GROUPS = 65535;
+
+/**
+ * Softmax-like ops along `dim`: one workgroup of ROW threads per row. The threads find the row's max and the sum of
+ * exp(x - max) together (a halving tree in workgroup memory), then each writes its own elements as `finish`, a WGSL
+ * expression of x (the element), mx and total. Rows past 65,535 workgroups use a second dispatch dimension.
+ */
+function rowwise(node, metaOf, finish) {
   checkKwargs(node);
   const [x, dimArg, halfToFloat = false] = node.args;
   if (halfToFloat) throw new Error(`${node.name}: half_to_float=true is unsupported`);
   const inMeta = metaOf(x.ref);
   const dim = norm(dimArg, inMeta.shape.length);
   const s = strides(inMeta.shape)[dim], len = inMeta.shape[dim];
-  const body = `  let base = i - ${coord(inMeta.shape, dim)} * ${s}u;
-  var m = in0[base];
-  for (var j = 1u; j < ${len}u; j++) { m = max(m, in0[base + j * ${s}u]); }
+  const rows = len ? numel(inMeta.shape) / len : 0;
+  const gx = Math.min(rows, MAX_GROUPS) || 1, gy = Math.ceil(rows / gx) || 1;
+  const tree = (combine) => [32, 16, 8, 4, 2, 1].map((k) =>
+    `  if (t < ${k}u) { part[t] = ${combine(`part[t]`, `part[t + ${k}u]`)}; }\n  workgroupBarrier();`).join('\n');
+  const code = `${bindings([inMeta], node.out)}
+var<workgroup> part: array<f32, ${ROW}>;
+@compute @workgroup_size(${ROW})
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u) {
+  let row = wid.x + wid.y * ${gx}u;
+  if (row >= ${rows}u) { return; } // the whole workgroup: barriers below stay uniform
+  let base = (row / ${s}u) * ${len * s}u + row % ${s}u;
+  let t = lid.x;
+  var m = -3.402823e38;
+  for (var j = t; j < ${len}u; j += ${ROW}u) { m = max(m, in0[base + j * ${s}u]); }
+  part[t] = m;
+  workgroupBarrier();
+${tree((p, q) => `max(${p}, ${q})`)}
+  let mx = part[0];
+  workgroupBarrier();
   var total = 0.0;
-  for (var j = 0u; j < ${len}u; j++) { total += exp(in0[base + j * ${s}u] - m); }
-  out[i] = in0[i] - m - log(total);`;
-  return { code: kernel([inMeta], node.out, body), refs: [x.ref], numel: numel(node.out.shape) };
+  for (var j = t; j < ${len}u; j += ${ROW}u) { total += exp(in0[base + j * ${s}u] - mx); }
+  part[t] = total;
+  workgroupBarrier();
+${tree((p, q) => `${p} + ${q}`)}
+  let sum = part[0];
+  for (var j = t; j < ${len}u; j += ${ROW}u) {
+    let i = base + j * ${s}u;
+    out[i] = ${finish('in0[i]')};
+  }
+}
+`;
+  return { code, refs: [x.ref], numel: numel(node.out.shape), workgroups: [gx, gy] };
 }
 
+/** _log_softmax(x, dim, half_to_float): x - max - log(sum(exp(x - max))) along dim. */
+const logSoftmax = (node, metaOf) => rowwise(node, metaOf, (x) => `${x} - mx - log(sum)`);
+
 /** _softmax(x, dim, half_to_float): exp(x - max) / sum(exp(x - max)) along dim. */
-function softmax(node, metaOf) {
-  const g = logSoftmax(node, metaOf);
-  return { ...g, code: g.code.replace('  out[i] = in0[i] - m - log(total);', '  out[i] = exp(in0[i] - m) / total;') };
-}
+const softmax = (node, metaOf) => rowwise(node, metaOf, (x) => `exp(${x} - mx) / sum`);
 
 /** mean(x, dims, keepdim=false): sum over dims, divided by the number of elements summed. */
 function mean(node, metaOf) {
