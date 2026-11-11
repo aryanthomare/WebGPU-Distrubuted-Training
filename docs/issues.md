@@ -41,6 +41,13 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   first probe (15 s deadline). Open: cache the choice per device and graph across runs, or time fewer steps when a step
   is long.
 
+- **Matmuls leave fast GPUs idle at small batches** (2026-11-11): matmuls are 57-70% of a Baby GPT step on every
+  device; at batch 12 most outputs are 16-72 tiles, so the RTX runs them at ~4% of its peak. Open: split-K and
+  smaller tiles as `auto` candidates; a parallel `sum` for bias gradients (4-7%).
+- **Short or strided softmax rows unmeasured** (2026-11-11): one 64-thread workgroup per row leaves most threads idle
+  for rows of 10 (MNIST/LeNet `log_softmax`) and reads a non-last dim with a stride. Not measured; if slower, keep
+  one thread per output for short rows.
+
 **M7 Coordinator**
 - **Slow devices in sync rounds** (simulated 2026-11-11, Baby GPT, sync): phones ~7.6x slower than an M4 make
   averaging worse even when they behave (2 Macs + 2 phones: loss 1.432 at 90 s, 2 Macs alone 1.418, 17% slower to

@@ -14,7 +14,7 @@ parts prefetched while training (protocol 2), CNNs (graph version 2; `configs/mn
 work (tiled matmul, fused element-wise kernels, shared GPU buffers; `docs/benchmarks.md`), and transformers (graph
 version 3: constants and optimizer state; AdamW and Muon in the graph; nanoGPT on tiny-Shakespeare:
 `configs/nanogpt-baby-lan.toml`, `configs/nanogpt-char-lan.toml`; text from a run: `python -m host.experiments.sample <run dir>`).
-Benchmark: 6,811 GFLOP/s on the RTX 5080, 1,114 on the M4 (target 400: met); `nanogpt-char` 189 ms/step on the RTX 5080.
+Benchmark: 6,811 GFLOP/s on the RTX 5080, 1,114 on the M4 (target 400: met); `nanogpt-char` 133 ms/step on the RTX 5080.
 Async mode (`mode = "async"` in `[rounds]`, branch `async`): results applied as they arrive, every `buffer`
 of them, scaled by staleness; `configs/lenet5-lan-async.toml`, `configs/nanogpt-baby-lan-async.toml`. Simulated
 comparison: `python -m host.experiments.compare <config> --profile lan`.
@@ -33,8 +33,11 @@ the printed dashboard URL to watch, restart (New run / Continue) or stop. The ho
 (or `node device/join.js <url>` for a headless client). Compare a run with M3: `python -m host.experiments.replay <run dir>`.
 Tests: `python -m pytest -q -p no:logging` at the root; `npm test` in `device/` (headless Chrome; includes an
 end-to-end run that needs the host's Python environment).
-Benchmark: `python -m scripts.make_bench bench_mlp 16384`, then `npm run bench` in `device/`; on a phone, start the host
-and open `/device/bench/index.html?graph=bench_mlp_b4096.json` from it.
+Benchmark: `python -m scripts.make_bench bench_mlp 16384`, then `npm run bench` in `device/` (prints time by op); on a
+phone, start the host and open `/device/bench/agent.html` once, then queue jobs from this PC
+(`curl -sk -X POST https://localhost:8443/bench/queue -d '[{"graph": "nanogpt-baby_b12.json", "steps": 200, "device": "iphone"}]'`;
+results in `runs/bench/<date>.jsonl`). The Mac M4 is `ssh mac` (repo at `~/WebGPU-Distrubuted-Inference`; `git push
+mac:WebGPU-Distrubuted-Inference <branch>`; bench graphs are not in git, `scp` them to `fixtures/bench/`).
 
 ## Specs (the contracts modules implement)
 - `spec/encoding.md`: tensor sets as bytes (dtypes, layout, deterministic encoding).

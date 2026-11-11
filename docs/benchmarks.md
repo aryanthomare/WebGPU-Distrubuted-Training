@@ -285,3 +285,40 @@ slower on Windows). With `matmul: 'auto'` (the default) the runtime times whole 
 7-16% slower on the RTX. Timing each shape on its own didn't work: the phone's timer resolves ~1 ms (timings came in
 1/8 ms steps), so per-shape choices flipped between loads, and on the RTX timing `tiled` first favoured `reg8` (the
 clock still rising) until the order alternated each round. Not measured on the M4.
+
+## Time by op on every device, and softmax per row (2026-11-11)
+
+`npm run bench` / the bench page now report the GPU time per step of each op's kernels, timed together in one submit
+(slope timing, so a phone's ~1 ms timer resolves it); kernels writing new params or optimizer state are grouped as
+"optimizer". Phones run queued jobs from `device/bench/agent.html` (results in `runs/bench/`); the Mac over SSH.
+
+Baby GPT batch 12, 200 steps, `tiled`, before the softmax change (share of the step):
+
+| Group | RTX 5080 (2.87 ms) | Mac M4 (6.71 ms) | iPhone (48.4 ms) |
+|---|---|---|---|
+| mm (51 kernels) | 59% | 64% | 70% |
+| bmm (24) | 5% | 9% | 9% |
+| softmax (4) | 1% | 3% | 5-8% |
+| sum (35, bias gradients) | 7% | 4% | 5% |
+| optimizer (82) | 6% | 6% | 2-5% |
+| mul (50) | 5% | 10% | 3% |
+| layer norm (27) | 6% | 2% | 2% |
+| permute (40) | 4% | 4% | 1-2% |
+
+The per-op times add up to about the step time, so little is lost between kernels: kernel count is not the
+bottleneck. iPhone, `reg8` vs `tiled` alternately over 200 steps each: 42.6/42.8 vs 47.7/48.7 ms (11-12% once warm).
+
+Softmax was one thread per output, each rereading its row (L^2 work per row of L); now one 64-thread workgroup per
+row (`device/kernels/reduce.js`):
+
+| Graph, device | Step before | Step after | Softmax before -> after |
+|---|---|---|---|
+| `nanogpt-char` b64, RTX 5080 | 153.5 ms | 133.1 ms (-13%) | 21.4 -> 1.7 ms |
+| `nanogpt-char` b64, Mac M4 | 1,232.6 ms | 1,082.8 ms (-12%) | 162.6 -> 12.5 ms |
+| Baby GPT b12, Mac M4 | 6.69 ms | 6.56 ms | 0.23 -> 0.10 ms |
+| Baby GPT b12, iPhone, tiled | 48.4 ms | 45.6 ms (-6%) | 2.6 -> 0.33 ms |
+| Baby GPT b12, iPhone, reg8 | 45.5 ms | 40.5 ms (-11%) | 3.6 -> 0.28 ms |
+
+Next targets, by measured time: matmuls (57-70% everywhere; at batch 12 most outputs are only 16-72 tiles of 64x64,
+far fewer workgroups than the RTX's 84 multiprocessors: split-K and smaller tiles), then `sum` (one thread per output
+looping over 768 rows: a parallel reduction).

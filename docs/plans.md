@@ -187,6 +187,10 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   downloads (token chunks 4.2x smaller, weights 82-85% of raw), a weights cache within a memory budget the device
   reports, and in async mode the next job's data downloaded while the current job trains (88-96% of jobs).
   The weights cache rarely hits when `buffer` ≤ the device count (docs/benchmarks.md, "Network").
+- [x] Time by op on every device (2026-11-11): the bench reports each op's share of a step; phones run queued jobs
+  from `device/bench/agent.html`, the Mac over SSH (docs/benchmarks.md, "Time by op").
+- [x] Softmax per row (2026-11-11): one workgroup per row instead of one thread per output rereading its row;
+  `nanogpt-char` 12-13% faster on the RTX and the M4, Baby GPT 6-11% on the iPhone.
 - [x] Matmul kernel chosen per device (2026-11-11): `tiled` or `reg8`, whole steps timed with each when a graph loads
   (`device/autotune.js`); the iPhone picks `reg8` (16% faster), the RTX `tiled`; `matmul: 'tiled'|'reg8'` forces one
   (docs/benchmarks.md, "Matmul kernel chosen per device").
