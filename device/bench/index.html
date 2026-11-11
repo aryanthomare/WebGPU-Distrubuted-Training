@@ -17,7 +17,7 @@
   const out = document.getElementById('out');
   const mb = (b) => (b === null ? 'n/a' : `${(b / 2 ** 20).toFixed(1)} MB`);
   try {
-    const options = { ...(q.has('nofuse') && { fuse: false }), ...(q.has('matmul') && { matmul: q.get('matmul') }) };
+    const options = { ...(q.has('nofuse') && { fuse: false }), ...(q.has('nosplitk') && { splitK: false }), ...(q.has('matmul') && { matmul: q.get('matmul') }) };
     if (q.has('compare')) { // both kernels alternately in one page load: the same temperature for each
       const runs = await compareKernels(graph, Number(q.get('compare')), options, (m) => { out.textContent = `running ${m}…`; });
       out.textContent = [`${graph}: ${q.get('compare')} steps each`,

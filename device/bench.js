@@ -1,4 +1,4 @@
-// `npm run bench -- [--graph bench_mlp_b16384.json] [--steps 4] [--no-kernels] [--top 12] [--no-fuse] [--matmul tiled|reg8] [--headed]`
+// `npm run bench -- [--graph bench_mlp_b16384.json] [--steps 4] [--no-kernels] [--top 12] [--no-fuse] [--no-split-k] [--matmul tiled|reg8] [--headed]`
 // Trains a benchmark graph in Chrome and prints the step time, the score (matmul GFLOP/s) and the slowest kernels.
 // Make the graph first, from the repo root: python -m scripts.make_bench bench_mlp 16384
 import { byOpLines, choiceLines } from './bench/page.js';
@@ -8,7 +8,7 @@ const args = process.argv.slice(2);
 const opt = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
 const config = { graph: opt('--graph', 'bench_mlp_b16384.json'), steps: Number(opt('--steps', 4)),
   perKernel: !args.includes('--no-kernels'), topN: Number(opt('--top', 12)),
-  options: { ...(args.includes('--no-fuse') && { fuse: false }), ...(args.includes('--matmul') && { matmul: opt('--matmul') }) } };
+  options: { ...(args.includes('--no-fuse') && { fuse: false }), ...(args.includes('--no-split-k') && { splitK: false }), ...(args.includes('--matmul') && { matmul: opt('--matmul') }) } };
 
 try {
   const r = await evaluate(async (c) => (await import('/device/bench/page.js')).bench(c), config);

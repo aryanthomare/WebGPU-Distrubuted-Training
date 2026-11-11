@@ -3,9 +3,9 @@
 // { error }.
 import { bench, compareKernels } from './page.js';
 
-/** { graph, steps?, matmul?, compare?, nofuse?, perKernel? } -> the bench result (or { compare: runs }). */
+/** { graph, steps?, matmul?, compare?, nofuse?, nosplitk?, perKernel? } -> the bench result (or { compare: runs }). */
 async function run(job) {
-  const options = { ...(job.matmul && { matmul: job.matmul }), ...(job.nofuse && { fuse: false }) };
+  const options = { ...(job.matmul && { matmul: job.matmul }), ...(job.nofuse && { fuse: false }), ...(job.nosplitk && { splitK: false }) };
   if (job.compare) return { compare: await compareKernels(job.graph, job.compare, options, (m) => postMessage({ log: `  ${m}…` })) };
   return bench({ graph: job.graph, steps: job.steps ?? 4, perKernel: job.perKernel ?? false, options });
 }
