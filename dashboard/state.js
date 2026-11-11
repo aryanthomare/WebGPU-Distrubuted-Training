@@ -24,9 +24,9 @@ function feedText(state, e) {
     case 'joined': return `${name(e.device)} joined${gpuLabel(e.gpu) ? ` (${gpuLabel(e.gpu)})` : ''}`;
     case 'left': return `${name(e.device)} left`;
     case 'refused': return `device refused (${e.reason})`;
-    case 'dropped': return `${name(e.device)} dropped from round ${state.run.round} (${e.reason}, ${e.phase})`;
+    case 'dropped': return `${name(e.device)} dropped from ${e.job != null ? `job ${e.job}` : `round ${state.run.round}`} (${e.reason}, ${e.phase})`;
     case 'paused': return `waiting for devices (${e.devices.length} active, need ${state.run.min_devices})`;
-    case 'checkpoint': return `checkpoint at round ${e.round}`;
+    case 'checkpoint': return `checkpoint at ${state.run.mode === 'async' ? 'version' : 'round'} ${e.round}`;
     case 'stop_requested': return `stop requested from the ${e.source}${e.force ? ' (force)' : ''}`;
     case 'device_error': return `${name(e.device)}: ${e.code}${e.message ? ` (${e.message})` : ''}`;
     case 'upload_rejected': return `upload rejected (${e.status}) from ${e.device ? name(e.device) : 'unknown device'}`;
@@ -66,6 +66,18 @@ export function applyEvent(state, e) {
     case 'run_start':
       state.run.startedT ??= e.t;
       state.run.round = e.round;
+      if (e.mode === 'async') { // no rounds: devices run their own jobs; the host applies every `buffer` results
+        Object.assign(state.run, { mode: 'async', buffer: e.buffer });
+        state.host = { phase: 'async', of: e.buffer, waiting: new Set(), probed: new Set(), buffered: 0 };
+      }
+      break;
+    case 'job_start':
+      Object.assign(device(state, e.device), { status: 'probing', phaseT: e.t });
+      break;
+    case 'apply':
+      state.run.round = e.round;
+      state.rounds.push({ round: e.round, accuracy: null, loss: null, perDevice: {} });
+      state.host.buffered = Math.max(0, (state.host.buffered ?? 0) - e.jobs.length);
       break;
     case 'run_resumed': // rounds after the checkpoint are redone: drop the crashed attempt's entries
       state.rounds = state.rounds.filter((r) => r.round <= e.round);
@@ -90,6 +102,7 @@ export function applyEvent(state, e) {
     case 'job': {
       const d = device(state, e.device);
       Object.assign(d, { status: 'training', steps: e.steps, rows: e.steps * state.run.batch_size, phaseT: e.t });
+      if (state.run.mode === 'async') break;
       // every device whose probe came back gets a job, logged together: count them all from the first one on
       if (state.host.phase !== 'training') {
         const sent = new Set([...(state.host.probed ?? []), e.device]);
@@ -113,7 +126,8 @@ export function applyEvent(state, e) {
       Object.assign(d, { status: 'idle', roundS, gpuS, netS: gpuS == null ? null : roundS - gpuS, phaseT: e.t });
       if (d.steps) d.secPerStep = e.seconds / d.steps;
       settle(state, e.device);
-      if (round?.perDevice[e.device]) round.perDevice[e.device].seconds = roundS;
+      if (state.run.mode === 'async') state.host.buffered += 1;
+      else if (round?.perDevice[e.device]) round.perDevice[e.device].seconds = roundS;
       break;
     }
     case 'dropped':
@@ -131,7 +145,7 @@ export function applyEvent(state, e) {
     case 'eval':
       if (round && round.round === e.round) Object.assign(round, { accuracy: e.accuracy, loss: e.loss });
       Object.assign(state.run, { accuracy: e.accuracy, loss: e.loss });
-      state.host.phase = 'idle';
+      if (state.run.mode !== 'async') state.host.phase = 'idle';
       break;
     case 'run_end':
       state.run.endedT = e.t;

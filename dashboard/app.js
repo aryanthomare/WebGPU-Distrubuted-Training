@@ -114,10 +114,11 @@ function deviceColor(index) {
 
 function renderHeader() {
   const r = state.run;
-  $('#run-name').textContent = r.name;
+  $('#run-name').textContent = r.name + (r.mode === 'async' ? ` · async, buffer ${r.buffer}` : '');
   $('#run-state').textContent = r.state;
   $('#run-state').dataset.state = r.state;
   $('#run-round').textContent = String(r.round);
+  $('#run-round').closest('div').querySelector('dt').textContent = r.mode === 'async' ? 'Version' : 'Round';
   $('#run-max').textContent = String(r.max_rounds);
   $('#run-epoch').textContent = r.epoch == null ? '–' : String(r.epoch);
   $('#run-elapsed').textContent = elapsed();

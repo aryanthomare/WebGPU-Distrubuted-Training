@@ -63,6 +63,7 @@ export function hostLabel(state) {
     case 'probing': return `probing · ${back} of ${h.of} back`;
     case 'training': return `training · ${back} of ${h.of} back`;
     case 'averaging': return 'averaging and evaluating';
+    case 'async': return `async · buffer ${h.buffered} of ${h.of}`;
     default: return 'between rounds';
   }
 }

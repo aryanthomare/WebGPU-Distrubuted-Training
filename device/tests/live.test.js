@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { fmtBytes, gpuShort, health, hostLabel, layout, packetFor, ring, summary } from '../../dashboard/live.js';
+import { applyEvent, initialState } from '../../dashboard/state.js';
 
 const near = (a, b) => Math.abs(a - b) < 1e-9;
 const dev = (fields = {}) => ({ id: 'a', name: 'Mac', status: 'idle', connected: true, steps: null, roundS: null,
@@ -82,4 +83,14 @@ test('gpuShort: the GPU without its vendor prefix, for inside the circle', () =>
   assert.equal(gpuShort({ name: 'PC', gpu: { vendor: 'nvidia', description: '' } }), 'nvidia');
   assert.equal(gpuShort({ name: 'headless', gpu: null }), 'headless');
   assert.equal(gpuShort({ name: 'x', gpu: { vendor: 'amd', description: 'AMD Radeon RX 7900 XTX Extreme' } }), 'RX 7900 X…');
+});
+
+test('the live map shows the buffer in async mode', () => {
+  const s = initialState({ run: { name: 'r', state: 'running', round: 0, batch_size: 8, min_devices: 2 }, devices: [], history: [] });
+  applyEvent(s, { event: 'run_start', t: 1, round: 0, devices: ['a', 'b'], mode: 'async', buffer: 2 });
+  applyEvent(s, { event: 'job_start', t: 2, job: 1, device: 'a', round: 0 });
+  applyEvent(s, { event: 'result', t: 3, job: 1, device: 'a', samples_trained: 8, seconds: 1, gpu_ms: 900 });
+  assert.match(hostLabel(s), /buffer 1 of 2/);
+  applyEvent(s, { event: 'apply', t: 4, round: 1, jobs: [{ job: 1 }, { job: 2 }] });
+  assert.match(hostLabel(s), /buffer 0 of 2/);
 });

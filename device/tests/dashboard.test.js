@@ -254,3 +254,34 @@ test('training counts every device whose probe came back from the first job on (
   applyEvent(s, ev('job', { device: 'b', n_samples: 80, steps: 10 }));
   assert.deepEqual([s.host.of, back(s)], [2, 0]);
 });
+
+function asyncRun() { // two devices, buffer 2: jobs 1-4, updates after jobs 2 and 4
+  const job = (j, d, v) => [
+    ev('job_start', { job: j, device: d, round: v }),
+    ev('probe', { job: j, device: d, n_samples: 8, loss: 1, seconds: 0.1, gpu_ms: 50 }),
+    ev('job', { job: j, device: d, n_samples: 80, steps: 10 }),
+  ];
+  const result = (j, d) => ev('result', { job: j, device: d, samples_trained: 88, n_losses: 10, last_loss: 0.5, seconds: 1.9, gpu_ms: 1500 });
+  return [
+    ev('run_start', { round: 0, devices: ['a', 'b'], mode: 'async', buffer: 2 }),
+    ...job(1, 'a', 0), ...job(2, 'b', 0),
+    result(1, 'a'), ...job(3, 'a', 0), result(2, 'b'),
+    ev('apply', { round: 1, jobs: [{ job: 1, device: 'a', version: 0, staleness: 0, weight: 1 },
+      { job: 2, device: 'b', version: 0, staleness: 0, weight: 1 }] }),
+    ev('eval', { round: 1, accuracy: 0.6, loss: 0.9 }),
+    ...job(4, 'b', 1), result(3, 'a'),
+  ];
+}
+
+test('async events build versions, not rounds', () => {
+  const s = initialState({ run: RUN, devices: [], history: asyncRun() });
+  assert.equal(s.run.mode, 'async');
+  assert.deepEqual(s.rounds.map((r) => [r.round, r.loss]), [[1, 0.9]]);
+  assert.equal(s.run.round, 1);
+  assert.equal(s.devices.get('a').status, 'idle'); // its job 3 came back
+  assert.equal(s.devices.get('b').status, 'training'); // job 4 is out
+  const steps = [];
+  const live = initialState({ run: RUN, devices: [], history: [] });
+  for (const e of asyncRun().slice(0, 4)) { applyEvent(live, e); steps.push(live.devices.get('a')?.status); }
+  assert.deepEqual(steps, [undefined, 'probing', 'probing', 'training']);
+});
