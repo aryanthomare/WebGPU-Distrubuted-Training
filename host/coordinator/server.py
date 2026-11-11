@@ -65,6 +65,7 @@ class Server:
         self.config_max_rounds = coordinator.cfg.max_rounds  # a continued run's max_rounds is checkpoint + N
         self.run_task: asyncio.Task | None = None
         self._next: NextRun | None = None  # the run a dashboard asked for, started once the current one ends
+        self.min_devices: int | None = None  # devices needed, set from a dashboard: kept for the runs after this one
         self._quit = False
         self._wake = asyncio.Event()  # set by new_run / continue / quit
         self.c = None
@@ -240,6 +241,14 @@ class Server:
                 return
             self._next = NextRun("continue", rounds)
             self._wake.set()
+        elif kind == "min_devices":
+            n = msg.get("value")
+            if not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= 1000:
+                self._event("bad_message", device=None, type="min_devices", role="dashboard")
+                return
+            self.min_devices = n
+            if running:  # a finished run's log is closed: the value applies from the next run
+                self.c.set_min_devices(n)
         else:
             self._event("bad_message", device=None, type=str(kind)[:64], role="dashboard")
 

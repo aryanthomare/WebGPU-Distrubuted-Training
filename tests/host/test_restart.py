@@ -41,6 +41,7 @@ import json
 from aiohttp import WSMsgType
 from aiohttp.test_utils import TestServer
 
+from host.coordinator.async_engine import make_coordinator
 from host.coordinator.runs import run_until_quit
 from host.coordinator.server import Server
 from netclient import NetClient
@@ -56,7 +57,7 @@ class Host:
     async def start(self, tmp_path, cfg=NET, ids=("dev-a", "dev-b"), **loop_options):
         self.root = tmp_path / "runs"
         self.ends = []
-        self.server = Server(Coordinator(cfg, [], self.root, wait_for_devices=True))
+        self.server = Server(make_coordinator(cfg, [], self.root, wait_for_devices=True))
         self.ts = TestServer(self.server.app)
         await self.ts.start_server()
         self.base = str(self.ts.make_url("/"))
@@ -262,3 +263,63 @@ def test_once_returns_after_first_run(tmp_path):
 
     s = asyncio.run(main())
     assert s.rounds == 3 and s.stopped_by == "max_rounds"
+
+
+# ---- devices needed, set from the dashboard ----
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_dashboard_lowers_devices_needed_and_the_run_starts(tmp_path, mode):
+    cfg = replace(NET, mode=mode)  # min_devices 2, and only one device connects
+
+    async def main():
+        h = await Host().start(tmp_path, cfg, ids=("dev-a",))
+        await until(lambda: h.clients[0].welcome is not None and h.server.c.state == "waiting", 10)
+        await h.send({"type": "min_devices", "value": 1})
+        await until(lambda: len(h.ends) == 1, 30)
+        await h.send({"type": "new_run"})  # the next run keeps the dashboard's value
+        await until(lambda: len(h.ends) == 2, 30)
+        return h, await h.quit()
+
+    h, last = asyncio.run(main())
+    first, second = h.ends
+    assert first.stopped_by == second.stopped_by == "max_rounds"
+    changed = [e for e in events(first) if e["event"] == "min_devices"]
+    assert [(e["value"], e["was"]) for e in changed] == [(1, 2)]
+    snap = next(m for m in h.msgs if m["type"] == "snapshot")  # the second run's snapshot
+    assert snap["run"]["min_devices"] == 1
+    assert {e["device"] for e in events(second) if e["event"] == "result"} == {"dev-a"}
+
+
+def test_dashboard_raising_devices_needed_pauses_the_run(tmp_path):
+    cfg = replace(NET, min_devices=1, max_rounds=10_000)
+
+    async def main():
+        h = await Host().start(tmp_path, cfg, ids=("dev-a",))
+        await until(lambda: h.server.c.round >= 1, 30)
+        await h.send({"type": "min_devices", "value": 2})
+        await until(lambda: h.server.c.state == "paused", 30)
+        await h.send({"type": "stop", "force": False})
+        await until(lambda: len(h.ends) == 1, 30)
+        return h, await h.quit()
+
+    h, _ = asyncio.run(main())
+    ev = events(h.ends[0])
+    at = next(i for i, e in enumerate(ev) if e["event"] == "min_devices")
+    assert [e for e in ev[at:] if e["event"] == "paused"]
+    assert h.ends[0].stopped_by == "stop"
+
+
+def test_dashboard_devices_needed_refuses_bad_values(tmp_path):
+    async def main():
+        h = await Host().start(tmp_path, ids=("dev-a",))
+        await until(lambda: h.server.c.state == "waiting", 10)
+        for v in (0, -1, True, "3", 2.5, None):
+            await h.send({"type": "min_devices", "value": v})
+        await h.send({"type": "min_devices"})
+        await until(lambda: sum(1 for e in _events_in(h.server.c.log.dir) if e["event"] == "bad_message") == 7, 10)
+        c = h.server.c
+        await h.quit()
+        return c
+
+    c = asyncio.run(main())
+    assert c.cfg.min_devices == 2
+    assert not [e for e in _events_in(c.log.dir) if e["event"] == "min_devices"]

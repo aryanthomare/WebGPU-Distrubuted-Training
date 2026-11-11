@@ -285,3 +285,19 @@ test('async events build versions, not rounds', () => {
   for (const e of asyncRun().slice(0, 4)) { applyEvent(live, e); steps.push(live.devices.get('a')?.status); }
   assert.deepEqual(steps, [undefined, 'probing', 'probing', 'training']);
 });
+
+test('devices needed set from the dashboard updates the run and shows in the feed', () => {
+  const s = initialState({ run: RUN, devices: [], history: [] });
+  applyEvent(s, ev('paused', { round: 0, devices: ['a'], need: 2 }));
+  applyEvent(s, ev('min_devices', { round: 0, value: 1, was: 2 }));
+  assert.equal(s.run.min_devices, 1);
+  assert.deepEqual(s.feed.map((f) => f.text), ['devices needed: 1 (was 2)', 'waiting for devices (1 active, need 2)']);
+});
+
+test('the dashboard has a devices-needed control that sends min_devices', () => {
+  const html = readFileSync(new URL('../../dashboard/index.html', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('../../dashboard/app.js', import.meta.url), 'utf8');
+  assert.match(html, /<label[^>]*>[^<]*Devices needed[^<]*<input id="min-devices" type="number" min="1"/);
+  assert.match(html, /<button id="set-min-devices" type="button">Set<\/button>/);
+  assert.match(app, /type: 'min_devices', value/);
+});

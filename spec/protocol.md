@@ -204,6 +204,11 @@ Rejected uploads are logged as events.
   checkpoint in the same folder and run exactly `rounds` more rounds (an integer, 1 to 100000), with the
   target-accuracy stop off. Refused during a run, without a checkpoint, or with a bad `rounds`; a refusal is logged as
   `bad_message` while a run's log is open (after `done` the run's log is closed, so it just does nothing).
+- dashboard → host: **`min_devices`** `{"type": "min_devices", "value": 3}`: devices needed (an integer, 1 to 1000).
+  During a run it applies at once, logged as an event `min_devices` `{round, value, was}`: a waiting run starts once
+  that many devices are in; a running one pauses at the end of its round (async: stops handing out jobs) while fewer
+  are. An async run keeps the `buffer` it started with. The value also holds for the runs after this one until the host
+  quits (then the config's value is back). A bad `value` is refused as `bad_message`. `paused` events carry `need`.
 - When a run starts (`new_run` or `continue`), every dashboard receives a fresh **`snapshot`** for that run and rebuilds
   from it. `run` also carries `checkpoint` (the latest checkpoint's round, or `null`), so the page knows whether
   Continue is possible, and `config_max_rounds` (the config's own `max_rounds`, the default for Continue's rounds).

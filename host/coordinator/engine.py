@@ -4,7 +4,7 @@ SimDevice in-process, NetDevice over the network."""
 import asyncio
 import json
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import torch
@@ -16,7 +16,7 @@ from host.coordinator.sizing import chunk_rows, first_round, fit_timing
 from host.coordinator.strategy import Result, make_strategy
 from host.coordinator.verify import full_check, quick_check, verdict
 from host.data import SamplePool, split_train_test
-from host.experiments.config import RunConfig, optimizer_spec
+from host.experiments.config import RunConfig, buffer_size, optimizer_spec
 from host.experiments.runlog import RunLog, load_optimizer
 from host.exporter import export
 from host.models import MODELS
@@ -119,6 +119,14 @@ class Coordinator:
         """Finish the current round, then stop (also ends a wait for devices)."""
         self._stop = True
         self._set_state("stopping")
+        self._wake.set()
+
+    def set_min_devices(self, n: int) -> None:
+        """Devices needed, set from the dashboard: a waiting run starts once that many are in; a running one pauses
+        at the end of its round if fewer are. An async run keeps the buffer it started with."""
+        was = self.cfg.min_devices
+        self.cfg = replace(self.cfg, min_devices=n, buffer=buffer_size(self.cfg))
+        self.log.event("min_devices", round=self.round, value=n, was=was)
         self._wake.set()
 
     def join(self, device) -> None:
@@ -313,14 +321,14 @@ class Coordinator:
             if self.round >= cfg.max_rounds:
                 stopped_by = "max_rounds"
                 break
-            if len(self.active) < cfg.min_devices:
-                self.log.event("paused", round=self.round, devices=sorted(self.active))
+            if len(self.active) < self.cfg.min_devices:  # self.cfg: the dashboard can change it mid-run
+                self.log.event("paused", round=self.round, devices=sorted(self.active), need=self.cfg.min_devices)
                 if not self.wait_for_devices:  # in-process runs can't gain devices mid-run
                     stopped_by = "no_devices"
                     break
                 if not self._stop:
                     self._set_state("waiting" if self.round == 0 else "paused")
-                while len(self.active) < cfg.min_devices and not self._stop:
+                while len(self.active) < self.cfg.min_devices and not self._stop:
                     self._wake.clear()
                     await self._wake.wait()
                 if self._stop:

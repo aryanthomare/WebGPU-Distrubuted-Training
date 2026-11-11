@@ -187,4 +187,6 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   downloads (token chunks 4.2x smaller, weights 82-85% of raw), a weights cache within a memory budget the device
   reports, and in async mode the next job's data downloaded while the current job trains (88-96% of jobs).
   The weights cache rarely hits when `buffer` ≤ the device count (docs/benchmarks.md, "Network").
+- [x] Devices needed set from the dashboard (2026-11-11): a waiting run starts, a running one pauses; the value holds
+  for later runs until the host quits (spec/protocol.md, `min_devices`).
 - [ ] Async vs sync on the LAN (`configs/*-async.toml` against their sync configs), with the network timings.

@@ -8,6 +8,7 @@ const RECONNECT_MS = 2000;
 const $ = (sel) => document.querySelector(sel);
 let state = null, ws = null, connected = false, frame = 0;
 let lastT = null, lastArrival = 0; // host clock of the latest event, and when it arrived here (clocks may differ)
+let neededTyped = false; // the user is editing Devices needed: don't overwrite it until they set it
 let roundsTyped = false; // the user edited the Continue box: keep their value until the next run's snapshot
 let restartSent = false; // New run / Continue was sent: both stay disabled until the next run's snapshot
 
@@ -28,6 +29,7 @@ function connect() {
     if (msg.type === 'snapshot') { // also sent when a new run starts: the page rebuilds from it
       state = initialState(msg);
       roundsTyped = false;
+      neededTyped = false;
       restartSent = false;
       connected = true;
       const last = msg.history.at(-1);
@@ -138,6 +140,8 @@ function renderHeader() {
   $('#new-run').disabled = !connected || restartSent;
   $('#continue').disabled = restartSent;
   $('#continue-group').hidden = !(r.state === 'done' && r.checkpoint != null);
+  $('#set-min-devices').disabled = !connected;
+  if (!neededTyped) $('#min-devices').value = String(r.min_devices);
   if (!roundsTyped) $('#more-rounds').value = String(r.config_max_rounds ?? r.max_rounds);
 }
 
@@ -260,6 +264,20 @@ $('#continue').addEventListener('click', () => {
   restartSent = true;
   schedule();
 });
+$('#set-min-devices').addEventListener('click', () => {
+  const box = $('#min-devices');
+  const value = Number(box.value);
+  if (!Number.isInteger(value) || value < 1 || value > 1000) {
+    box.setCustomValidity('Enter a whole number of devices from 1 to 1000.');
+    box.reportValidity();
+    return;
+  }
+  box.setCustomValidity('');
+  send({ type: 'min_devices', value });
+  neededTyped = state?.run.state === 'done'; // mid-run the host's min_devices event confirms it; once done it applies to the next run
+  schedule();
+});
+$('#min-devices').addEventListener('input', () => { neededTyped = true; $('#min-devices').setCustomValidity(''); });
 $('#more-rounds').addEventListener('input', () => { roundsTyped = true; $('#more-rounds').setCustomValidity(''); });
 $('#join-qr').addEventListener('error', () => { $('#join-qr').hidden = true; });
 setInterval(() => { if (state && state.run.endedT == null) $('#run-elapsed').textContent = elapsed(); }, 1000);

@@ -275,9 +275,9 @@ class AsyncCoordinator(Coordinator):
                         other.cancel()
                     raise t.exception()
             running = [t for t in self._loops.values() if not t.done()]
-            if len(self.active) < cfg.min_devices:
+            if len(self.active) < self.cfg.min_devices:  # the dashboard can change it mid-run
                 if not paused:
-                    self.log.event("paused", round=self.round, devices=sorted(self.active))
+                    self.log.event("paused", round=self.round, devices=sorted(self.active), need=self.cfg.min_devices)
                     paused = True
                 if not self.wait_for_devices and not running:  # in-process runs can't gain devices mid-run
                     self._end = "no_devices"

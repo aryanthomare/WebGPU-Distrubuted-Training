@@ -40,6 +40,8 @@ async def run_until_quit(server, cfg: RunConfig, runs_root: Path, *, once: bool 
         nxt = await server.wait_next_run()
         if nxt is None:
             return summary
+        if server.min_devices is not None:  # set from a dashboard during an earlier run
+            cfg = replace(cfg, min_devices=server.min_devices)
         if nxt.kind == "new":
             c = make_coordinator(cfg, [], runs_root, wait_for_devices=True)
         else:  # resume the finished run for exactly nxt.rounds more rounds, without the target-accuracy stop

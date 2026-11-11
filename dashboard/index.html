@@ -68,7 +68,11 @@
   .continue { display: grid; gap: 6px; }
   .continue[hidden] { display: none; }
   .continue label { font-size: 12px; color: var(--muted); }
-  #more-rounds { width: 9ch; font: 13px var(--mono); padding: 3px 6px; border: 1px solid var(--rule); border-radius: 4px;
+  .needed { display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); }
+  #set-min-devices { font: 600 12px var(--display); padding: 3px 10px; border-radius: 4px; cursor: pointer;
+    border: 1px solid var(--accent); color: var(--accent); background: transparent; }
+  #set-min-devices:disabled { opacity: .45; cursor: default; }
+  #more-rounds, #min-devices { width: 9ch; font: 13px var(--mono); padding: 3px 6px; border: 1px solid var(--rule); border-radius: 4px;
     background: var(--panel); color: var(--ink); }
 
   /* columns */
@@ -185,6 +189,10 @@
     <div class="controls">
       <button id="stop" type="button" disabled>Stop after this round</button>
       <button id="new-run" type="button" disabled>New run</button>
+      <div class="needed">
+        <label>Devices needed <input id="min-devices" type="number" min="1" max="1000" step="1" inputmode="numeric"></label>
+        <button id="set-min-devices" type="button">Set</button>
+      </div>
       <div id="continue-group" class="continue" hidden>
         <button id="continue" type="button">Continue</button>
         <label>for <input id="more-rounds" type="number" min="1" max="100000" step="1" inputmode="numeric"> more rounds</label>

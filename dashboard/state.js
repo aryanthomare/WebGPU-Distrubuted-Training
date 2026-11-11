@@ -3,7 +3,7 @@
 
 export const FEED_MAX = 200;
 const FEED_KINDS = new Set(['joined', 'left', 'refused', 'dropped', 'paused', 'checkpoint', 'stop_requested',
-  'device_error', 'upload_rejected', 'run_end', 'verify']);
+  'device_error', 'upload_rejected', 'run_end', 'verify', 'min_devices']);
 
 function device(state, id) {
   if (!state.devices.has(id)) {
@@ -25,7 +25,8 @@ function feedText(state, e) {
     case 'left': return `${name(e.device)} left`;
     case 'refused': return `device refused (${e.reason})`;
     case 'dropped': return `${name(e.device)} dropped from ${e.job != null ? `job ${e.job}` : `round ${state.run.round}`} (${e.reason}, ${e.phase})`;
-    case 'paused': return `waiting for devices (${e.devices.length} active, need ${state.run.min_devices})`;
+    case 'paused': return `waiting for devices (${e.devices.length} active, need ${e.need ?? state.run.min_devices})`;
+    case 'min_devices': return `devices needed: ${e.value} (was ${e.was})`;
     case 'checkpoint': return `checkpoint at ${state.run.mode === 'async' ? 'version' : 'round'} ${e.round}`;
     case 'stop_requested': return `stop requested from the ${e.source}${e.force ? ' (force)' : ''}`;
     case 'device_error': return `${name(e.device)}: ${e.code}${e.message ? ` (${e.message})` : ''}`;
@@ -70,6 +71,9 @@ export function applyEvent(state, e) {
         Object.assign(state.run, { mode: 'async', buffer: e.buffer });
         state.host = { phase: 'async', of: e.buffer, waiting: new Set(), probed: new Set(), buffered: 0 };
       }
+      break;
+    case 'min_devices': // set from a dashboard
+      state.run.min_devices = e.value;
       break;
     case 'job_start':
       Object.assign(device(state, e.device), { status: 'probing', phaseT: e.t });
