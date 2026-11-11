@@ -50,12 +50,26 @@ the device-feature and accuracy problems.
 **Brings it back:** a model that needs dropout or batchnorm (likely the "more ops" sub-project).
 
 ## In-place ops removed at export (functionalization)
-**Idea:** let the exporter rewrite in-place ops (`add_`, `copy_`, `sub_`) into pure ones, so models whose traced
-backward uses them can run: SiLU, and transformer layers.
+Built 2026-11-10 with transformers: the exporter re-traces a step that has in-place ops through
+`torch.func.functionalize`, so SiLU and transformer layers export (assumptions.md, "Transformers").
 
-**Why it's parked:** the CNN step covers the common CNN activations without it (2026-11-09).
+## Optimizer state kept across rounds
+**Idea:** devices keep their AdamW/Muon state between rounds instead of starting it from zero, or the host averages
+the state like weights and sends it with them.
 
-**Brings it back:** a model with SiLU, or the first transformer.
+**Why it's parked:** starting from zero needs no protocol change, keeps live verification and replay exact, and
+doesn't triple transfer (assumptions.md, "Transformers"). Bias correction covers Adam's first steps.
+
+**Brings it back:** runs where short rounds make Adam restart too often to converge well (compare loss per step
+against one-device training), or a protocol change that already moves more state.
+
+## Random-offset training windows
+**Idea:** cut the token data at a random offset each epoch (or sample windows at any position, as nanoGPT does)
+instead of fixed non-overlapping windows, so the model sees every character at every position.
+
+**Why it's parked:** fixed windows keep a train/test split by window simple and leak-free, and replay exact.
+
+**Brings it back:** GPT runs that overfit the fixed windows, or a data pipeline that already samples per step.
 
 ## More CNN layers
 **Idea:** transposed convolution and upsampling (decoders, U-Nets), adaptive pooling to sizes other than 1,

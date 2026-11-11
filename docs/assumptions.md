@@ -179,6 +179,12 @@ When an assumption gets confirmed or overturned, move or edit it here.
     adjustment, for the 2-D weights of `nn.Linear` layers not shared with an embedding; AdamW for the rest).
     Betas, eps, momentum and weight decay are baked into the graph; `lr` stays a per-round input.
   - Not included: dropout (seeded random numbers), learning-rate schedules, gradient clipping, BatchNorm.
+  - **Built 2026-11-10:** the exporter keeps buffers as constants, re-traces steps with in-place ops through
+    functionalization, and swaps fused attention for plain ops (dropout in attention is refused). ~20 new kernels
+    cover the ops of nanoGPT, an SDPA block with GELU (tanh), `nn.TransformerEncoderLayer`, a SiLU MLP and bias-free
+    Linear layers; every node of those 4 traced graphs matches M3 on the GPU. Models: `nanogpt-baby`, `nanogpt-char`
+    (nanoGPT's settings, dropout 0, no biases) on tiny-Shakespeare characters in non-overlapping windows;
+    `python -m host.experiments.sample <run dir>` prints text from a run. Results in docs/benchmarks.md.
 - **Performance (user confirmed 2026-11-10;** design in `docs/superpowers/specs/2026-11-10-performance-design.md`).
   Everything happens in the device runtime when a graph loads; the graph format, protocol and encoding are unchanged.
   - **Target:** ≥ 400 GFLOP/s on the Apple M4 for the benchmark step (`bench_mlp` at 16,384 rows: the MLP half of

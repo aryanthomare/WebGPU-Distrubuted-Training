@@ -14,16 +14,24 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 **M2 Exporter**
 - Plan for growing the op set: each new model's trace lists the ops it needs; missing ones become new kernels
   with torch-generated expected outputs. (First 21 ops: see spike results in assumptions.md.)
-- Measure later: at what model size does a laptop or phone run out of GPU memory?
+- Measure later: at what model size does a laptop or phone run out of GPU memory? Data point: `nanogpt-char` at
+  batch 64 × 256 plans 4.1 GB (docs/benchmarks.md); the iPhone ran a 616 MB step.
 - **Convolution kernels are still direct** (one thread per output element; matmul is tiled since 2026-11-10).
   Convolution backward's weight gradient loops over every sample and position per weight. LeNet-5 on the RTX 5080
   gains only 1.4x from batch 8 to 64 because of it (docs/benchmarks.md). Tile it when a CNN's speed matters.
 - **Matmul tile size per GPU is untuned.** The 64x64 tile gives 6,811 GFLOP/s on the RTX 5080 and 1,114 on the
   M4 (target 400: met), 153 on the iPhone. Unmeasured on the Intel GPUs; the constants are at the top of
   `device/kernels/matrix.js`.
-- **Long steps and the Windows GPU watchdog.** The runtime still submits 64 steps per command buffer. With a
-  benchmark-sized step (32 ms on the RTX 5080, more on slower GPUs) that is seconds of work per submit; no device
-  loss was seen, but it is untested on slow GPUs. If one appears, submit fewer steps at a time for big graphs.
+- **Softmax is one thread per row.** In `nanogpt-char` the 6 attention softmaxes (256-wide rows) are the slowest
+  kernels, ~4.1 ms each, ~13% of a 189 ms step on the RTX 5080. A workgroup per row (shared-memory max and sum) would
+  cut that; longer contexts make it worse.
+- **`index_put` (embedding backward) scans every index for every output element.** Fine for 65 characters; a
+  50k-token vocabulary would make it slow. Sort or atomically accumulate when a big vocabulary arrives.
+- **Small transformers are kernel-bound:** `nanogpt-baby` runs 655 kernels for 4 GFLOP per step (864 GFLOP/s).
+  Fusing more (layer norm, AdamW's update chain per tensor) would help small models most.
+- **Long steps and the Windows GPU watchdog.** Steps per command buffer now shrink with the graph's kernel count
+  (`stepsPerSubmit`: 64 for small graphs, 1 for graphs of 8,192+ kernels), but a single long step (a big model on a
+  slow GPU) is still one submit. Untested on slow GPUs; if a device is lost, split a step across submits.
 - Check once running: how much does Chrome slow a worker's WebGPU work when its tab is hidden? (Sizing absorbs it either way.)
 - Mac dev setup needs Node 20+ (brew node@20 is keg-only: add its bin to PATH), Google Chrome, and a `.venv` with torch 2.13.0 + numpy + aiohttp + cryptography + pytest (Homebrew Python refuses system pip installs, PEP 668).
 

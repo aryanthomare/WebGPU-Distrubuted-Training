@@ -51,3 +51,42 @@ Rows to reach the target accuracy, two simulated devices, about 9,700 rows per d
 
 Decision: `configs/lenet5-lan.toml` moves to batch 32, lr 0.4 (fewer rows and faster per row). `configs/mnist-lan.toml`
 stays at batch 8: batch 32 needs a third more rows, and that model's LAN rounds were limited by downloads, not the GPU.
+
+## nanoGPT (RTX 5080, 2026-11-10)
+
+Graphs as their LAN configs train them (AdamW in the graph): `python -m scripts.make_bench nanogpt-baby 12` and
+`nanogpt-char 64`, then `npm run bench -- --graph <file>`. Score counts `mm`/`addmm`/`bmm` operations.
+
+| Model | Batch × context | Weights | ms/step | GFLOP/s | GFLOP/step | Kernels/step | GPU memory | Load |
+|---|---|---|---|---|---|---|---|---|
+| `nanogpt-baby` (4 layers, 128 wide) | 12 × 64 | ~0.8M | 4.59 | 864 | 3.96 | 655 | 58 MB | 2.2 s |
+| `nanogpt-char` (6 layers, 384 wide) | 64 × 256 | ~10.7M | 188.88 | 6,153 | 1,162 | 939 | 4,097 MB | 2.2 s |
+
+`nanogpt-char` runs at the MLP benchmark's speed: its time is in big matmuls, plus the 6 attention softmaxes
+(64 × 6 heads × 256 rows of 256), the slowest kernels at ~4.1 ms each (one thread per row; ~13% of the step).
+`nanogpt-baby` is too small to fill the GPU: 655 kernels for 4 GFLOP, so per-kernel cost dominates.
+At 4.1 GB, `nanogpt-char` at batch 64 won't fit phones (the iPhone handled 616 MB); a smaller batch per device
+would (future.md, "Variable batch size per device").
+
+### Simulated training (M3 on the host CPU, 2 devices, ~100 steps per device per round)
+
+`configs/nanogpt-baby-lan.toml` settings (batch 12, lr 1e-3, beta2 0.99, weight decay 0.1) with timing override, to
+`target_loss` 2.0. All quick, join and periodic checks passed.
+
+| Optimizer | Rounds | Device steps | Test loss per round |
+|---|---|---|---|
+| AdamW | 11 | 2,134 | 2.563, 2.462, 2.394, 2.342, 2.266, 2.199, 2.136, 2.082, 2.040, 2.001, **1.960** |
+| Muon (+ AdamW for the rest) | **7** | **1,358** | 2.497, 2.379, 2.298, 2.214, 2.110, 2.018, **1.924** |
+
+Muon reached the target in 36% fewer steps. 300 characters sampled from the Muon run (seed 0):
+
+```
+Thy forks it whonlter?
+HEN meardy youd I tleteent comue you fray
+Thre hath good beielssseans, in
+Welathou por it permances is riforr non my fattere
+Lun you for if Iis hith and to I nose weer
+Rink. So I fend, ithis wilk moon not say,
+in come dengeom with binked thou, mightinkbony;
+Marst git sto my ha
+```

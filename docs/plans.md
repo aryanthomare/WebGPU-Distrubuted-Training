@@ -114,6 +114,7 @@ fixtures/  exported graphs + expected outputs shared by Python and JS tests
    (uint8 chunks, ~47 MB for the full training set per epoch), which puts M10 and bulk transfer under real load.
    Built as "CNNs" (2026-11-09): multi-output graph nodes plus the kernels for common CNN building blocks.
 3. **More ops.** layernorm, attention, Adam (Adam is just more ops in the graph), toward bigger models.
+   Built as "Transformers" (2026-11-10). Still not built: dropout, BatchNorm, learning-rate schedules, clipping.
    What each model family needs beyond one kernel per new op (traced 2026-11-09):
    - **BatchNorm:** buffers (state carried between steps that isn't a weight), a graph role next to params.
    - **Dropout:** seeded random ops, so M3 replays the device's random numbers exactly.
@@ -172,3 +173,9 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   GPU buffers shared between values never needed together, a tiled matmul that reads transposed operands in place,
   element-wise chains fused into one kernel, and a device's first chunk sized from the probe's GPU time.
   RTX 5080: 1,808 to 6,811 GFLOP/s on the benchmark. Apple M4: 1,114 GFLOP/s (target ≥ 400: met).
+- [x] Transformers (sub-project 3, 2026-11-10): graph version 3 (constants and optimizer state), AdamW and Muon in
+  the graph, functionalization, plain attention in place of fused SDPA, ~20 new kernels (embedding and its backward,
+  layer norm, softmax, batched matmul, split, select, arange, logic and math ops), all checked on 4 real traced
+  transformer graphs against M3. nanoGPT models on tiny-Shakespeare (`configs/nanogpt-baby-lan.toml`,
+  `configs/nanogpt-char-lan.toml`); full checks measure the share of a round's update that differs. Simulated
+  `nanogpt-baby` reaches test loss 2.0 in 7 rounds with Muon, 11 with AdamW. RTX 5080: `nanogpt-char` at 189 ms/step.
