@@ -51,6 +51,7 @@ class NetDevice:
         budget = hello.get("cache_bytes")  # what the device will keep between jobs (protocol.md, "Weights cache")
         self.cache_bytes = budget if type(budget) is int and budget >= 0 else 0
         self._pre: dict | None = None  # the job this connection was sent a prefetch for: its encoded ids and sizes
+        self._probed: int | None = None  # the job whose probe went out last
         self._cached_wid: str | None = None  # the weights this connection's device holds, by the shared rule
         self.accepts_zstd = False  # from the WebSocket handshake's Accept-Encoding (server.py)
         self._graph_sent = False  # the device keeps its compiled graph across runs: its size counts once per connection
@@ -76,6 +77,7 @@ class NetDevice:
 
     async def probe(self, rnd: int, ir: dict, weights: dict, batch: dict, hyper: dict) -> ProbeResult:
         self._uploads.clear()
+        self._probed = rnd  # a prefetch for this job that lands from now on is not sent
         w = encode_tensor_set(weights, shuffle=True)
         wid = await self.store.put_async(w, rnd)
         pre = self._pre if self._pre and self._pre["round"] == rnd else None  # the device fetched it already
@@ -137,7 +139,7 @@ class NetDevice:
         encoded = [encode_tensor_set(p, shuffle=True) for p in split_chunk(chunk, _rows(batch))]
         bid = await self.store.put_async(b, rnd)
         cids = [await self.store.put_async(p, rnd) for p in encoded]
-        if not self.alive:
+        if not self.alive or self._probed == rnd:  # gone, or the job started first: it fetched its own data
             return
         self._pre = {"round": rnd, "batch": (bid, len(b)), "parts": (cids, list(map(len, encoded)))}
         self._sent(rnd, "prefetch", {"batch": len(b), "chunk": len(encoded[0])}, [bid, cids[0]])

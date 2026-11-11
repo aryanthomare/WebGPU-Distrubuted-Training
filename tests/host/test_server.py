@@ -312,3 +312,64 @@ def test_prefetched_data_is_not_fetched_twice(tmp_path):  # network design, sect
         assert cl.wire == counted, (cl.device_id, cl.wire, counted)  # the host's byte count is what was downloaded
     assert [e for e in ev if e["event"] == "sent" and e.get("prefetched")]
     assert compare(s.run_dir)["max_rel_err"] == 0.0
+
+
+def test_a_new_run_starts_with_no_prefetch_left_over(tmp_path):  # final review C1
+    """Job numbers restart at 1 in the next run: a prefetch the last run left behind must not stand in for a job's
+    data (the device would train on the old run's samples, or fail to download them)."""
+    from host.coordinator.async_engine import make_coordinator
+
+    async def main():
+        c, server, base = await start(ASYNC, tmp_path)
+        clients = [NetClient(base.rstrip("/"), d, cache_bytes=10**9, stay=True) for d in ("dev-a", "dev-b")]
+        tasks = [asyncio.create_task(cl.run()) for cl in clients]
+        await until(lambda: len(c.active) == 2)
+        await c.run_async()
+        devs = list(server.wgdt.by_id.values())
+        before = [d._pre for d in devs]
+        server.wgdt.attach(make_coordinator(ASYNC, [], tmp_path, wait_for_devices=True))
+        after = [d._pre for d in devs]
+        server.wgdt.c.log.close()
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await server.close()
+        return before, after
+
+    before, after = asyncio.run(main())
+    assert any(before), "the first run left no prefetch behind: the test doesn't exercise the bug"
+    assert after == [None] * len(after)
+
+
+def test_a_prefetch_for_a_job_already_probed_is_not_sent(tmp_path):  # final review I1
+    from host.coordinator.netdevice import NetDevice
+    from host.coordinator.store import ObjectStore
+
+    class Ws:
+        def __init__(self):
+            self.sent = []
+
+        async def send_json(self, m):
+            self.sent.append(m)
+
+    class Log:
+        def __init__(self):
+            self.ev = []
+
+        def event(self, kind, **kw):
+            self.ev.append({"event": kind, **kw})
+
+    async def main():
+        ws, log = Ws(), Log()
+        d = NetDevice("dev-a", "a", {}, ws, ObjectStore(), "g", log)
+        d._graph_sent = True
+        batch = {"x": torch.ones(2, 3), "y": torch.zeros(2, dtype=torch.int32)}
+        probe = asyncio.create_task(d.probe(5, {}, {"w": torch.ones(4)}, batch, {"lr": 0.1}))
+        await until(lambda: ws.sent)  # the probe for job 5 is out
+        await d.prefetch(5, batch, batch)  # and its prefetch lands only now (the previous job ended early)
+        probe.cancel()
+        return ws.sent, log.ev
+
+    sent, ev = asyncio.run(main())
+    assert [m["type"] for m in sent] == ["probe"]
+    assert [e["what"] for e in ev if e["event"] == "sent"] == ["probe"]  # the batch is counted once

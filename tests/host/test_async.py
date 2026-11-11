@@ -409,3 +409,16 @@ def test_dropped_device_cancels_its_reservation(tmp_path):
 def test_sim_devices_without_prefetch_are_unchanged(tmp_path):
     c, s, ev = run(P, [dev("a"), dev("b")], tmp_path)
     assert of(ev, "reserved") == [] and s.stopped_by == "max_rounds"
+
+
+class SlowPrefetching(Prefetching):
+    async def prefetch(self, job, batch, chunk):
+        await asyncio.sleep(1000)  # still on its way when the run ends
+        await super().prefetch(job, batch, chunk)
+
+
+def test_prefetches_still_on_their_way_end_with_the_run(tmp_path):  # final review C1
+    """A prefetch finishing after the run would write into the next run's store and log."""
+    c, s, ev = run(P, [dev("a", cls=SlowPrefetching), dev("b", cls=SlowPrefetching)], tmp_path)
+    assert of(ev, "reserved")
+    assert not c._sending

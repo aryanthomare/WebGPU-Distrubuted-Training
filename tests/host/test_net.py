@@ -150,6 +150,7 @@ def test_obj_serves_zstd_gzip_or_raw(tmp_path):
                 for enc in ("gzip, deflate, br, zstd", "gzip, deflate", "identity"):
                     async with http.get(base + "obj/" + cid, headers={"Accept-Encoding": enc}) as r:
                         got[what, enc] = (r.headers.get("Content-Encoding"), await r.read())
+                        assert r.headers.get("Vary") == "Accept-Encoding"  # final review I2: two encodings, one URL
         c.stop()
         await c.run_async()
         await server.close()

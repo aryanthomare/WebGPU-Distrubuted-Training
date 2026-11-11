@@ -103,6 +103,7 @@ class Server:
         coordinator.on_state = self._on_state
         for dev in list(self.by_id.values()):
             dev.log, dev.store, dev.graph_id = coordinator.log, self.store, self.graph_id
+            dev._pre = None  # job numbers restart: the last run's prefetch is for no job of this one
             if dev.alive:
                 coordinator.join(dev)
         snapshot = self._snapshot()
@@ -273,7 +274,7 @@ class Server:
         data = self.store.get(cid)
         if data is None:
             raise web.HTTPNotFound()
-        headers = {"Cache-Control": "public, max-age=31536000, immutable"}
+        headers = {"Cache-Control": "public, max-age=31536000, immutable", "Vary": "Accept-Encoding"}
         accepts = request.headers.get("Accept-Encoding", "")
         gz, zst = self.store.get_gzip(cid), self.store.get_zstd(cid)
         if zst is not None and "zstd" in accepts:

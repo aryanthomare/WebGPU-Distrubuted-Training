@@ -297,6 +297,9 @@ class AsyncCoordinator(Coordinator):
                     t.cancel()
                 raise
         await asyncio.gather(*self._loops.values())  # jobs in flight finish (each under its deadline)
+        for t in self._sending:  # prefetches for jobs that won't run: done before the next run reuses the devices
+            t.cancel()
+        await asyncio.gather(*self._sending, return_exceptions=True)
         if self._end in ("stop", "no_devices"):
             await self._apply(force=True)
         else:
