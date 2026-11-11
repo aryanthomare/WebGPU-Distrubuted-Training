@@ -1,5 +1,6 @@
 // Page side of `npm run bench`: load a benchmark graph (fixtures/bench/, from scripts/make_bench.py), train a few
 // steps on random weights and batches, and report speed. Speed doesn't depend on the values, so nothing is downloaded.
+import { timeCandidates } from '../autotune.js';
 import { DTYPES } from '../encoding.js';
 import { getDevice } from '../gpu.js';
 import { loadGraph } from '../runtime.js';
@@ -15,12 +16,59 @@ function randomTensor(dtype, shape, classes, fill = null) {
   return { dtype, shape, data };
 }
 
+const OPTIMIZER = 'optimizer (writes params/state)';
+
+/** The by-op table as lines: ms per step, share of the step, kernel count, op. */
+export function byOpLines(rows, stepMs) {
+  if (!rows.length) return [];
+  const sum = rows.reduce((a, o) => a + o.ms, 0);
+  return [`time per step by op (each op's kernels timed together; sum ${sum.toFixed(2)} of ${stepMs.toFixed(2)} ms/step):`,
+    ...rows.map((o) => `${o.ms.toFixed(3).padStart(9)} ms ${(100 * o.ms / stepMs).toFixed(1).padStart(5)}%  ${String(o.n).padStart(4)} x ${o.op}`)];
+}
+
+/**
+ * A step's kernels grouped by short op name (aten.mm.default -> mm; a fused chain counts as its last op), with the
+ * kernels that write a new param or optimizer state value (`updates`: their labels) grouped as the optimizer.
+ * @returns Map<group, steps in step order>, groups in order of first appearance
+ */
+export function groupSteps(steps, updates) {
+  const groups = new Map();
+  for (const s of steps) {
+    const key = updates.has(s.label) ? OPTIMIZER : s.op.replace(/^aten\./, '').replace(/\.(default|Tensor|Scalar|int|dims)$/, '');
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(s);
+  }
+  return groups;
+}
+
+/**
+ * GPU time per step of each group's kernels, each group timed alone in one submit (in step order, on whatever the
+ * buffers hold: speed doesn't depend on the values), as a slope (autotune.js), so a 1 ms timer still resolves it.
+ * @returns [{ op, n, ms }], largest first
+ */
+async function timeByOp(device, rt) {
+  const updates = new Set(rt.ir.outputs.filter((o) => o.role === 'param' || o.role === 'state').map((o) => o.ref));
+  const rows = [];
+  for (const [op, steps] of groupSteps(rt.steps, updates)) {
+    const encode = (pass) => {
+      for (const s of steps) {
+        pass.setPipeline(s.pipeline);
+        pass.setBindGroup(0, s.bindGroup);
+        pass.dispatchWorkgroups(...s.workgroups);
+      }
+    };
+    const { g } = await timeCandidates(device, { g: encode }, Math.max(2, Math.floor(8192 / steps.length)));
+    rows.push({ op, n: steps.length, ms: g });
+  }
+  return rows.sort((a, b) => b.ms - a.ms);
+}
+
 /** @returns { stepMs, gflops, flops, kernels, plannedBytes, valueBytes, loadMs, top: [{ label, op, ms }] } */
 /** The matmul kernel chosen for this device (runtime option matmul 'auto'), as lines. */
 export const choiceLines = (c) => (c ? [c.ms ? `matmul kernel: ${c.kernel} (kernels of a step: tiled ${c.ms.tiled.toFixed(2)} ms, reg8 ${c.ms.reg8.toFixed(2)} ms)`
   : `matmul kernel: ${c.kernel} (reg8 did not compile)`] : []);
 
-export async function bench({ graph, steps = 4, perKernel = true, topN = 12, options = {} }) {
+export async function bench({ graph, steps = 4, perKernel = true, byOp = true, topN = 12, options = {} }) {
   const res = await fetch(`/fixtures/bench/${encodeURIComponent(graph)}`);
   // a missing graph is a 404 page, which Safari's res.json() reports only as "did not match the expected pattern"
   if (!res.ok) throw new Error(`graph ${JSON.stringify(graph)}: HTTP ${res.status} (make it on the host: python -m scripts.make_bench)`);
@@ -49,6 +97,7 @@ export async function bench({ graph, steps = 4, perKernel = true, topN = 12, opt
       flops += 2 * numelOf(n.out.shape) * k;
     }
 
+    const ops = byOp ? await timeByOp(device, rt) : [];
     const top = [];
     if (perKernel) {
       const time = async (s, reps) => {
@@ -70,7 +119,7 @@ export async function bench({ graph, steps = 4, perKernel = true, topN = 12, opt
     }
     return { stepMs, gflops: flops / (stepMs / 1000) / 1e9, flops, kernels: rt.steps.length, loadMs,
       plannedBytes: rt.plannedBytes ?? null, valueBytes: rt.valueBytes ?? null, losses: r.losses,
-      matmulChoice: rt.matmulChoice,
+      matmulChoice: rt.matmulChoice, byOp: ops,
       kernelMs: top.reduce((a, t) => a + t.ms, 0), top: top.slice(0, topN) };
   } finally {
     rt.destroy();

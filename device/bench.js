@@ -1,7 +1,7 @@
 // `npm run bench -- [--graph bench_mlp_b16384.json] [--steps 4] [--no-kernels] [--top 12] [--no-fuse] [--matmul tiled|reg8] [--headed]`
 // Trains a benchmark graph in Chrome and prints the step time, the score (matmul GFLOP/s) and the slowest kernels.
 // Make the graph first, from the repo root: python -m scripts.make_bench bench_mlp 16384
-import { choiceLines } from './bench/page.js';
+import { byOpLines, choiceLines } from './bench/page.js';
 import { closeBrowser, evaluate } from './tests/browser.js';
 
 const args = process.argv.slice(2);
@@ -16,7 +16,7 @@ try {
   console.log(`${config.graph}: ${r.stepMs.toFixed(2)} ms/step, ${r.gflops.toFixed(1)} GFLOP/s (${(r.flops / 1e9).toFixed(2)} GFLOP/step)`);
   console.log(`kernels/step ${r.kernels}, load ${r.loadMs.toFixed(0)} ms, GPU memory planned ${mb(r.plannedBytes)} of ${mb(r.valueBytes)} (all values)`);
   if (!r.losses.every(Number.isFinite)) console.log(`warning: non-finite losses ${r.losses}`);
-  for (const line of choiceLines(r.matmulChoice)) console.log(line);
+  for (const line of [...choiceLines(r.matmulChoice), ...byOpLines(r.byOp, r.stepMs)]) console.log(line);
   if (r.top.length) {
     console.log(`slowest kernels, run alone (sum of all ${r.kernelMs.toFixed(2)} ms):`);
     for (const t of r.top) console.log(`  ${t.ms.toFixed(3).padStart(9)} ms  ${t.label.padEnd(16)} ${t.op}`);
