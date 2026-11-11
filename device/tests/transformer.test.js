@@ -52,14 +52,16 @@ test('softmax: a row masked to one entry, and huge logits', async () => {
   close(got, [0, 0, 1, 0, 1 / (2 + e), 1 / (2 + e), 0, e / (2 + e)], 'softmax');
 });
 
-test('bmm: sizes off the tile, every transposed-operand combination', async () => {
-  for (const [B, M, K, N] of [[3, 5, 7, 9], [2, 65, 17, 130], [1, 1, 1, 1]]) {
-    for (const [ta, tb] of [[false, false], [true, false], [false, true], [true, true]]) {
-      const err = await inPage('bmmCase', { B, M, K, N, ta, tb });
-      assert.ok(err <= 1e-5, `bmm ${B}x${M}x${K}x${N} ta=${ta} tb=${tb}: error ${err}`);
+for (const matmul of ['tiled', 'reg8']) {
+  test(`bmm (${matmul}): sizes off the tile, every transposed-operand combination`, async () => {
+    for (const [B, M, K, N] of [[3, 5, 7, 9], [2, 65, 17, 130], [1, 1, 1, 1]]) {
+      for (const [ta, tb] of [[false, false], [true, false], [false, true], [true, true]]) {
+        const err = await inPage('bmmCase', { B, M, K, N, ta, tb, matmul });
+        assert.ok(err <= 1e-5, `bmm ${B}x${M}x${K}x${N} ta=${ta} tb=${tb}: error ${err}`);
+      }
     }
-  }
-});
+  });
+}
 
 test('embedding looks rows up by index', async () => {
   const got = await inPage('runSynthetic', 'aten.embedding.default', [ref('w'), ref('i')], f32([2, 2, 2]),

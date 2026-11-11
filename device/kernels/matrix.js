@@ -1,32 +1,19 @@
-// Matrix multiply, tiled: a workgroup of 16x16 threads computes one 64x64 tile of the output, each thread 4x4 of
-// it. The inner dimension K is walked in blocks of 16: the threads copy a 64x16 piece of `a` and a 16x64 piece of `b`
-// into workgroup memory together, then multiply from there, so each value read from GPU memory is used 64 times.
+// Matrix multiply: a workgroup computes one 64x64 tile of the output. The inner dimension K is walked in blocks of
+// 16: the threads copy a 64x16 piece of `a` and a 16x64 piece of `b` into workgroup memory together, then multiply
+// from there, so each value read from GPU memory is used 64 times. Two kernels (the node's `matmul`, set by the
+// runtime per shape, autotune.js): `tiled` (16x16 threads, 4x4 outputs each; the default) and `reg8` (8x8 threads,
+// 8x8 outputs each, reading workgroup memory as vec4: faster on some shapes and devices, slower on others).
 // An operand marked `t` (lower.js) is stored transposed and read in place, with no copy. bmm runs one grid of tiles
 // per batch entry (workgroup_id.z).
 import { bindings, broadcastIndex, checkKwargs, numel } from './wgsl.js';
 
 const TILE = 64, KBLOCK = 16; // 2 * TILE * KBLOCK f32 of workgroup memory = 8 KB (the default limit is 16 KB)
-const SIDE = 16, PER = TILE / SIDE; // threads per side of the workgroup; outputs per thread per side (vec4f: 4)
+const SIDE = 16, PER = TILE / SIDE; // tiled: threads per side of the workgroup; outputs per thread per side (vec4f: 4)
+const range = (n) => Array.from({ length: n }, (_, i) => i);
 
-/** out[(B,) M, N] = (bias broadcast to [M,N] +) a[(B,) M, K] @ b[(B,) K, N]. */
-function tiled(node, metaOf, a, b, bias) {
-  const batched = node.out.shape.length === 3;
-  const [B, M, N] = batched ? node.out.shape : [1, ...node.out.shape];
-  const mat = (shape) => shape.slice(-2), swap = ([r, c]) => [c, r];
-  const aShape = mat(metaOf(a.ref).shape), bShape = mat(metaOf(b.ref).shape);
-  const K = a.t ? aShape[0] : aShape[1];
-  const want = JSON.stringify([[M, K], [K, N]]);
-  const have = JSON.stringify([a.t ? swap(aShape) : aShape, b.t ? swap(bShape) : bShape]);
-  if (batched && (metaOf(a.ref).shape[0] !== B || metaOf(b.ref).shape[0] !== B)) {
-    throw new Error(`${node.name} (${node.op}): batch sizes differ`);
-  }
-  if (want !== have) throw new Error(`${node.name} (${node.op}): operand shapes ${have} do not give ${JSON.stringify(node.out.shape)}`);
-  const refs = bias ? [bias.ref, a.ref, b.ref] : [a.ref, b.ref];
-  const ia = bias ? 1 : 0, ib = ia + 1;
-  const aAt = `q * ${M * K}u + ${a.t ? `k * ${M}u + m` : `m * ${K}u + k`}`;
-  const bAt = `q * ${K * N}u + ${b.t ? `n * ${K}u + k` : `k * ${N}u + n`}`;
-  const biasTerm = bias ? `in0[${broadcastIndex(node.out.shape, metaOf(bias.ref).shape)}] + ` : '';
-  const code = `${bindings(refs.map(metaOf), node.out)}
+/** tiled: 16x16 threads, each 4x4 outputs (one vec4 accumulator per row). */
+function tiledCode({ head, M, N, K, ia, ib, aAt, bAt, store }) {
+  return `${head}
 var<workgroup> ta: array<f32, ${TILE * KBLOCK}>; // [row in tile][k in block]
 var<workgroup> tb: array<f32, ${KBLOCK * TILE}>; // [k in block][column in tile]
 @compute @workgroup_size(${SIDE}, ${SIDE})
@@ -64,16 +51,89 @@ fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: ve
   }
   for (var j = 0u; j < ${PER}u; j++) {
     for (var c = 0u; c < ${PER}u; c++) {
-      let m = m0 + lid.y * ${PER}u + j;
-      let n = n0 + lid.x * ${PER}u + c;
-      if (m < ${M}u && n < ${N}u) {
-        let i = q * ${M * N}u + m * ${N}u + n;
-        out[i] = ${biasTerm}acc[j][c];
-      }
+${store(`m0 + lid.y * ${PER}u + j`, `n0 + lid.x * ${PER}u + c`, 'acc[j][c]')}
     }
   }
 }
 `;
+}
+
+/**
+ * reg8: 8x8 threads, each 8x8 outputs in 16 vec4 accumulators (acc<row>_<half>), the inner block unrolled. Workgroup
+ * memory is [k in block][64 rows or columns] as vec4, so one read gives a thread 4 rows of `a` or 4 columns of `b`.
+ */
+function reg8Code({ head, M, N, K, ia, ib, aAt, bAt, store }) {
+  const W = TILE / 4; // vec4s per k row of a piece
+  const acc = range(8).flatMap((r) => range(2).map((h) => `acc${r}_${h}`));
+  const inner = `    for (var kk = 0u; kk < ${KBLOCK}u; kk++) {
+      let a0 = ta[kk * ${W}u + lid.y * 2u]; let a1 = ta[kk * ${W}u + lid.y * 2u + 1u];
+      let b0 = tb[kk * ${W}u + lid.x * 2u]; let b1 = tb[kk * ${W}u + lid.x * 2u + 1u];
+${range(8).map((r) => { const a = `${r < 4 ? 'a0' : 'a1'}.${'xyzw'[r % 4]}`; return `      acc${r}_0 += ${a} * b0; acc${r}_1 += ${a} * b1;`; }).join('\n')}
+    }`;
+  const writes = range(8).flatMap((r) => range(2).flatMap((h) => range(4).map((c) =>
+    store(`m0 + lid.y * 8u + ${r}u`, `n0 + lid.x * 8u + ${h * 4 + c}u`, `acc${r}_${h}[${c}]`)))).join('\n');
+  return `${head}
+var<workgroup> ta: array<vec4f, ${KBLOCK * W}>; // [k in block][row in tile / 4]
+var<workgroup> tb: array<vec4f, ${KBLOCK * W}>; // [k in block][column in tile / 4]
+@compute @workgroup_size(8, 8)
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u,
+        @builtin(local_invocation_index) li: u32) {
+  let q = wid.z; // batch entry
+  let m0 = wid.y * ${TILE}u;
+  let n0 = wid.x * ${TILE}u;
+${acc.map((a) => `  var ${a} = vec4f(0.0);`).join('\n')}
+  for (var k0 = 0u; k0 < ${K}u; k0 += ${KBLOCK}u) {
+    for (var s = 0u; s < ${KBLOCK}u; s++) { // thread li loads row (column) li of each piece; past an edge, zero
+      {
+        let m = m0 + li;
+        let k = k0 + s;
+        var v = 0.0;
+        if (m < ${M}u && k < ${K}u) { v = in${ia}[${aAt}]; }
+        ta[s * ${W}u + li / 4u][li % 4u] = v;
+      }
+      {
+        let n = n0 + li;
+        let k = k0 + s;
+        var v = 0.0;
+        if (n < ${N}u && k < ${K}u) { v = in${ib}[${bAt}]; }
+        tb[s * ${W}u + li / 4u][li % 4u] = v;
+      }
+    }
+    workgroupBarrier();
+${inner}
+    workgroupBarrier();
+  }
+${writes}
+}
+`;
+}
+
+const CODE = { tiled: tiledCode, reg8: reg8Code };
+
+/** out[(B,) M, N] = (bias broadcast to [M,N] +) a[(B,) M, K] @ b[(B,) K, N], with the node's kernel (default tiled). */
+function matmul(node, metaOf, a, b, bias) {
+  const kernel = node.matmul ?? 'tiled';
+  if (!(kernel in CODE)) throw new Error(`${node.name} (${node.op}): unknown matmul kernel ${JSON.stringify(kernel)}`);
+  const batched = node.out.shape.length === 3;
+  const [B, M, N] = batched ? node.out.shape : [1, ...node.out.shape];
+  const mat = (shape) => shape.slice(-2), swap = ([r, c]) => [c, r];
+  const aShape = mat(metaOf(a.ref).shape), bShape = mat(metaOf(b.ref).shape);
+  const K = a.t ? aShape[0] : aShape[1];
+  const want = JSON.stringify([[M, K], [K, N]]);
+  const have = JSON.stringify([a.t ? swap(aShape) : aShape, b.t ? swap(bShape) : bShape]);
+  if (batched && (metaOf(a.ref).shape[0] !== B || metaOf(b.ref).shape[0] !== B)) {
+    throw new Error(`${node.name} (${node.op}): batch sizes differ`);
+  }
+  if (want !== have) throw new Error(`${node.name} (${node.op}): operand shapes ${have} do not give ${JSON.stringify(node.out.shape)}`);
+  const refs = bias ? [bias.ref, a.ref, b.ref] : [a.ref, b.ref];
+  const ia = bias ? 1 : 0, ib = ia + 1;
+  const aAt = `q * ${M * K}u + ${a.t ? `k * ${M}u + m` : `m * ${K}u + k`}`;
+  const bAt = `q * ${K * N}u + ${b.t ? `n * ${K}u + k` : `k * ${N}u + n`}`;
+  const biasTerm = bias ? `in0[${broadcastIndex(node.out.shape, metaOf(bias.ref).shape)}] + ` : '';
+  /** Write one output (m, n): skipped past the matrix's edge. */
+  const store = (m, n, value) => `  { let m = ${m}; let n = ${n};
+    if (m < ${M}u && n < ${N}u) { let i = q * ${M * N}u + m * ${N}u + n; out[i] = ${biasTerm}${value}; } }`;
+  const code = CODE[kernel]({ head: bindings(refs.map(metaOf), node.out), M, N, K, ia, ib, aAt, bAt, store });
   if (Math.ceil(N / TILE) > 65535 || Math.ceil(M / TILE) > 65535 || B > 65535) {
     throw new Error(`${node.name} (${node.op}): too large for one dispatch (${JSON.stringify(node.out.shape)})`);
   }
@@ -84,7 +144,7 @@ fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: ve
 function mm(node, metaOf) {
   checkKwargs(node);
   const [a, b] = node.args;
-  return tiled(node, metaOf, a, b, null);
+  return matmul(node, metaOf, a, b, null);
 }
 
 /** addmm(bias, a[M,K], b[K,N]) -> bias + a @ b, bias broadcast to [M,N]. Only beta = alpha = 1. */
@@ -93,14 +153,14 @@ function addmm(node, metaOf) {
   const [bias, a, b] = node.args;
   const { beta = 1, alpha = 1 } = node.kwargs;
   if (beta !== 1 || alpha !== 1) throw new Error(`${node.name}: addmm with beta=${beta}, alpha=${alpha} is unsupported`);
-  return tiled(node, metaOf, a, b, bias);
+  return matmul(node, metaOf, a, b, bias);
 }
 
 /** bmm(a[B,M,K], b[B,K,N]) -> [B,M,N] */
 function bmm(node, metaOf) {
   checkKwargs(node);
   const [a, b] = node.args;
-  return tiled(node, metaOf, a, b, null);
+  return matmul(node, metaOf, a, b, null);
 }
 
 export const MATRIX = {

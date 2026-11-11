@@ -97,11 +97,13 @@ function verifyWeights(got, want, label, out) {
   for (const n of names) if (got.has(n)) verifyClose(got.get(n).data, want.get(n).data, `${label} ${n}`, out);
 }
 
-/** Run a named training scenario on a fresh runtime; returns plain JSON for Node. */
-export async function runtimeScenario(name, fixture = 'spiral_mlp') {
+/** Run a named training scenario on a fresh runtime (`options`: loadGraph's); returns plain JSON for Node. */
+export async function runtimeScenario(name, fixture = 'spiral_mlp', options = {}) {
   const { loadGraph } = await import('../runtime.js');
   const { ir, expected, sets } = await loadSpiralFixture(fixture);
-  const rt = await loadGraph(await getDevice(), ir);
+  const rt = await loadGraph(await getDevice(), ir, options);
+  const MATMULS = ['aten.mm.default', 'aten.addmm.default', 'aten.bmm.default'];
+  const matmul = { choices: rt.matmulChoices, steps: rt.steps.filter((s) => MATMULS.includes(s.op)).length };
   const lr = { lr: expected.lr };
   const mismatches = [], steps = [], gpuMs = [];
   try {
@@ -149,14 +151,14 @@ export async function runtimeScenario(name, fixture = 'spiral_mlp') {
         const losses = await run(sets.epoch, { lr: 0.5 });
         epochMeans.push(losses.reduce((a, b) => a + b, 0) / losses.length);
       }
-      return { steps, gpuMs, mismatches, epochMeans };
+      return { steps, gpuMs, mismatches, epochMeans, matmul };
     } else {
       throw new Error(`unknown scenario ${name}`);
     }
   } finally {
     rt.destroy();
   }
-  return { steps, gpuMs, mismatches };
+  return { steps, gpuMs, mismatches, matmul };
 }
 
 /** The error message loadGraph gives for a graph whose ops include `fakeOps`. */
@@ -285,7 +287,7 @@ export async function bigKernel(n) {
  * mm / addmm on random matrices against a float64 reference. `ta` / `tb`: the operand is stored transposed and
  * read in place (what lower.js does with a permute). Returns the largest |got - want| / (1 + |want|).
  */
-export async function matmulCase({ M, K, N, ta = false, tb = false, bias = false }) {
+export async function matmulCase({ M, K, N, ta = false, tb = false, bias = false, matmul = 'tiled' }) {
   let seed = 12345; // a fixed sequence, so a failure repeats
   const rand = (n) => Float32Array.from({ length: n }, () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 31 - 1; });
   const a = rand(M * K), b = rand(K * N), c = rand(N); // logical row-major a[M,K], b[K,N]
@@ -298,7 +300,7 @@ export async function matmulCase({ M, K, N, ta = false, tb = false, bias = false
   const env = new Map([['a', stored(a, M, K, ta)], ['b', stored(b, K, N, tb)], ['c', { dtype: 'float32', shape: [N], data: c }]]);
   const operands = [{ ref: 'a', ...(ta && { t: true }) }, { ref: 'b', ...(tb && { t: true }) }];
   const node = { name: 'mat', op: bias ? 'aten.addmm.default' : 'aten.mm.default', args: bias ? [{ ref: 'c' }, ...operands] : operands,
-    kwargs: {}, out: { dtype: 'float32', shape: [M, N] } };
+    kwargs: {}, out: { dtype: 'float32', shape: [M, N] }, matmul };
   const got = await runNode(await getDevice(), node, env, (r) => env.get(r));
   let worst = 0;
   for (let m = 0; m < M; m++) {
@@ -367,7 +369,7 @@ export async function viewCompare(fixture) {
  * bmm on random [B,M,K] x [B,K,N] against a float64 reference. `ta` / `tb`: the operand is stored with its last two
  * dims swapped and read in place (what lower.js does with a permute). Returns the largest |got - want| / (1 + |want|).
  */
-export async function bmmCase({ B, M, K, N, ta = false, tb = false }) {
+export async function bmmCase({ B, M, K, N, ta = false, tb = false, matmul = 'tiled' }) {
   let seed = 777;
   const rand = (n) => Float32Array.from({ length: n }, () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 31 - 1; });
   const a = rand(B * M * K), b = rand(B * K * N);
@@ -379,7 +381,7 @@ export async function bmmCase({ B, M, K, N, ta = false, tb = false }) {
   };
   const env = new Map([['a', stored(a, M, K, ta)], ['b', stored(b, K, N, tb)]]);
   const node = { name: 'bmm', op: 'aten.bmm.default', args: [{ ref: 'a', ...(ta && { t: true }) }, { ref: 'b', ...(tb && { t: true }) }],
-    kwargs: {}, out: { dtype: 'float32', shape: [B, M, N] } };
+    kwargs: {}, out: { dtype: 'float32', shape: [B, M, N] }, matmul };
   const got = await runNode(await getDevice(), node, env, (r) => env.get(r));
   let worst = 0;
   for (let q = 0; q < B; q++) for (let m = 0; m < M; m++) for (let n = 0; n < N; n++) {

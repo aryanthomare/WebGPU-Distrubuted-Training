@@ -131,6 +131,47 @@ for (const fixture of ['bench_mlp', 'cnn_zoo', 'gpt_tiny_adamw', 'transformer_zo
   });
 }
 
+// matmul kernel chosen per shape when a graph loads (autotune.js): any choice still matches M3
+for (const fixture of ['bench_mlp', 'cnn_zoo', 'gpt_tiny_adamw', 'transformer_zoo']) {
+  for (const matmul of ['reg8', 'auto']) {
+    test(`${fixture}, matmul ${matmul}: probe then chunk in parts match M3`, async () => {
+      const r = await inPage('runtimeScenario', 'probe+parts', fixture, { matmul });
+      assert.deepEqual(r.steps, [1, 2, 3]);
+      assert.deepEqual(r.mismatches, []);
+    });
+  }
+}
+
+test('matmul auto: each distinct matmul shape is timed once, and every matmul kernel is covered', async () => {
+  const r = await inPage('runtimeScenario', 'probe', 'transformer_zoo', { matmul: 'auto', matmulMinFlops: 0 });
+  const { choices, steps } = r.matmul;
+  assert.ok(steps > 0 && choices.length > 0 && choices.length < steps, JSON.stringify({ steps, n: choices.length }));
+  assert.equal(new Set(choices.map((c) => c.shape)).size, choices.length); // one entry per shape
+  assert.equal(choices.reduce((a, c) => a + c.kernels, 0), steps);
+  for (const c of choices) {
+    assert.ok(['tiled', 'reg8'].includes(c.kernel), c.kernel);
+    assert.ok(c.ms.tiled > 0 && c.ms.reg8 > 0, JSON.stringify(c));
+  }
+});
+
+test('matmul auto: shapes too small to matter are not timed and use tiled', async () => {
+  const r = await inPage('runtimeScenario', 'probe', 'transformer_zoo', { matmul: 'auto' }); // its matmuls are tiny
+  const { choices, steps } = r.matmul;
+  assert.equal(choices.reduce((a, c) => a + c.kernels, 0), steps);
+  for (const c of choices) assert.deepEqual([c.kernel, c.ms], ['tiled', null], c.shape);
+});
+
+test('matmul forced (tiled or reg8): nothing is timed', async () => {
+  for (const matmul of ['tiled', 'reg8']) {
+    const r = await inPage('runtimeScenario', 'probe', 'transformer_zoo', { matmul });
+    assert.deepEqual(r.matmul.choices, [], matmul);
+  }
+});
+
+test('matmul: an unknown setting is refused at load', async () => {
+  await assert.rejects(inPage('runtimeScenario', 'probe', 'spiral_mlp', { matmul: 'fast' }), /matmul must be/);
+});
+
 // transformers: graph version 3 (constants and optimizer state)
 for (const fixture of ['gpt_tiny', 'gpt_tiny_adamw', 'gpt_tiny_muon', 'transformer_zoo']) {
   test(`${fixture}: probe then chunk in parts match M3`, async () => {

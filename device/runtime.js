@@ -3,6 +3,7 @@
 // weights on the GPU between chunks.
 // No DOM access: M8 runs this in a web worker.
 import { uploadChunk } from './data.js';
+import { describeMatmul, MATMUL_OPS, MATMUL_SETTINGS, matmulFlops, MIN_FLOPS, pickMatmul, timeKernels } from './autotune.js';
 import { DTYPES } from './encoding.js';
 import { compileNode, generateNode } from './gpu.js';
 import { KERNELS } from './kernels/index.js';
@@ -18,7 +19,10 @@ const numelOf = (shape) => shape.reduce((a, b) => a * b, 1);
 
 /**
  * Load a graph: check format/version, refuse unsupported ops (all listed at once), compile every node, allocate buffers.
- * `options` are lower.js's (`{ fuse: false }` runs one kernel per element-wise node, for debugging).
+ * `options`: lower.js's (`{ fuse: false }` runs one kernel per element-wise node, for debugging), and `matmul`:
+ * 'auto' (the default: time both matmul kernels per shape on this device and keep the faster, autotune.js), or
+ * 'tiled' / 'reg8' to use one everywhere (repeatable results, debugging); `matmulMinFlops`: auto times only shapes
+ * with at least this many FLOPs (default MIN_FLOPS), the others use tiled.
  */
 export async function loadGraph(device, ir, options = {}) {
   if (ir.format !== 'wgdt-ir') throw new Error(`graph format ${JSON.stringify(ir.format)} is not "wgdt-ir"`);
@@ -27,6 +31,8 @@ export async function loadGraph(device, ir, options = {}) {
   }
   const missing = ir.ops.filter((op) => !(op in KERNELS));
   if (missing.length) throw new Error(`unsupported ops: ${missing.join(', ')}`);
+  const { matmul = 'auto' } = options;
+  if (!MATMUL_SETTINGS.includes(matmul)) throw new Error(`matmul must be ${MATMUL_SETTINGS.map((m) => `"${m}"`).join(', ')}, not ${JSON.stringify(matmul)}`);
   return Runtime.create(device, ir, options);
 }
 
@@ -41,6 +47,10 @@ export class Runtime {
     this.device = device;
     this.ir = ir;
     this.nodes = lower(ir, options); // what actually runs (lower.js)
+    this.matmul = options.matmul ?? 'auto';
+    this.matmulMinFlops = options.matmulMinFlops ?? MIN_FLOPS;
+    // auto: one entry per distinct matmul shape, { shape, kernel, ms: { tiled, reg8 } (null: not timed), kernels }
+    this.matmulChoices = [];
     this.metas = new Map();
     for (const i of ir.inputs) this.metas.set(i.name, { dtype: i.dtype, shape: i.shape });
     for (const n of ir.nodes) {
@@ -125,17 +135,62 @@ export class Runtime {
     for (const name of pinned) this.buffers.set(name, create(bytesOf(name)));
     for (const [name, slot] of plan.slotOf) this.buffers.set(name, slots[slot]);
     for (const [view, source] of viewOf) this.buffers.set(view, this.buffers.get(source)); // in order: chains resolve
-    for (const node of this.nodes) {
+    const chosen = new Map(); // auto: a matmul's tiled code (its shape, exactly) -> its matmulChoices entry
+    for (let node of this.nodes) {
       if (node.view) continue;
+      if (MATMUL_OPS.has(node.op) && this.matmul !== 'tiled') {
+        node = { ...node, matmul: this.matmul === 'auto' ? await this.#pickMatmul(node, metaOf, chosen) : this.matmul };
+      }
       for (const { pipeline, refs, numel, out, workgroups } of await compileNode(this.device, node, metaOf)) {
         if (numel === 0) continue;
-        const bindGroup = this.device.createBindGroup({
-          layout: pipeline.getBindGroupLayout(0),
-          entries: [...refs, out].map((r, binding) => ({ binding, resource: { buffer: this.buffers.get(r) } })),
-        });
-        this.steps.push({ pipeline, bindGroup, workgroups, label: out, op: node.op });
+        this.steps.push({ pipeline, bindGroup: this.#bindGroup(pipeline, refs, out), workgroups, label: out, op: node.op });
       }
     }
+  }
+
+  #bindGroup(pipeline, refs, out) {
+    return this.device.createBindGroup({
+      layout: pipeline.getBindGroupLayout(0),
+      entries: [...refs, out].map((r, binding) => ({ binding, resource: { buffer: this.buffers.get(r) } })),
+    });
+  }
+
+  /**
+   * The faster matmul kernel for this node's shape on this device, timed once per shape on the graph's own buffers
+   * (still zeros: nothing has run, and speed doesn't depend on the values). reg8 failing to compile means tiled.
+   */
+  async #pickMatmul(node, metaOf, chosen) {
+    const [{ code, refs, numel, out, workgroups }] = generateNode(node, metaOf);
+    if (numel === 0) return 'tiled'; // nothing runs
+    let entry = chosen.get(code);
+    if (!entry && matmulFlops(node, metaOf) < this.matmulMinFlops) {
+      entry = { shape: describeMatmul(node, metaOf), kernel: 'tiled', ms: null, kernels: 0 };
+      chosen.set(code, entry);
+      this.matmulChoices.push(entry);
+    }
+    if (!entry) {
+      const kernels = {};
+      for (const kernel of ['tiled', 'reg8']) {
+        try {
+          const [{ pipeline }] = await compileNode(this.device, { ...node, matmul: kernel }, metaOf);
+          kernels[kernel] = { pipeline, bindGroup: this.#bindGroup(pipeline, refs, out), workgroups };
+        } catch (e) {
+          if (kernel === 'tiled') throw e;
+        }
+      }
+      this.device.pushErrorScope('validation'); // an invalid submit is skipped and would look instant
+      let timed;
+      try { timed = await timeKernels(this.device, kernels); } finally {
+        const err = await this.device.popErrorScope();
+        if (err) throw new Error(`timing matmul kernels for ${node.name}: ${err.message}`);
+      }
+      const ms = { reg8: null, ...timed };
+      entry = { shape: describeMatmul(node, metaOf), kernel: pickMatmul(ms), ms, kernels: 0 };
+      chosen.set(code, entry);
+      this.matmulChoices.push(entry);
+    }
+    entry.kernels++;
+    return entry.kernel;
   }
 
   /**
