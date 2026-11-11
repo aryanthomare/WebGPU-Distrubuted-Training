@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
+from host.coordinator.async_engine import make_coordinator
 from host.coordinator.engine import Coordinator
 from host.experiments.config import RunConfig
 
@@ -40,8 +41,8 @@ async def run_until_quit(server, cfg: RunConfig, runs_root: Path, *, once: bool 
         if nxt is None:
             return summary
         if nxt.kind == "new":
-            c = Coordinator(cfg, [], runs_root, wait_for_devices=True)
+            c = make_coordinator(cfg, [], runs_root, wait_for_devices=True)
         else:  # resume the finished run for exactly nxt.rounds more rounds, without the target-accuracy stop
             more = replace(cfg, max_rounds=server.c.checkpoint_round + nxt.rounds, target_accuracy=0.0)
-            c = Coordinator(more, [], runs_root, resume_from=server.c.log.dir, wait_for_devices=True)
+            c = make_coordinator(more, [], runs_root, resume_from=server.c.log.dir, wait_for_devices=True)
         server.attach(c)

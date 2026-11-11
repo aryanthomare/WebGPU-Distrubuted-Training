@@ -1,0 +1,31 @@
+# End-to-end test (device/tests/e2e.test.js) in async mode: as spiral-e2e.toml, results applied every 2 as they
+# arrive (docs/superpowers/specs/2026-11-10-async-design.md).
+name = "e2e-async"
+seed = 0
+model = "spiral"
+
+[data]
+test_fraction = 0.2
+
+[train]
+batch_size = 8
+lr = 0.1
+strategy = "fedavg"
+
+[rounds]
+target_seconds = 2.0
+deadline_factor = 3.0   # deadline = deadline_factor * target_seconds
+min_devices = 2
+max_rounds = 5         # versions (updates applied) in async mode
+mode = "async"
+buffer = 2
+target_accuracy = 0.0   # 0 = off
+checkpoint_every = 1     # every version, so each one can be checked against M3 alone
+verify_every = 10      # full M3 check of one device (rotating) every K rounds; 0 = off
+verify_tolerance = 1e-4 # quick checks (every round): max |gpu - ref| / (1 + |ref|) on the 2 checked losses
+round_tolerance = 0.05  # full checks (on join, every verify_every rounds): ||gpu - ref|| / ||ref - start|| on the weights
+
+[timing_override]       # deterministic mode: size chunks from these instead of measured timings
+enabled = false
+fixed_s = 0.05
+per_sample_s = 0.001

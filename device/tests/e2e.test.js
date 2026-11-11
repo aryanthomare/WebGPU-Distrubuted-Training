@@ -208,3 +208,23 @@ test('two Chrome clients train a GPT with AdamW through the real host (graph ver
   // the share of each round's update that differs (round_tolerance 0.05; AdamW float noise is ~2%)
   assert.ok(Math.max(...Object.values(rep.per_round)) <= 0.05, `per-round error ${JSON.stringify(rep.per_round)}`);
 });
+
+test('two Chrome clients train the spiral in async mode', { timeout: 300_000 }, async () => {
+  const h = await startHost(['--once'], 'configs/spiral-e2e-async.toml');
+  await openPage(h, '', 'device 0');
+  await openPage(h, '', 'device 1');
+  assert.equal(await hostExit(h, 240_000), 0, h.out);
+  const [runDir, ev] = runEvents(h);
+  assert.equal(ev.find((e) => e.event === 'run_end').stopped_by, 'max_rounds');
+  assert.equal(ev.filter((e) => e.event === 'apply').length, 5);
+  assert.deepEqual(ev.filter((e) => e.event === 'upload_rejected'), []);
+  const verifies = ev.filter((e) => e.event === 'verify');
+  console.log(`async verify errors: ${JSON.stringify(verifies.map((e) => [e.level, e.job, e.error]))}`);
+  assert.ok(verifies.length > 0 && verifies.every((e) => e.ok), `verify: ${JSON.stringify(verifies.filter((e) => !e.ok))}`);
+  const evals = ev.filter((e) => e.event === 'eval');
+  assert.ok(evals.at(-1).loss < evals[0].loss, `loss ${evals[0].loss} -> ${evals.at(-1).loss}`);
+  const rep = JSON.parse(execFileSync(python(), ['-m', 'host.experiments.replay', runDir], { cwd: ROOT, encoding: 'utf8' }));
+  console.log(`async, GPU vs M3: per version ${JSON.stringify(rep.per_round)}; whole run ${rep.max_rel_err}`);
+  assert.ok(Object.keys(rep.per_round).length > 0, 'no version could be replayed alone');
+  assert.ok(Math.max(...Object.values(rep.per_round)) <= 0.05, `per-version error ${JSON.stringify(rep.per_round)}`);
+});

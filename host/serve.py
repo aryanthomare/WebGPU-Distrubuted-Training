@@ -15,6 +15,7 @@ import segno
 from aiohttp import web
 
 from host.coordinator.cert import ensure_cert
+from host.coordinator.async_engine import make_coordinator
 from host.coordinator.engine import Coordinator, RunSummary
 from host.coordinator.runs import run_until_quit
 from host.coordinator.server import Server
@@ -42,7 +43,7 @@ async def serve(cfg: RunConfig, runs_root: Path, *, port: int, cert_dir: Path, r
     cert, key = ensure_cert(cert_dir, sorted({"localhost", host, f"{host}.local"}), sorted({"127.0.0.1", lan_ip()}))
     ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
     ctx.load_cert_chain(cert, key)
-    c = Coordinator(cfg, [], runs_root, resume_from=resume_from, wait_for_devices=True)
+    c = make_coordinator(cfg, [], runs_root, resume_from=resume_from, wait_for_devices=True)
     server = Server(c)
     runner = web.AppRunner(server.app)
     await runner.setup()
@@ -70,8 +71,10 @@ async def serve(cfg: RunConfig, runs_root: Path, *, port: int, cert_dir: Path, r
 
 def _print_event(c: Coordinator, e: dict) -> None:
     kind = e["event"]
-    if kind == "eval":
-        print(f"round {e['round']:>4}  acc {e['accuracy']:.3f}  loss {e['loss']:.4f}  devices {len(c.active)}")
+    if kind == "apply":  # async mode: one line per update
+        print(f"version {e['round']:>4}  jobs {len(e['jobs'])}  max staleness {max(j['staleness'] for j in e['jobs'])}")
+    elif kind == "eval":
+        print(f"{'version' if c.cfg.mode == 'async' else 'round'} {e['round']:>4}  acc {e['accuracy']:.3f}  loss {e['loss']:.4f}  devices {len(c.active)}")
     elif kind in ("joined", "left", "refused"):
         print(f"{kind}: {e.get('name') or e.get('device')}" + (f" ({e['reason']})" if "reason" in e else ""))
     elif kind == "dropped":

@@ -99,3 +99,41 @@ def test_replay_cli_reports_zero_error_for_sim_run(tmp_path):
     rep = json.loads(out.stdout)
     assert rep["max_rel_err"] == 0.0 and rep["round"] == 3
     assert rep["per_round"] == {"3": 0.0}       # BASE checkpoints rounds 2 and 3: round 3 can be checked alone
+
+
+class CrossUploader(NetClient):
+    statuses: list = []
+
+    async def on_job(self, msg):
+        if not self.statuses:  # its first job: try the job numbers next to its own (never its own job)
+            for other in (msg["round"] - 1, msg["round"] + 1):
+                self.statuses.append((await self.post_upload(other, b"x"))[0])
+        await super().on_job(msg)
+
+
+def test_serve_runs_async_config(tmp_path):  # async design, section 4: job numbers in round, per-device uploads
+    cfg = replace(BASE, mode="async", buffer=2, max_rounds=3, timing_override=True, deadline_factor=50)
+    CrossUploader.statuses = []
+
+    async def main():
+        coords, url = [], asyncio.get_running_loop().create_future()
+        quit = asyncio.Event()
+        run = asyncio.create_task(serve(cfg, tmp_path / "runs", port=0, cert_dir=tmp_path / "certs", quit=quit,
+                                        ready=url.set_result, on_coordinator=coords.append))
+        base = await asyncio.wait_for(url, 30)
+        ctx = ssl.create_default_context(cafile=tmp_path / "certs" / "host.pem")
+        clients = [NetClient(base, "dev-a", ssl=ctx, stay=True), CrossUploader(base, "dev-b", ssl=ctx, stay=True)]
+        tasks = [asyncio.create_task(c.run()) for c in clients]
+        await until(lambda: coords and coords[0].state == "done", 60)
+        quit.set()
+        s = await asyncio.wait_for(run, 10)
+        await asyncio.wait_for(asyncio.gather(*tasks), 10)
+        return coords[0], s
+
+    c, s = asyncio.run(main())
+    assert type(c).__name__ == "AsyncCoordinator" and s.rounds == 3 and s.stopped_by == "max_rounds"
+    assert CrossUploader.statuses == [409, 409]
+    ev = [json.loads(line) for line in (s.run_dir / "events.jsonl").read_text().splitlines()]
+    assert len([e for e in ev if e["event"] == "apply"]) == 3
+    assert [e["status"] for e in ev if e["event"] == "upload_rejected"] == [409, 409]
+    assert all(e["ok"] for e in ev if e["event"] == "verify")
