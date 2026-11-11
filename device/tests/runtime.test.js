@@ -131,7 +131,8 @@ for (const fixture of ['bench_mlp', 'cnn_zoo', 'gpt_tiny_adamw', 'transformer_zo
   });
 }
 
-// matmul kernel chosen per shape when a graph loads (autotune.js): any choice still matches M3
+// matmul kernel chosen per device when a graph loads, from timed steps (autotune.js): any choice still matches M3;
+// the auto runs also show the timing steps leave nothing behind (setWeights, then the probe matches M3)
 for (const fixture of ['bench_mlp', 'cnn_zoo', 'gpt_tiny_adamw', 'transformer_zoo']) {
   for (const matmul of ['reg8', 'auto']) {
     test(`${fixture}, matmul ${matmul}: probe then chunk in parts match M3`, async () => {
@@ -142,29 +143,18 @@ for (const fixture of ['bench_mlp', 'cnn_zoo', 'gpt_tiny_adamw', 'transformer_zo
   }
 }
 
-test('matmul auto: each distinct matmul shape is timed once, and every matmul kernel is covered', async () => {
-  const r = await inPage('runtimeScenario', 'probe', 'transformer_zoo', { matmul: 'auto', matmulMinFlops: 0 });
-  const { choices, steps } = r.matmul;
-  assert.ok(steps > 0 && choices.length > 0 && choices.length < steps, JSON.stringify({ steps, n: choices.length }));
-  assert.equal(new Set(choices.map((c) => c.shape)).size, choices.length); // one entry per shape
-  assert.equal(choices.reduce((a, c) => a + c.kernels, 0), steps);
-  for (const c of choices) {
-    assert.ok(['tiled', 'reg8'].includes(c.kernel), c.kernel);
-    assert.ok(c.ms.tiled > 0 && c.ms.reg8 > 0, JSON.stringify(c));
-  }
-});
-
-test('matmul auto: shapes too small to matter are not timed and use tiled', async () => {
-  const r = await inPage('runtimeScenario', 'probe', 'transformer_zoo', { matmul: 'auto' }); // its matmuls are tiny
-  const { choices, steps } = r.matmul;
-  assert.equal(choices.reduce((a, c) => a + c.kernels, 0), steps);
-  for (const c of choices) assert.deepEqual([c.kernel, c.ms], ['tiled', null], c.shape);
+test('matmul auto: whole steps are timed with each kernel, and one is chosen for the graph', async () => {
+  const r = await inPage('runtimeScenario', 'probe', 'transformer_zoo', { matmul: 'auto' });
+  const { choice, steps } = r.matmul;
+  assert.ok(steps > 0);
+  assert.ok(['tiled', 'reg8'].includes(choice.kernel), JSON.stringify(choice));
+  assert.ok(choice.ms.tiled > 0 && choice.ms.reg8 > 0, JSON.stringify(choice));
 });
 
 test('matmul forced (tiled or reg8): nothing is timed', async () => {
   for (const matmul of ['tiled', 'reg8']) {
     const r = await inPage('runtimeScenario', 'probe', 'transformer_zoo', { matmul });
-    assert.deepEqual(r.matmul.choices, [], matmul);
+    assert.equal(r.matmul.choice, null, matmul);
   }
 });
 

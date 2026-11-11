@@ -23,7 +23,7 @@
       `${graph}: ${r.stepMs.toFixed(2)} ms/step, ${r.gflops.toFixed(1)} GFLOP/s (${(r.flops / 1e9).toFixed(2)} GFLOP/step)`,
       `kernels/step ${r.kernels}, load ${r.loadMs.toFixed(0)} ms, GPU memory planned ${mb(r.plannedBytes)} of ${mb(r.valueBytes)}`,
       r.losses.every(Number.isFinite) ? '' : `warning: non-finite losses ${r.losses}`,
-      ...choiceLines(r.matmulChoices),
+      ...choiceLines(r.matmulChoice),
       `slowest kernels, run alone (sum of all ${r.kernelMs.toFixed(2)} ms):`,
       ...r.top.map((t) => `${t.ms.toFixed(3).padStart(9)} ms  ${t.label.padEnd(16)} ${t.op}`),
       '', navigator.userAgent,

@@ -16,10 +16,9 @@ function randomTensor(dtype, shape, classes, fill = null) {
 }
 
 /** @returns { stepMs, gflops, flops, kernels, plannedBytes, valueBytes, loadMs, top: [{ label, op, ms }] } */
-/** The matmul kernel chosen per shape (runtime option matmul 'auto'), as lines: kernel, both timings, shape. */
-export const choiceLines = (choices) => (choices.length ? ['matmul kernels by shape (ms per kernel: tiled / reg8):',
-  ...choices.map((c) => `  ${c.kernel.padEnd(5)} ${c.ms === null ? '(small: not timed)' : `${c.ms.tiled.toFixed(3)} / ${c.ms.reg8 === null ? 'n/a' : c.ms.reg8.toFixed(3)}`}  x${c.kernels}  ${c.shape}`)]
-  : []);
+/** The matmul kernel chosen for this device (runtime option matmul 'auto'), as lines. */
+export const choiceLines = (c) => (c ? [c.ms ? `matmul kernel: ${c.kernel} (kernels of a step: tiled ${c.ms.tiled.toFixed(2)} ms, reg8 ${c.ms.reg8.toFixed(2)} ms)`
+  : `matmul kernel: ${c.kernel} (reg8 did not compile)`] : []);
 
 export async function bench({ graph, steps = 4, perKernel = true, topN = 12, options = {} }) {
   const res = await fetch(`/fixtures/bench/${encodeURIComponent(graph)}`);
@@ -71,7 +70,7 @@ export async function bench({ graph, steps = 4, perKernel = true, topN = 12, opt
     }
     return { stepMs, gflops: flops / (stepMs / 1000) / 1e9, flops, kernels: rt.steps.length, loadMs,
       plannedBytes: rt.plannedBytes ?? null, valueBytes: rt.valueBytes ?? null, losses: r.losses,
-      matmulChoices: rt.matmulChoices,
+      matmulChoice: rt.matmulChoice,
       kernelMs: top.reduce((a, t) => a + t.ms, 0), top: top.slice(0, topN) };
   } finally {
     rt.destroy();

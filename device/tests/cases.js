@@ -103,7 +103,7 @@ export async function runtimeScenario(name, fixture = 'spiral_mlp', options = {}
   const { ir, expected, sets } = await loadSpiralFixture(fixture);
   const rt = await loadGraph(await getDevice(), ir, options);
   const MATMULS = ['aten.mm.default', 'aten.addmm.default', 'aten.bmm.default'];
-  const matmul = { choices: rt.matmulChoices, steps: rt.steps.filter((s) => MATMULS.includes(s.op)).length };
+  const matmul = { choice: rt.matmulChoice, steps: rt.steps.filter((s) => MATMULS.includes(s.op)).length };
   const lr = { lr: expected.lr };
   const mismatches = [], steps = [], gpuMs = [];
   try {
