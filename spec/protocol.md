@@ -115,6 +115,20 @@ rounds from 1 again. A device stops reconnecting only when the host closes its c
 (the host quit) or **4001** (the same device ID connected again elsewhere); any other disconnect, including one between
 runs, reconnects.
 
+## Async mode
+A run config with `mode = "async"` (docs/superpowers/specs/2026-11-10-async-design.md) uses the same messages and
+endpoints; only the meaning of the round number changes:
+- Each device runs its own cycle (`probe` → `probe_result` → `job` → upload → `result`, then the next `probe`) without
+  waiting for other devices. There is no shared round.
+- The `round` field of `probe`, `probe_result`, `job` and `result`, and the `/upload/<round>` path, carry the **job
+  number**: unique within a run, increasing, never shared by two devices. The host accepts an upload only for the
+  uploading device's current job (as before: a device's own pending exchange), so an upload for another device's job
+  is refused with 409.
+- `run_state.round` carries the host's current **version** (the number of updates applied).
+- The device agent needs no change: it already echoes the `round` it was sent.
+
+The run log's events (`job_start`, `apply`, ...) are not part of the protocol.
+
 ## Upload responses
 | Status | When |
 |---|---|

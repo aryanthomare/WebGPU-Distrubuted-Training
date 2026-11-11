@@ -1,6 +1,6 @@
 # Asynchronous training: design
 
-Date: 2026-11-10. Status: written, awaiting review. Branch: `async` (synchronous rounds stay the default on it, so
+Date: 2026-11-10. Status: confirmed; amended by the plan (docs/superpowers/plans/2026-11-10-async.md), 2026-11-10. Branch: `async` (synchronous rounds stay the default on it, so
 both modes can be compared as the work goes).
 
 ## Goal
@@ -54,8 +54,7 @@ Samples are taken from the pool in the order jobs ask for them. The host times e
 When the buffer holds K results, the host passes the scaled results with their sample counts to the strategy's
 `combine` unchanged: `fedavg` then adds the sample-weighted mean of the scaled changes, and `fedopt` takes it as its
 pseudo-gradient (its momentum steps once per K results). The version becomes V + 1. Stale changes shrink; weights are
-not renormalized (as in FedBuff). The buffer is applied in arrival order; ties (equal simulated times) break by
-device ID.
+not renormalized (as in FedBuff). The buffer is applied in arrival order (deterministic under the virtual clock).
 
 **After each update:** evaluate (off the event loop), stop on `target_loss` / `target_accuracy` / `max_rounds`,
 checkpoint every `checkpoint_every` versions.
@@ -75,17 +74,24 @@ even if it has fewer than K results; final checkpoint; `run_end`. A force stop a
 (their samples were taken after the checkpoint's pool state, so they are served again).
 
 ## 3. Run log, replay and verification
-**Events** (`events.jsonl`), in async mode:
-- `job_start {job, device, version}`; then `probe`, `job` and `result` as today plus `job` (the job number); the
-  sample indices stay in the binary sample files.
-- `apply {version, jobs: [{job, device, staleness, weight}]}` when an update is applied (`version` is the new one).
-- `eval {version, ...}`, `checkpoint {version}`, `dropped {job, ...}`, `verify {job, ...}`.
+**Events** (`events.jsonl`), in async mode. Fields named `round` in `run_start`, `run_end`, `paused`, `eval`,
+`checkpoint` and `apply` carry the **version** (the dashboard, checkpoints and the console already key on `round`):
+- `job_start {job, device, round}` (`round` = the job's start version); then `probe`, `job` and `result` as today
+  plus `job` (the job number); the sample indices stay in the binary sample files.
+- `apply {round, jobs: [{job, device, version, staleness, weight}]}` when an update is applied (`round` is the new
+  version, `version` each job's start version).
+- `eval {round, ...}`, `checkpoint {round}`, `dropped {job, ...}`, `verify {job, ...}`, `discarded {job, device, reason}`.
 - `run_start` / `run_end` carry `mode: "async"` and `buffer`.
+
+**End of a run:** stopped by `max_rounds` or a target, no new jobs start; jobs in flight finish (or hit their
+deadline) and their results, with any still in the buffer, are logged `discarded` and not applied. Stopped by
+`stop()`, in-flight results join the buffer and a non-empty buffer is applied once (section 2).
 
 **Replay** (`python -m host.experiments.replay`) re-runs every applied job with M3 from its start version's weights
 and applies them in the logged `apply` order with the logged staleness. For a simulated run it reproduces the final
-weights exactly (error 0); for a GPU run it measures drift as today. `per_round` becomes per version: each version
-replayed from the previous checkpoint's weights where both are checkpointed, with the full-check measure.
+weights exactly (error 0); for a GPU run it measures drift as today. `per_round` becomes per version: version r is replayed where checkpoints exist for r − 1 and for every
+start version of the jobs applied at r (with `checkpoint_every = 1`, every version), from those checkpoints and the
+optimizer state at r − 1, with the full-check measure against checkpoint r − 1.
 
 **Verification:** the same levels, keyed by job: a quick check on every result (against its start version), a join
 check on each device's first job, a periodic full check every `verify_every` versions on the next device in

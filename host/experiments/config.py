@@ -41,6 +41,8 @@ class RunConfig:
     verify_every: int = 10  # full M3 check of one device every K rounds; 0 = off (build step 5b)
     verify_tolerance: float = 1e-4  # quick checks (losses): max |gpu - ref| / (1 + |ref|)
     round_tolerance: float = 0.05  # full checks (a round's weights): ||gpu - ref|| / ||ref - start||
+    mode: str = "sync"  # "sync": rounds; "async": results applied as they arrive, every `buffer` of them
+    buffer: int | None = None  # async only: results per host update (default: min_devices)
 
 
 # TOML layout: top-level keys plus these sections, flattened into RunConfig fields
@@ -50,7 +52,8 @@ SECTIONS = {
               "server_beta2", "server_tau", "optimizer", "beta1", "beta2", "eps", "weight_decay", "momentum", "ns_steps",
               "muon_weight_decay"},
     "rounds": {"target_seconds", "deadline_factor", "min_devices", "max_rounds", "target_accuracy", "target_loss", "checkpoint_every",
-               "verify_every", "verify_tolerance", "round_tolerance"},
+               "verify_every", "verify_tolerance", "round_tolerance", "mode",
+               "buffer"},
     "timing_override": {"enabled", "fixed_s", "per_sample_s"},
     "server": {"port"},
 }
@@ -73,6 +76,21 @@ def optimizer_spec(cfg: RunConfig) -> dict | None:
     if cfg.optimizer == "sgd":
         return None
     return {"name": cfg.optimizer, **{k: getattr(cfg, k) for k in allowed[cfg.optimizer] if getattr(cfg, k) is not None}}
+
+
+def buffer_size(cfg: RunConfig) -> int:
+    """Async mode's K: results per host update."""
+    return cfg.buffer or cfg.min_devices
+
+
+def _check_mode(cfg: RunConfig) -> None:
+    if cfg.mode not in ("sync", "async"):
+        raise ValueError(f"unknown mode {cfg.mode!r} (sync or async)")
+    if cfg.buffer is not None:
+        if cfg.mode != "async":
+            raise ValueError("buffer applies to mode = \"async\" only")
+        if type(cfg.buffer) is not int or cfg.buffer < 1:
+            raise ValueError(f"buffer must be an integer >= 1, not {cfg.buffer!r}")
 
 
 def load_config(path: Path) -> RunConfig:
@@ -98,6 +116,7 @@ def load_config(path: Path) -> RunConfig:
     try:
         make_strategy(cfg)
         optimizer_spec(cfg)
+        _check_mode(cfg)
     except ValueError as e:
         raise ValueError(f"{path}: {e}") from e
     return cfg
