@@ -90,3 +90,41 @@ Rink. So I fend, ithis wilk moon not say,
 in come dengeom with binked thou, mightinkbony;
 Marst git sto my ha
 ```
+
+## Async vs sync, simulated (2026-11-10)
+
+`python -m host.experiments.compare <config> --profile lan|lan-stalls`: simulated devices that train with M3 and
+wait their simulated time on a virtual clock, so "seconds" is the simulated time from the start to the target
+(docs/superpowers/specs/2026-11-10-async-design.md). Profile `lan`: RTX 5080 (1x), Apple M4 (6.1x slower per
+sample), an Intel PC (10x, **assumed**), iPhone (44.5x), from the `bench_mlp` scores; fixed cost 0.2 s per phase
+(0.5 s on the iPhone). `lan-stalls`: the iPhone also stalls before 1 job in 10 for 3 x `target_seconds` (a paused
+app; past the deadline, so a drop). Async K = the `buffer`; K = 4 is the device count.
+
+**LeNet-5** (`configs/lenet5-lan.toml`: batch 32, lr 0.4, 2 s jobs, target 98%):
+
+| Profile | Sync | Async K=1 | Async K=2 | Async K=4 |
+|---|---|---|---|---|
+| `lan` | 11.6 s (6 rounds, 123k rows) | not reached in 60 versions (28.7 s, 507k rows, 96.5%) | 10.9 s (12, 161k) | **8.9 s** (5, 123k) |
+| `lan-stalls` | 21.1 s (8 rounds, 199k rows) | 19.2 s (37, 343k) | 13.8 s (12, 161k) | **8.9 s** (5, 123k) |
+
+**Baby GPT** (`configs/nanogpt-baby-lan.toml`: AdamW, batch 12, 5 s jobs, target test loss 2.0):
+
+| Profile | Sync | Async K=1 | Async K=2 | Async K=4 |
+|---|---|---|---|---|
+| `lan` | **16.9 s** (4 rounds, 35k rows) | 33.7 s (27, 95k) | 31.3 s (13, 93k) | 34.3 s (7, 95k) |
+| `lan-stalls` | **16.9 s** (4 rounds, 35k rows) | 34.7 s (25, 92k) | 34.7 s (12, 80k) | 34.7 s (6, 80k) |
+
+What it shows:
+- **LeNet-5 (SGD): async with K = the device count wins**, 1.3x on `lan` and 2.4x with iPhone stalls (sync waits
+  for the stalled iPhone until its deadline every time; async carries on). Staleness was 0 or 1 (weights 1 or 0.71).
+- **K = 1 (FedAsync) is the worst everywhere**: nearly every update is 3 versions stale (weight 0.5), as FedBuff
+  reports.
+- **Baby GPT (AdamW): sync wins, 2x, and needs a third of the rows.** Async K=4 had the same staleness pattern as
+  LeNet-5 (64% of updates 1 version stale) but each AdamW job moves every weight by about `lr` per step, so a
+  stale job's change conflicts with the changes applied since it started far more than an SGD job's does; the
+  async Local-SGD paper (Liu et al. 2024) reports the same sensitivity. Stalls don't change sync's time here: no
+  stall happened before sync reached the target in 4 rounds.
+- Sync's rounds train fewer rows than async's jobs early on (first chunks are half size and grow under the cap),
+  and still learn more per row on the GPT.
+- Async's next levers for AdamW (not built): a staleness function that drops or shrinks stale jobs harder, K above
+  the device count, a server optimizer step per buffer (`fedopt`), shorter jobs. LAN runs next.
