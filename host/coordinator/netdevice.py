@@ -48,6 +48,9 @@ class NetDevice:
         self._fut: asyncio.Future | None = None
         self._uploads: dict[str, dict] = {}  # weights_id -> weights uploaded this round
         self._probe_rows = 0
+        budget = hello.get("cache_bytes")  # what the device will keep between jobs (protocol.md, "Weights cache")
+        self.cache_bytes = budget if type(budget) is int and budget >= 0 else 0
+        self._cached_wid: str | None = None  # the weights this connection's device holds, by the shared rule
         self.accepts_zstd = False  # from the WebSocket handshake's Accept-Encoding (server.py)
         self._graph_sent = False  # the device keeps its compiled graph across runs: its size counts once per connection
 
@@ -75,12 +78,14 @@ class NetDevice:
         w, b = encode_tensor_set(weights, shuffle=True), encode_tensor_set(batch, shuffle=True)
         wid, bid = await self.store.put_async(w, rnd), await self.store.put_async(b, rnd)
         self._probe_rows = _rows(batch)
-        parts, ids = {"weights": len(w), "batch": len(b)}, [wid, bid]
+        cached = wid == self._cached_wid  # the device already holds these weights: it won't download them
+        self._cached_wid = wid if len(w) <= self.cache_bytes else None
+        parts, ids = ({"batch": len(b)}, [bid]) if cached else ({"weights": len(w), "batch": len(b)}, [wid, bid])
         if not self._graph_sent:
             parts["graph"] = len(self.store.get(self.graph_id))
             ids.append(self.graph_id)
             self._graph_sent = True
-        self._sent(rnd, "probe", parts, ids)
+        self._sent(rnd, "probe", parts, ids, **({"cached": True} if cached else {}))
         reply, seconds = await self._exchange("probe_result", rnd, {
             "type": "probe", "round": rnd, "graph_id": self.graph_id, "weights_id": wid, "batch_id": bid,
             "hyper": hyper})

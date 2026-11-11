@@ -2,14 +2,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { Agent } from '../agent/agent.js';
+import { Agent, cacheBudget } from '../agent/agent.js';
 import { contentId, decodeTensorSet, encodeTensorSet } from '../encoding.js';
 import { fixture } from './helpers.js';
 
 const fx = (name) => new Uint8Array(fixture(`fixtures/ir/spiral_mlp/${name}`));
 const CHUNK_ROWS = decodeTensorSet(fx('chunk.wgts')).get('x').shape[0];
 
-async function setup({ corrupt = 0, loadError, runError, uploadError, badPart = false } = {}) {
+async function setup({ corrupt = 0, loadError, runError, uploadError, badPart = false, cacheBytes = 0, rangeErrors = 0 } = {}) {
   const objs = new Map();
   const add = async (bytes) => { const id = await contentId(bytes); objs.set(id, bytes); return id; };
   const ids = { graph: await add(fx('graph.json')), weights: await add(fx('weights.wgts')),
@@ -17,7 +17,7 @@ async function setup({ corrupt = 0, loadError, runError, uploadError, badPart = 
   ids.parts = [await add(rows(fx('chunk.wgts'), 0, 16)), await add(rows(fx('chunk.wgts'), 16, CHUNK_ROWS))];
   const sent = [], fetched = [], uploads = [], log = [];
   const weights = decodeTensorSet(fx('after_chunk.wgts'));
-  let loads = 0, corruptLeft = corrupt;
+  let loads = 0, corruptLeft = corrupt, rangeLeft = rangeErrors;
   const runtime = {
     setWeights() {},
     async runChunk(chunk) {
@@ -36,6 +36,7 @@ async function setup({ corrupt = 0, loadError, runError, uploadError, badPart = 
     getObject: async (id) => {
       fetched.push(id);
       log.push(`fetch ${id}`);
+      if (id === ids.weights && rangeLeft-- > 0) throw new RangeError('Array buffer allocation failed');
       if (badPart && id === ids.parts[1]) return new Uint8Array([1, 2, 3]); // always fails its hash check
       const bytes = objs.get(id);
       if (corruptLeft-- > 0) { const bad = new Uint8Array(bytes); bad[bad.length - 1] ^= 1; return bad; }
@@ -47,6 +48,7 @@ async function setup({ corrupt = 0, loadError, runError, uploadError, badPart = 
       return `w${round}`;
     },
     loadRuntime: async () => { loads++; if (loadError) throw new Error(loadError); return runtime; },
+    cacheBytes,
   });
   return { agent, ids, sent, fetched, uploads, weights, log, loads: () => loads };
 }
@@ -162,4 +164,48 @@ test('a failing part fetch reports one error and leaves no unhandled rejection',
   } finally {
     process.off('unhandledRejection', count);
   }
+});
+
+// ---- weights cache and memory (protocol 3) ----
+test('the same weights_id is not fetched again', async () => {
+  const { agent, ids, sent, fetched } = await setup({ cacheBytes: 1e9 });
+  await agent.handle(probe(ids, 1));
+  await agent.handle(probe(ids, 2));
+  assert.equal(fetched.filter((id) => id === ids.weights).length, 1);
+  assert.deepEqual(sent.map((m) => m.type), ['probe_result', 'probe_result']);
+});
+
+test('weights larger than cacheBytes are fetched every time', async () => {
+  const { agent, ids, fetched } = await setup({ cacheBytes: 100 });
+  await agent.handle(probe(ids, 1));
+  await agent.handle(probe(ids, 2));
+  assert.equal(fetched.filter((id) => id === ids.weights).length, 2);
+});
+
+test('welcome empties the cache', async () => {
+  const { agent, ids, fetched } = await setup({ cacheBytes: 1e9 });
+  await agent.handle(probe(ids, 1));
+  await agent.handle({ type: 'welcome', accepted: true });
+  await agent.handle(probe(ids, 2));
+  assert.equal(fetched.filter((id) => id === ids.weights).length, 2);
+});
+
+test('a RangeError on probe drops the cache and retries once', async () => {
+  const { agent, ids, sent, fetched } = await setup({ cacheBytes: 1e9, rangeErrors: 1 });
+  await agent.handle(probe(ids, 1));
+  assert.deepEqual(sent.map((m) => m.type), ['probe_result']);
+  assert.equal(fetched.filter((id) => id === ids.weights).length, 2);
+});
+
+test('a second RangeError reports limit_exceeded', async () => {
+  const { agent, ids, sent } = await setup({ rangeErrors: 2 });
+  await agent.handle(probe(ids, 1));
+  assert.deepEqual(sent.map((m) => [m.type, m.code, m.round]), [['error', 'limit_exceeded', 1]]);
+});
+
+test('cacheBudget: heap limit / 4, else device memory / 8, else 256 MB', () => {
+  assert.equal(cacheBudget({ heapLimit: 4 * 2 ** 30, deviceMemory: 8 }), 2 ** 30);
+  assert.equal(cacheBudget({ deviceMemory: 8 }), 2 ** 30);
+  assert.equal(cacheBudget({}), 268435456);
+  assert.equal(cacheBudget(), 268435456);
 });

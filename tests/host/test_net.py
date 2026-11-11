@@ -5,6 +5,7 @@ import aiohttp
 import torch
 from aiohttp.test_utils import TestServer
 
+from host.coordinator.async_engine import make_coordinator
 from host.coordinator.engine import Coordinator
 from host.coordinator.server import Server
 from host.experiments.replay import replay
@@ -15,7 +16,7 @@ NET = replace(BASE, max_rounds=3, timing_override=True, deadline_factor=50)
 
 
 async def start(cfg, tmp_path, **server_options):
-    c = Coordinator(cfg, [], tmp_path, wait_for_devices=True)
+    c = make_coordinator(cfg, [], tmp_path, wait_for_devices=True)
     srv = Server(c, **server_options)
     server = TestServer(srv.app)
     server.wgdt = srv  # the Server object, for tests that set or inspect it

@@ -254,3 +254,49 @@ def test_odd_hello_fields_join_normally(tmp_path):          # review Important 3
     assert {e["device"] for e in ev if e["event"] == "result"} == {"dev-a", "dev-b"}
     joined = next(e for e in ev if e["event"] == "joined" and e["device"] == "dev-b")
     assert all(isinstance(v, str) for v in joined["gpu"].values())
+
+
+# ---- protocol 3: the weights cache (spec/protocol.md, "Weights cache") ----
+def test_protocol_2_is_refused(tmp_path):
+    async def main():
+        c, server, base = await start(CFG, tmp_path)
+        async with aiohttp.ClientSession() as http:
+            async with http.ws_connect(base + "ws") as ws:
+                await ws.send_json(NetClient(base, "dev-x").hello() | {"protocol": 2})
+                reply = await ws.receive_json()
+        c.stop()
+        await c.run_async()
+        await server.close()
+        return reply
+
+    reply = asyncio.run(main())
+    assert (reply["accepted"], reply["reason"], reply["protocol"]) == (False, "protocol_version", 3)
+
+
+ASYNC = replace(NET, mode="async", buffer=2, max_rounds=6, min_devices=2, checkpoint_every=1)
+
+
+def _probe_sends(ev, device):
+    return [e for e in ev if e["event"] == "sent" and e["what"] == "probe" and e["device"] == device]
+
+
+def test_cached_weights_are_not_sent_twice(tmp_path):
+    from host.experiments.replay import compare
+    clients = [NetClient("", d, cache_bytes=10**9) for d in ("dev-a", "dev-b")]
+    c, s = asyncio.run(run_with(ASYNC, tmp_path, clients))
+    ev = events(s)
+    cached = [e for e in ev if e["event"] == "sent" and e.get("cached")]
+    assert cached and all(e["what"] == "probe" and "weights" not in e["parts"] for e in cached)
+    for cl in clients:
+        sends = _probe_sends(ev, cl.device_id)
+        downloads = [e for e in sends if not e.get("cached")]
+        weights_fetches = len(cl.fetched) - len(sends) - sum(e["chunk_parts"] for e in ev if e["event"] == "sent"
+                                                             and e["what"] == "job" and e["device"] == cl.device_id) - 1
+        assert weights_fetches == len(downloads), (cl.device_id, weights_fetches, len(downloads))  # -1: the graph
+        assert len(set(cl.fetched)) == len(cl.fetched)  # nothing is downloaded twice
+    assert compare(s.run_dir)["max_rel_err"] == 0.0
+
+
+def test_no_cache_without_budget(tmp_path):
+    c, s = asyncio.run(run_with(ASYNC, tmp_path, [NetClient("", "dev-a"), NetClient("", "dev-b")]))
+    assert not [e for e in events(s) if e["event"] == "sent" and e.get("cached")]

@@ -13,10 +13,12 @@ from host.interp import run_chunk
 
 class NetClient:
     def __init__(self, base_url: str, device_id: str, ssl=True, name: str | None = None, stay: bool = False,
-                 encodings: str = "gzip"):
+                 encodings: str = "gzip", cache_bytes: int = 0):
         """stay: keep the connection after run_state done (the host may start another run).
         encodings: the Accept-Encoding this device sends (on the WebSocket handshake and on downloads)."""
         self.encodings = encodings
+        self.cache_bytes = cache_bytes  # the weights-cache budget it reports (spec/protocol.md, "Weights cache")
+        self._cached = (None, None)  # (weights_id, weights)
         self.fetched: list[str] = []  # every /obj id downloaded, in order
         self.wire = 0  # bytes downloaded as sent (compressed)
         self.base = base_url.rstrip("/")
@@ -29,12 +31,12 @@ class NetClient:
         self.stay = stay
 
     def hello(self) -> dict:
-        return {"type": "hello", "role": "device", "protocol": 2, "device_id": self.device_id, "name": self.name,
+        return {"type": "hello", "role": "device", "protocol": 3, "device_id": self.device_id, "name": self.name,
                 "gpu": {"vendor": "python", "architecture": "m3", "description": "reference interpreter",
                         "is_fallback": False},
                 "limits": {"max_buffer_size": 2**31, "max_storage_buffer_binding_size": 2**31},
                 "machine": {"platform": "python", "cores": 1, "memory_gb": 1, "user_agent": "netclient"},
-                "refusal": None}
+                "cache_bytes": self.cache_bytes, "refusal": None}
 
     async def run(self) -> None:
         async with aiohttp.ClientSession(auto_decompress=False) as self.http:
@@ -49,6 +51,7 @@ class NetClient:
                     kind = msg.get("type")
                     if kind == "welcome":
                         self.welcome, self.token = msg, msg.get("session_token")
+                        self._cached = (None, None)
                         if not msg.get("accepted"):
                             break
                     elif kind == "probe":
@@ -79,7 +82,12 @@ class NetClient:
     async def on_probe(self, msg: dict) -> None:
         if msg["graph_id"] != self.graph_id:
             self.ir, self.graph_id = json.loads(await self.get(msg["graph_id"])), msg["graph_id"]
-        weights = decode_tensor_set(await self.get(msg["weights_id"]))
+        if msg["weights_id"] == self._cached[0]:
+            weights = self._cached[1]
+        else:
+            raw = await self.get(msg["weights_id"])
+            weights = decode_tensor_set(raw)
+            self._cached = (msg["weights_id"], weights) if len(raw) <= self.cache_bytes else (None, None)
         batch = decode_tensor_set(await self.get(msg["batch_id"]))
         self.weights, losses = run_chunk(self.ir, weights, batch, msg["hyper"])
         self.probe_rows = next(iter(batch.values())).shape[0]

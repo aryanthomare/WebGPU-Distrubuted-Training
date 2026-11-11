@@ -25,7 +25,7 @@ DASHBOARD_DIR = Path(__file__).resolve().parents[2] / "dashboard"
 BENCH_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "bench"
 DEVICE_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 REFUSALS = {"no_webgpu", "fallback_adapter"}
-PROTOCOL = 2  # 2: job.chunk_ids (chunks in parts), gzip on /obj
+PROTOCOL = 3  # 2: job.chunk_ids (chunks in parts), gzip on /obj; 3: shuffled sets, zstd, weights cache, prefetch
 
 
 def strip(event: dict) -> dict:

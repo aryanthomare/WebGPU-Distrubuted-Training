@@ -1,6 +1,6 @@
 # Protocol spec
 
-**Status:** draft v0 (protocol 2). **Host side:** M7 Coordinator (Python). **Device side:** M8 Device agent (JS).
+**Status:** draft v0 (protocol 3). **Host side:** M7 Coordinator (Python). **Device side:** M8 Device agent (JS).
 **Also used by:** M9 Dashboard. Tensor bytes: [encoding.md](encoding.md). Graph: [ir.md](ir.md).
 
 ## New choices this draft makes (review these)
@@ -43,19 +43,23 @@ without a version change. Unknown `type` values are logged and ignored.
 ### Joining
 **`hello`** (device → host, first message)
 ```json
-{"type": "hello", "role": "device", "protocol": 2,
+{"type": "hello", "role": "device", "protocol": 3,
  "device_id": "3f2c…", "name": "Aryan's MacBook",
  "gpu": {"vendor": "apple", "architecture": "metal-3", "description": "Apple M2", "is_fallback": false},
  "limits": {"max_buffer_size": 4294967296, "max_storage_buffer_binding_size": 4294967292},
  "machine": {"platform": "macOS", "cores": 8, "memory_gb": 8, "user_agent": "…"},
+ "cache_bytes": 1073741824,
  "refusal": null}
 ```
+`cache_bytes` (protocol 3) is the memory the device will spend on keeping weights between jobs (see "Weights
+cache"): a non-negative integer; missing or invalid counts as 0. The device page uses Chrome's JS heap limit / 4,
+else `navigator.deviceMemory` / 8, else 256 MB.
 `refusal` is `"no_webgpu"` or `"fallback_adapter"` when the device can't train (then `gpu` may be `null`). It still says
 `hello`, so the dashboard can show why it was refused.
 
 **`welcome`** (host → device)
 ```json
-{"type": "welcome", "protocol": 2, "accepted": true, "session_token": "9b1e…", "run": {"name": "spiral-01", "state": "waiting"}}
+{"type": "welcome", "protocol": 3, "accepted": true, "session_token": "9b1e…", "run": {"name": "spiral-01", "state": "waiting"}}
 ```
 On refusal: `"accepted": false, "reason": "no_webgpu" | "fallback_adapter" | "protocol_version"`, and the host closes the socket.
 
@@ -98,6 +102,16 @@ The response is `{"id": "<sha256>"}`.
 `result` received (this whole-round time drives sizing), waits for every device still in the round, then averages
 in device-ID order.
 
+### Weights cache (protocol 3)
+A device keeps the weights of its latest `probe`, with their content ID, **if** that weights object is at most the
+`cache_bytes` it reported (the object's size as served, uncompressed). It keeps at most one. When a later `probe`
+names the same `weights_id`, the device uses its copy and doesn't download it.
+
+The host follows the same rule to know what a device downloaded: it remembers the last `weights_id` it sent on a
+connection and whether that object fit the device's `cache_bytes`. A `welcome` starts a connection with nothing
+cached on either side. The host still serves the object, so a device that lost its copy can always fetch it; only the
+host's byte counts (`sent` events) would then be low.
+
 ### Errors
 **`error`** (device → host)
 ```json
@@ -108,7 +122,7 @@ in device-ID order.
 | `unsupported_ops` | the graph uses ops this runtime lacks | exclude the device from the run; show it on the dashboard |
 | `hash_mismatch` | a download failed its hash check twice | drop the device from this round; its chunk returns to the pool |
 | `gpu_error` | the GPU device was lost or out of memory | drop it from this round; it may rejoin |
-| `limit_exceeded` | an object is too big for this device's GPU limits | drop it from this round; logged (the host should never cause this) |
+| `limit_exceeded` | an object is too big for this device's GPU limits, or the page ran out of memory (see below) | drop it from this round; logged (the host should never cause this) |
 
 ### Run state
 **`run_state`** (host → devices and dashboards, whenever it changes)
@@ -192,6 +206,10 @@ A, B → host   result{...}                host waits for both, averages in devi
 host → A, B   probe{round 13} ...
 ```
 
+**Out of memory on the device (protocol 3).** If a `probe` fails with an allocation error while fetching or decoding
+(a JavaScript `RangeError`), the device drops its cached weights and any prefetched data and runs the probe once more.
+A second failure, or one during a `job`, is reported as `limit_exceeded`.
+
 ## Tests
 M7 is tested with simulated Python devices that speak this protocol and train with M3, including: joining and
 refusal; a full round; a device that disconnects mid-round (its chunk returns to the pool); a late `result` (ignored);
@@ -199,7 +217,8 @@ bad uploads (401 / 409 / 413 / 422); a hash mismatch; `unsupported_ops`; the das
 M8 is tested against a stub host that replays recorded messages.
 
 ## Versioning
-`protocol` in `hello`/`welcome` is 2. It changes only when an existing message's meaning changes. Adding fields or
+`protocol` in `hello`/`welcome` is 3. It changes only when an existing message's meaning changes. Adding fields or
 new message types doesn't change it (unknown ones are ignored). Version 2: `job` carries `chunk_ids` (the chunk in
 parts) instead of `chunk_id`, and `/obj` may be gzip-encoded. The host refuses a device on another version
-(`protocol_version`); device pages come from the host, so a reload picks up the matching version.
+(`protocol_version`). Version 3: tensor sets from the host may be byte-shuffled, `/obj` may be zstd-encoded, `hello`
+carries `cache_bytes` and both sides follow the weights-cache rule, and the host may send `prefetch`; device pages come from the host, so a reload picks up the matching version.

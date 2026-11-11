@@ -2,13 +2,15 @@
 // training with the M5 runtime on this worker's GPU device. Status goes to page.js via postMessage.
 import { getDevice, requireRealAdapter } from '../gpu.js';
 import { loadGraph } from '../runtime.js';
-import { Agent } from './agent.js';
+import { Agent, cacheBudget } from './agent.js';
 
 const RECONNECT_MS = 2000;
 let deviceId, name, ws, token = null, stopped = false;
 let chain = Promise.resolve(); // host messages are handled one at a time, in order
 
 const post = (m) => self.postMessage(m);
+// memory for weights kept between jobs, reported in hello so the host knows what this device re-downloads
+const CACHE_BYTES = cacheBudget({ heapLimit: self.performance?.memory?.jsHeapSizeLimit, deviceMemory: navigator.deviceMemory });
 
 const agent = new Agent({ // one agent across reconnects, so the compiled graph is kept
   send: (m) => { if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m)); },
@@ -24,6 +26,7 @@ const agent = new Agent({ // one agent across reconnects, so the compiled graph 
   },
   loadRuntime: async (ir) => loadGraph(await getDevice(), ir),
   status: post,
+  cacheBytes: CACHE_BYTES,
 });
 
 /** What hello reports (assumptions.md, device report): GPU, limits, machine, or why this device can't train. */
@@ -50,7 +53,7 @@ async function connect() {
   ws = new WebSocket(`wss://${location.host}/ws`);
   ws.onopen = () => {
     post({ type: 'conn', text: 'connected' });
-    ws.send(JSON.stringify({ type: 'hello', role: 'device', protocol: 2, device_id: deviceId, name, ...rep }));
+    ws.send(JSON.stringify({ type: 'hello', role: 'device', protocol: 3, device_id: deviceId, name, cache_bytes: CACHE_BYTES, ...rep }));
   };
   ws.onmessage = (e) => {
     let msg;

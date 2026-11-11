@@ -8,6 +8,13 @@ function codeFor(message) {
   return 'gpu_error';
 }
 
+/** Bytes of weights the page may keep between jobs (spec/protocol.md, hello.cache_bytes). */
+export function cacheBudget({ heapLimit, deviceMemory } = {}) {
+  if (heapLimit > 0) return Math.floor(heapLimit / 4);
+  if (deviceMemory > 0) return Math.floor(deviceMemory * 2 ** 30 / 8);
+  return 256 * 2 ** 20; // unknown (Safari): iOS kills tabs at roughly 1-1.5 GB
+}
+
 export class Agent {
   /**
    * @param send (msg) => void                          JSON message to the host
@@ -15,9 +22,11 @@ export class Agent {
    * @param upload (round, bytes) => Promise<string>    POST /upload/<round>, returns the weights ID
    * @param loadRuntime (ir) => Promise<Runtime>        M5 runtime: setWeights, runChunk, readWeights, destroy
    * @param status (obj) => void                        progress for the page
+   * @param cacheBytes number                           the cache_bytes this device reported in hello
    */
-  constructor({ send, getObject, upload, loadRuntime, status = () => {} }) {
-    Object.assign(this, { send, getObject, upload, loadRuntime, status });
+  constructor({ send, getObject, upload, loadRuntime, status = () => {}, cacheBytes = 0 }) {
+    Object.assign(this, { send, getObject, upload, loadRuntime, status, cacheBytes });
+    this.cached = null; // { id, weights }: the latest probe's weights, kept if they fit cacheBytes (protocol 3)
     this.graphId = null;
     this.ir = null;
     this.runtime = null;
@@ -33,6 +42,7 @@ export class Agent {
         if (await contentId(bytes) === id) return bytes;
         why = 'hash mismatch';
       } catch (e) {
+        if (e instanceof RangeError) throw e; // out of memory, not a bad download: handled by the caller
         why = e.message;
       }
     }
@@ -42,9 +52,19 @@ export class Agent {
   /** Handle one host message. The caller handles messages one at a time, in order. */
   async handle(msg) {
     try {
-      if (msg.type === 'probe') await this.#probe(msg);
-      else if (msg.type === 'job') await this.#job(msg);
-      else if (msg.type === 'welcome' || msg.type === 'run_state') this.status(msg);
+      if (msg.type === 'probe') {
+        try {
+          await this.#probe(msg);
+        } catch (e) {
+          if (!(e instanceof RangeError)) throw e;
+          this.#forget(); // out of memory: free what we hold and try once more (protocol.md)
+          await this.#probe(msg);
+        }
+      } else if (msg.type === 'job') await this.#job(msg);
+      else if (msg.type === 'welcome' || msg.type === 'run_state') {
+        if (msg.type === 'welcome') this.#forget(); // a new connection: the host counts on nothing being held
+        this.status(msg);
+      }
     } catch (e) {
       this.#report(msg.round, e);
     }
@@ -58,7 +78,13 @@ export class Agent {
       this.runtime = await this.loadRuntime(this.ir);
       this.graphId = msg.graph_id;
     }
-    const weights = decodeTensorSet(await this.fetchVerified(msg.weights_id));
+    let weights = this.cached?.id === msg.weights_id ? this.cached.weights : null;
+    if (!weights) {
+      this.cached = null; // one set at a time: free the old one before the new one arrives
+      const bytes = await this.fetchVerified(msg.weights_id);
+      weights = decodeTensorSet(bytes);
+      if (bytes.length <= this.cacheBytes) this.cached = { id: msg.weights_id, weights };
+    }
     const batch = decodeTensorSet(await this.fetchVerified(msg.batch_id));
     this.runtime.setWeights(weights);
     const { losses, gpuMs } = await this.runtime.runChunk(batch, msg.hyper);
@@ -95,6 +121,10 @@ export class Agent {
     this.status({ type: 'job', round: msg.round, steps, gpu_ms: gpuMs, loss: losses.at(-1) });
   }
 
+  #forget() {
+    this.cached = null;
+  }
+
   #dropRuntime() {
     this.runtime?.destroy();
     this.runtime = null;
@@ -103,7 +133,7 @@ export class Agent {
 
   #report(round, e) {
     const message = String(e?.message ?? e);
-    const code = e?.code ?? codeFor(message);
+    const code = e?.code ?? (e instanceof RangeError ? 'limit_exceeded' : codeFor(message));
     const err = { type: 'error', code, round: round ?? null, message };
     if (code === 'unsupported_ops') err.detail = { ops: message.replace(/^unsupported ops:\s*/, '').split(/,\s*/) };
     if (code === 'gpu_error') this.#dropRuntime(); // next probe starts from a fresh GPU device and runtime
