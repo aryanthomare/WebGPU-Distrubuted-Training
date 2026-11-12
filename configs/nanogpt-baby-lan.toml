@@ -6,11 +6,14 @@ seed = 0
 model = "nanogpt-baby"
 
 [data]
-test_fraction = 0.1
+test_fraction = 0.1     # with window_stride: the last 10% of the text, never trained on
+window_stride = 8       # training windows every 8 characters (8x the samples of non-overlapping windows); 0 = off
 
 [train]
 batch_size = 12         # nanoGPT's baby GPT settings: batch 12, AdamW lr 1e-3, beta2 0.99, weight decay 0.1
 lr = 1e-3
+# lr_schedule = "cosine"  # lr_warmup rounds up to lr, then cosine down to lr_min (default lr / 10) at max_rounds
+# lr_warmup = 2           # (sync only; it helped in simulation, but long runs overfit either way: docs/benchmarks.md)
 strategy = "fedavg"
 optimizer = "adamw"     # or "muon" (Muon for the hidden weight matrices, AdamW for the rest; same lr)
 beta2 = 0.99

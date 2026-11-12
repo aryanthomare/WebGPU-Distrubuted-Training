@@ -26,6 +26,8 @@ the iPhone picks `reg8`, 16-29% faster there; the RTX and the Mac keep `tiled`).
 `probe_result` (in the run log's `probe` events) and remembers the choice per graph and GPU (IndexedDB).
 LAN, 2026-11-11: sync vs async for LeNet-5 and Baby GPT on Windows + Mac + iPhone (docs/benchmarks.md); devices
 needed can be set from the dashboard.
+Training options: `[train] lr_schedule = "cosine"` (sync), `[data] window_stride = 8` for text models (overlapping
+training windows, last 10% of the text held out); Baby GPT's best is ~1.50 test loss at round ~40, then it overfits.
 Next: a longer LAN comparison (lower target loss), `nanogpt-char` over the LAN, then smaller weight transfers.
 Each step is planned in `docs/superpowers/plans/`, built test-first, reviewed, then tested on the Mac.
 **Adding a new feature** (a kernel change, a new option, anything beyond a one-file fix): once the design is approved,

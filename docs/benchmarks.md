@@ -553,3 +553,40 @@ Fixed reg8 on the iPhone, ms/step over 200 steps, forced kernels alternating:
 `auto` picked reg8 2 of 2 (timed 44.5 / 31.5-32.3 ms). LAN run 20261111-235606 (Baby GPT b12, Windows + Mac +
 iPhone, 4 rounds to loss 1.50): the iPhone timed reg8 (44 / 32.8 ms) and passed every check (4e-8, 1.8e-5, 9.6e-8);
 Windows and the Mac kept tiled (the Mac timed 6.24 / 6.03 ms, under the 5% margin).
+
+## Learning-rate schedule and overlapping text windows (2026-11-12)
+
+Baby GPT on the LAN (Windows + Mac + iPhone, batch 12, AdamW lr 1e-3, 5 s rounds) stalled at a test loss of ~1.36
+from round ~30 with a constant lr (run 20261112-001450). Two host-only options were added:
+- `[train] lr_schedule = "cosine"` (`lr_min`, `lr_warmup`; sync only);
+- `[data] window_stride`: training windows every N characters, and the test set is the last `test_fraction` of the
+  text, never trained on.
+
+Without `window_stride`, the ~15,700 non-overlapping 64-character windows were seen ~3 times a round. Cosine made the
+overfitting worse, since its lower late rates memorise more (run 20261112-005800):
+
+| Round | 10 | 30 | 60 | 80 | 100 |
+|---|---|---|---|---|---|
+| constant (001450) | 1.391 | 1.368 | 1.364 | 1.362 | 1.360 |
+| cosine (005800) | 1.391 | 1.369 | 1.456 | 1.777 | 2.150 |
+
+(epoch 155 by round 57). Simulated, 40 rounds of 2 s on rtx5080/m4/iphone speeds (`host.experiments.compare`, sync):
+
+| Data | constant | cosine |
+|---|---|---|
+| non-overlapping windows, random split | 1.435 | 1.411 |
+| `window_stride = 8`, held-out last 10% | 1.594 | 1.549 |
+
+The held-out test text is harder than the random split's interleaved windows, so the two rows are not comparable.
+LAN, `window_stride = 8` and cosine over 100 rounds (run 20261112-013404, stopped at round 68): 212 checks, all
+passed (Windows' full checks included):
+
+| Round | 10 | 20 | 40 | 50 | 60 | 68 |
+|---|---|---|---|---|---|---|
+| test loss | 1.534 | 1.513 | **1.505** | 1.523 | 1.540 | 1.585 |
+| epoch | ~3 | ~7 | ~15 | ~18 | ~21 | 24 |
+
+Overlapping windows delay the overfitting (~15 epochs instead of ~10 rounds) but don't remove it. Baby GPT's best is
+~1.50 on unseen text (accuracy 55%), near nanoGPT's 1.47 for its 10.7M-weight model with dropout. Lower needs
+regularisation (dropout), stopping at the best round, or a bigger model.
+Host memory at stride 8: ~140k windows, ~140 MB for x and y.

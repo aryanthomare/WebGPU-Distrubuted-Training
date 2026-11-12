@@ -4,6 +4,9 @@
 When an assumption gets confirmed or overturned, move or edit it here.
 
 ## Decided
+- Learning-rate schedule and text windows (approved 2026-11-12): `[train] lr_schedule = "cosine"` (`lr_min` default
+  lr / 10, `lr_warmup` rounds; sync only) and `[data] window_stride` for text models (training windows every N
+  characters; the test set is the last `test_fraction` of the text). Both off by default, so old runs replay unchanged.
 - Architecture: modules talk only through three contracts (IR spec, protocol spec, tensor encoding).
   Two tracks (compute and orchestration) are built separately, each tested with a stand-in for the other, then joined.
   The module list (M1–M11 in plans.md) stays open to new modules.

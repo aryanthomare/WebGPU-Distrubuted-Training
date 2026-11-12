@@ -56,6 +56,9 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   one thread per output for short rows.
 
 **M7 Coordinator**
+- **Baby GPT overfits tiny-Shakespeare** (2026-11-12, docs/benchmarks.md "Learning-rate schedule and overlapping text
+  windows"): the test loss is best at ~1.50 around 15 epochs (round ~40 on the LAN) and rises after. Open: stop at
+  the best round (keep the best checkpoint), dropout (needs random numbers in the graph), or a bigger model.
 - **Slow devices in sync rounds** (simulated 2026-11-11, Baby GPT, sync): phones ~7.6x slower than an M4 make
   averaging worse even when they behave (2 Macs + 2 phones: loss 1.432 at 90 s, 2 Macs alone 1.418, 17% slower to
   1.5): their short jobs' results take a share of the average from the Macs'. Erratic phones (slowdowns, 1 stall in 5

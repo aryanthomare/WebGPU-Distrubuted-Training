@@ -187,6 +187,9 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   downloads (token chunks 4.2x smaller, weights 82-85% of raw), a weights cache within a memory budget the device
   reports, and in async mode the next job's data downloaded while the current job trains (88-96% of jobs).
   The weights cache rarely hits when `buffer` ≤ the device count (docs/benchmarks.md, "Network").
+- [x] Learning-rate schedule and overlapping text windows (2026-11-12): `[train] lr_schedule = "cosine"` and
+  `[data] window_stride` (held-out test text); Baby GPT's best test loss ~1.50 at round ~40, overfitting after
+  (docs/benchmarks.md, "Learning-rate schedule and overlapping text windows").
 - [x] reg8 race fixed (2026-11-11): reg8 wrote one lane of a shared `vec4f` per thread, which raced on the iPhone
   (WebKit) and at times on the Mac, so every iPhone check failed while it ran reg8; it now writes whole vec4s, passes
   M3 on the phone and is 16-29% faster than tiled there. A bench job can run a `tests/cases.js` check on a phone
