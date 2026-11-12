@@ -277,11 +277,11 @@ def test_async_resume_serves_in_flight_samples_again(tmp_path):  # Review Focus 
 # ---- final review fixes ----
 import time  # noqa: E402
 
-import host.coordinator.async_engine as async_engine  # noqa: E402
+import host.coordinator.engine as engine  # noqa: E402  (both engines evaluate through engine.evaluate)
 
 
 def test_error_in_a_device_loop_ends_the_run(tmp_path, monkeypatch):  # final review Important 1
-    real, calls = async_engine.evaluate, []
+    real, calls = engine.evaluate, []
 
     def flaky(*a):
         calls.append(1)
@@ -289,15 +289,15 @@ def test_error_in_a_device_loop_ends_the_run(tmp_path, monkeypatch):  # final re
             raise RuntimeError("checkpoint folder locked")
         return real(*a)
 
-    monkeypatch.setattr(async_engine, "evaluate", flaky)
+    monkeypatch.setattr(engine, "evaluate", flaky)
     c = make_coordinator(replace(A, max_rounds=6), [dev("a"), dev("b")], tmp_path)
     with pytest.raises(RuntimeError, match="locked"):
         run_virtual(c.run_async())
 
 
 def test_devices_do_not_wait_behind_evaluation(tmp_path, monkeypatch):  # final review Important 2
-    real = async_engine.evaluate
-    monkeypatch.setattr(async_engine, "evaluate", lambda *a: (time.sleep(0.3), real(*a))[1])
+    real = engine.evaluate
+    monkeypatch.setattr(engine, "evaluate", lambda *a: (time.sleep(0.3), real(*a))[1])
     c = make_coordinator(replace(A, max_rounds=3), [SimDevice("a", 0.05, 1e-3), SimDevice("b", 0.05, 1e-3)], tmp_path)
     s = asyncio.run(c.run_async())  # real time: evaluation runs on a worker thread
     ev = [json.loads(line) for line in (s.run_dir / "events.jsonl").read_text().splitlines()]
@@ -427,3 +427,8 @@ def test_prefetches_still_on_their_way_end_with_the_run(tmp_path):  # final revi
 def test_async_refuses_an_lr_schedule(tmp_path):                         # final review I3
     with pytest.raises(ValueError, match="sync"):
         AsyncCoordinator(replace(A, lr_schedule="cosine"), [], tmp_path)
+
+
+def test_async_eval_events_carry_validation_metrics(tmp_path):
+    c, s, ev = run(replace(A, val_fraction=0.2), [dev("a"), dev("b")], tmp_path)
+    assert of(ev, "eval") and all("val_loss" in e for e in of(ev, "eval"))

@@ -444,3 +444,25 @@ def test_defaults_keep_the_old_split_and_no_validation_set(tmp_path):
 def test_empty_validation_set_is_refused():
     with pytest.raises(ValueError, match="no validation rows"):
         build_run(replace(BASE, val_fraction=1e-6))
+
+
+def test_eval_events_carry_validation_metrics(tmp_path):
+    s = Coordinator(replace(BASE, val_fraction=0.2), devices(), tmp_path / "v").run()
+    evals = [e for e in events(s) if e["event"] == "eval"]
+    assert len(evals) == 3 and all({"loss", "accuracy", "val_loss", "val_accuracy"} <= set(e) for e in evals)
+    s0 = Coordinator(BASE, devices(), tmp_path / "n").run()
+    assert all("val_loss" not in e for e in events(s0))
+
+
+def test_targets_read_the_validation_set(tmp_path, monkeypatch):
+    import host.coordinator.engine as engine
+    real = engine.evaluate
+
+    def fake(model, loss_fn, weights, x, y):  # the validation set is the smaller one at 0.1 vs 0.2
+        m = real(model, loss_fn, weights, x, y)
+        return {**m, "accuracy": 1.0} if len(x) == n_val else {**m, "accuracy": 0.0}
+    cfg = replace(BASE, val_fraction=0.1, target_accuracy=0.9, max_rounds=5)
+    n_val = len(build_run(cfg).val_idx)
+    monkeypatch.setattr(engine, "evaluate", fake)
+    s = Coordinator(cfg, devices(), tmp_path / "t").run()
+    assert s.stopped_by == "target_accuracy" and s.rounds == 1 and s.accuracy == 0.0

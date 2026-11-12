@@ -8,8 +8,7 @@ from dataclasses import dataclass
 
 import torch
 
-from host.coordinator.engine import Coordinator, RunSummary
-from host.coordinator.evaluate import evaluate
+from host.coordinator.engine import Coordinator, RunSummary, decision
 from host.coordinator.simclock import offload
 from host.coordinator.strategy import Result
 from host.coordinator.verify import quick_check, verdict
@@ -216,8 +215,7 @@ class AsyncCoordinator(Coordinator):
                 take = len(self._buffer) if force else k
                 done, self._buffer = self._buffer[:take], self._buffer[take:]
                 self._combine(done)
-                metrics = await offload(None, evaluate, self.model, self.loss_fn, self.weights, self.test_x,
-                                        self.test_y)
+                metrics = await self._evaluate()
                 self._metrics = metrics
                 self.log.event("eval", round=self.round, **metrics)
                 kv = self.cfg.verify_every
@@ -248,11 +246,12 @@ class AsyncCoordinator(Coordinator):
         cfg = self.cfg
         if self._end is not None:
             return
+        loss, accuracy = decision(metrics)
         if self.round >= cfg.max_rounds:
             self._end = "max_rounds"
-        elif cfg.target_accuracy > 0 and metrics["accuracy"] >= cfg.target_accuracy:
+        elif cfg.target_accuracy > 0 and accuracy >= cfg.target_accuracy:
             self._end = "target_accuracy"
-        elif cfg.target_loss > 0 and metrics["loss"] <= cfg.target_loss:
+        elif cfg.target_loss > 0 and loss <= cfg.target_loss:
             self._end = "target_loss"
         if self._end is not None:
             self._wake.set()
@@ -260,8 +259,7 @@ class AsyncCoordinator(Coordinator):
     # ---- the run ----
     async def _run(self) -> RunSummary:
         cfg = self.cfg
-        self._metrics = await offload(None, evaluate, self.model, self.loss_fn, self.weights, self.test_x,
-                                      self.test_y)
+        self._metrics = await self._evaluate()
         self.log.event("run_start", round=self.round, devices=sorted(self.active), mode="async",
                        buffer=buffer_size(cfg))
         if self.round >= cfg.max_rounds:

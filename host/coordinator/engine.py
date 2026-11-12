@@ -35,6 +35,13 @@ STOP_FIELDS = {"max_rounds", "target_accuracy", "target_loss"}  # may change on 
 RESUME_FREE = STOP_FIELDS | {"port"}  # the only fields allowed to differ on resume
 
 
+def decision(metrics: dict) -> tuple[float, float]:
+    """(loss, accuracy) that best round, stopping and targets read: validation when there is a validation set."""
+    if "val_loss" in metrics:
+        return metrics["val_loss"], metrics["val_accuracy"]
+    return metrics["loss"], metrics["accuracy"]
+
+
 def _check_resume_config(cfg: RunConfig, run_dir: Path) -> None:
     saved = json.loads((run_dir / "config.json").read_text(encoding="utf-8"))
     default = asdict(RunConfig())  # a key an older run folder lacks had its default then
@@ -299,11 +306,19 @@ class Coordinator:
         self._schedule_full_checks(r, start, results, probe_idx, chunk_idx)
 
         self.weights = self.strategy.combine(self.weights, results)
-        metrics = await offload(  # off the event loop: heartbeats keep going
-            None, evaluate, self.model, self.loss_fn, self.weights, self.test_x, self.test_y)
+        metrics = await self._evaluate()
         self.log.event("eval", round=r, **metrics)
         if r % cfg.checkpoint_every == 0:
             self._checkpoint()
+        return metrics
+
+    async def _evaluate(self) -> dict:
+        """Test-set loss and accuracy, plus val_loss and val_accuracy when there is a validation set; off the event
+        loop, so heartbeats keep going."""
+        metrics = await offload(None, evaluate, self.model, self.loss_fn, self.weights, self.test_x, self.test_y)
+        if self.val_x is not None:
+            val = await offload(None, evaluate, self.model, self.loss_fn, self.weights, self.val_x, self.val_y)
+            metrics |= {"val_loss": val["loss"], "val_accuracy": val["accuracy"]}
         return metrics
 
     def run(self) -> RunSummary:
@@ -324,8 +339,7 @@ class Coordinator:
 
     async def _run(self) -> RunSummary:
         cfg = self.cfg
-        metrics = await offload(  # off the event loop: heartbeats keep going
-            None, evaluate, self.model, self.loss_fn, self.weights, self.test_x, self.test_y)
+        metrics = await self._evaluate()
         self.log.event("run_start", round=self.round, devices=sorted(self.active))
         while True:
             if self.round >= cfg.max_rounds:
@@ -346,10 +360,11 @@ class Coordinator:
                     break
                 continue
             metrics = await self._round()
-            if cfg.target_accuracy > 0 and metrics["accuracy"] >= cfg.target_accuracy:
+            loss, accuracy = decision(metrics)
+            if cfg.target_accuracy > 0 and accuracy >= cfg.target_accuracy:
                 stopped_by = "target_accuracy"
                 break
-            if cfg.target_loss > 0 and metrics["loss"] <= cfg.target_loss:
+            if cfg.target_loss > 0 and loss <= cfg.target_loss:
                 stopped_by = "target_loss"
                 break
             if self._stop:
