@@ -61,6 +61,8 @@ split-K. Nothing here is built or measured yet. Each idea needs a design and the
 - **Result:** warmed-up paired timing with a majority rule; iPhone picks reg8 6/6 (it picked tiled in 2 of 4 before),
   RTX and Mac tiled 6/6; ~2 s of load on the phone against a forced kernel, about the same as the old `auto` (docs/benchmarks.md, "Robust
   matmul choice").
+- **Later (2026-11-11):** the iPhone's reg8 was then a racing kernel (wrong results; docs/benchmarks.md, "reg8 race on
+  the iPhone"). Fixed, it is 16-29% faster than tiled on the phone and `auto` still picks it.
 - **Problem:** with split-K, `reg8` is 25% faster on the iPhone, but `auto` picked `tiled` in one of two runs
   (docs/issues.md, "Unstable matmul choice on the phone").
 - **Options:**

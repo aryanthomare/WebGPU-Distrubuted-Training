@@ -269,6 +269,9 @@ phones the bigger lever is how their results are combined (docs/issues.md, "Slow
 
 ## Matmul kernel chosen per device (2026-11-11)
 
+> **Note (2026-11-11, later):** `reg8` in this section is the racing kernel: wrong results on the iPhone (and at
+> times on the Mac), so its iPhone times are not those of a correct kernel. See "reg8 race on the iPhone".
+
 Two matmul kernels (`device/kernels/matrix.js`): `tiled` (16x16 threads, 4x4 outputs each) and `reg8` (8x8 threads,
 8x8 outputs each, vec4 reads of workgroup memory; its inner block a loop, not unrolled: unrolled it compiled ~2.5x
 slower on Windows). With `matmul: 'auto'` (the default) the runtime times whole steps with each when a graph loads
@@ -287,6 +290,9 @@ slower on Windows). With `matmul: 'auto'` (the default) the runtime times whole 
 clock still rising) until the order alternated each round. Not measured on the M4.
 
 ## Time by op on every device, and softmax per row (2026-11-11)
+
+> **Note (2026-11-11, later):** `reg8` in this section is the racing kernel: wrong results on the iPhone (and at
+> times on the Mac), so its iPhone times are not those of a correct kernel. See "reg8 race on the iPhone".
 
 `npm run bench` / the bench page now report the GPU time per step of each op's kernels, timed together in one submit
 (slope timing, so a phone's ~1 ms timer resolves it); kernels writing new params or optimizer state are grouped as
@@ -324,6 +330,9 @@ far fewer workgroups than the RTX's 84 multiprocessors: split-K and smaller tile
 looping over 768 rows: a parallel reduction).
 
 ## Split-K for weight gradients (2026-11-11)
+
+> **Note (2026-11-11, later):** `reg8` in this section is the racing kernel: wrong results on the iPhone (and at
+> times on the Mac), so its iPhone times are not those of a correct kernel. See "reg8 race on the iPhone".
 
 Matmul speed follows the number of 64x64 output tiles (one workgroup each); weight gradients have few tiles and a long
 K (the batch's tokens), so `lower.js` now runs an `mm`/`bmm` with fewer than 256 tiles and K >= 256 as S partial
@@ -457,6 +466,9 @@ the same code took 108-120 ms.
 
 ## Robust matmul choice (2026-11-12)
 
+> **Note (2026-11-11, later):** `reg8` in this section is the racing kernel: wrong results on the iPhone (and at
+> times on the Mac), so its iPhone times are not those of a correct kernel. See "reg8 race on the iPhone".
+
 `matmul: 'auto'` used to time each kernel as a slope (2r steps minus r steps, best of 3) right after load. On the
 iPhone that came out in whole milliseconds, 5-10 ms off the real step times, and picked `tiled` in 2 of 4 runs (jobs 7-10: two
 with split-K, where forced `reg8` is ~25% faster, and two without, where it is 6-11% faster; job 7 is the clear
@@ -494,6 +506,9 @@ Load time (graph load including the choice), `main` -> branch:
 
 ## Matmul kernel in run logs (2026-11-12)
 
+> **Note (2026-11-11, later):** `reg8` in this section is the racing kernel: wrong results on the iPhone (and at
+> times on the Mac), so its iPhone times are not those of a correct kernel. See "reg8 race on the iPhone".
+
 Devices now send their matmul kernel in `probe_result.matmul` (spec/protocol.md), and the host records it on every
 `probe` event. A device's choice is remembered per graph and GPU in IndexedDB (key: the adapter plus every matmul
 shader's text), so a later load uses it without timing. LAN check: Baby GPT (b12), 3 rounds, Mac (`join.js`) and
@@ -505,3 +520,33 @@ iPhone, twice, the iPhone page reloaded between the runs:
 | 1 | Mac M4 | tiled, timed 6.2 / 7.1 ms, remembered: false |
 | 2 | iPhone | reg8, remembered: true (no timing) |
 | 2 | Mac M4 | tiled, timed 6.3 / 7.2 ms, remembered: false (`join.js` starts a fresh profile) |
+
+## reg8 race on the iPhone (2026-11-11)
+
+Every live check of the iPhone against M3 failed while it ran `reg8` (errors 0.067 to 1.06;
+runs 20261111-223453, -223654, -225857), while Windows and the Mac passed. Checks run on the phone itself
+(a bench job that calls `device/tests/cases.js`, branch `iphone-verify`):
+
+| Check (iPhone) | reg8, before | reg8, fixed | tiled |
+|---|---|---|---|
+| One matmul, 64x16x64 | error 0.83 | 2.0e-7 | 2.0e-7 |
+| 128x96x192; 70x33x50 both transposed; 65x17x130 + bias | 0.88-0.93 | 4e-7 to 1.8e-6 | 1.8e-6 |
+| Split-K, 70x200x65 in 3 | - | 2.1e-6 | - |
+| One AdamW step of `gpt_tiny_adamw` vs M3 | fails (loss 4.1697, want 4.1805) | passes | passes |
+
+With split-K or split sums off, reg8 failed the same way, so neither was involved. Cause: reg8 filled workgroup
+memory one float per thread, four threads writing the four lanes of one shared `vec4f`. WGSL allows a lane write to
+touch the whole vector, and WebKit's compiler (Chrome on iOS) does: the threads overwrote each other. On the Mac the
+same race showed up in `npm test` on the old code (10 reg8 tests failing in one run); Dawn on the RTX never raced. The fix
+has each thread build 4 whole `vec4f`s and write them whole (`device/kernels/matrix.js`).
+
+Fixed reg8 on the iPhone, ms/step over 200 steps, forced kernels alternating:
+
+| Model | tiled | reg8 (fixed) |
+|---|---|---|
+| Baby GPT b12 | 40.6, 40.4 | 28.7, 28.6 (-29%) |
+| Baby GPT b48 | 152.1 (a second run: 951.9, an outlier) | 126.2, 130.5 (-16%) |
+
+`auto` picked reg8 2 of 2 (timed 44.5 / 31.5-32.3 ms). LAN run 20261111-235606 (Baby GPT b12, Windows + Mac +
+iPhone, 4 rounds to loss 1.50): the iPhone timed reg8 (44 / 32.8 ms) and passed every check (4e-8, 1.8e-5, 9.6e-8);
+Windows and the Mac kept tiled (the Mac timed 6.24 / 6.03 ms, under the 5% margin).

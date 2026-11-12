@@ -187,6 +187,10 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   downloads (token chunks 4.2x smaller, weights 82-85% of raw), a weights cache within a memory budget the device
   reports, and in async mode the next job's data downloaded while the current job trains (88-96% of jobs).
   The weights cache rarely hits when `buffer` ≤ the device count (docs/benchmarks.md, "Network").
+- [x] reg8 race fixed (2026-11-11): reg8 wrote one lane of a shared `vec4f` per thread, which raced on the iPhone
+  (WebKit) and at times on the Mac, so every iPhone check failed while it ran reg8; it now writes whole vec4s, passes
+  M3 on the phone and is 16-29% faster than tiled there. A bench job can run a `tests/cases.js` check on a phone
+  (docs/benchmarks.md, "reg8 race on the iPhone").
 - [x] Matmul kernel in run logs (2026-11-12): `probe_result.matmul` (spec/protocol.md) is logged on every `probe`
   event; devices remember their choice per graph and GPU in IndexedDB, so only the first load times it.
 - [x] Robust matmul choice (2026-11-12): `auto` times the kernels in warmed-up, alternating pairs and keeps reg8 only on

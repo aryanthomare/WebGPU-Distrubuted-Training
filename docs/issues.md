@@ -36,6 +36,11 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 - Mac dev setup needs Node 20+ (brew node@20 is keg-only: add its bin to PATH), Google Chrome, and a `.venv` with torch 2.13.0 + numpy + aiohttp + cryptography + pytest (Homebrew Python refuses system pip installs, PEP 668).
 
 **M5 Runtime**
+- **Mac-only test failures** (2026-11-11, also on the older `main`, not from the reg8 fix): in `npm test` on the M4,
+  (1) fused and unfused `gpt_tiny_adamw`/`gpt_tiny_muon` differ by ~2e-6 on near-zero `c_attn.bias` gradients (the
+  1e-6 relative tolerance is tighter than float noise there?), and (2) `log_softmax` of a row filled with float32 min
+  gives 0, not -log(4) (softmax per row on Metal). Open: is (2) a real Metal bug in `reduce.js`'s row kernel? A fully
+  masked row doesn't occur in causal attention, but Hugging Face-style masks can make one.
 - **Matmuls leave fast GPUs idle at small batches** (2026-11-11): split-K now covers weight gradients
   (docs/benchmarks.md, "Split-K"). Open: forward shapes with 24 tiles (768x128 outputs) still run at ~2.5 TFLOP/s on the
   RTX (smaller tiles?); on the Mac the kernel itself tops out at ~1.45 TFLOP/s; a parallel `sum` for bias gradients
@@ -88,6 +93,15 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   amplifies float differences) to stand in for them. Open: a rare GPU error (e.g. a race in the chunk-part pipeline)
   or AdamW sensitivity on that chunk? Saving a failed check's inputs and the first step where the device's losses
   leave M3's would tell.
+
+- **The iPhone trained on wrong matmuls while it ran `reg8`** (2026-11-11, closed): every live check of the phone
+  failed (errors 0.067-1.06) from the robust matmul choice on, because reg8 raced on WebKit. Fixed in
+  `device/kernels/matrix.js`; LAN run 20261111-235606 passes every iPhone check (docs/benchmarks.md, "reg8 race on
+  the iPhone"). Runs from earlier on 2026-11-11 where the phone may have picked reg8 were not re-checked. Lesson: run a
+  phone M3 check (a bench `call` job) after kernel changes, not only timings.
+- **An iPhone download failed twice** (2026-11-11, run 20261111-235606, round 2): `hash_mismatch` "object ... failed
+  twice (Load failed)" on its first probe; it rejoined at once and trained normally. Open: a fetch the phone drops
+  right after switching pages, or a server-side problem? Watch for it in later phone runs.
 
 **Network (M6/M10)**
 - **Weights are ~85% incompressible and are what a job waits for** (docs/benchmarks.md, "Network"): 37 MB down and
