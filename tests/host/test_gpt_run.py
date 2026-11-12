@@ -9,8 +9,10 @@ import torch
 from host.coordinator.engine import Coordinator
 from host.coordinator.evaluate import evaluate
 from host.coordinator.sim import SimDevice
+from host.encoding import encode_tensor_set
 from host.experiments.config import RunConfig, load_config
 from host.experiments.replay import compare
+from host.experiments.runlog import RunLog
 from host.experiments.sample import sample
 from host.models import MODELS
 from host.models.gpt import gpt, lm_loss
@@ -151,3 +153,14 @@ def test_sample_prints_text(tmp_path):
     text = sample(s.run_dir, chars=50, seed=1)
     assert len(text) == 50 and set(text) <= set(chars)
     assert sample(s.run_dir, chars=50, seed=1) == text
+
+
+def test_sample_uses_the_best_weights_unless_final(tmp_path):
+    s = Coordinator(replace(BASE, max_rounds=2), devices(), tmp_path).run()
+    rnd, best, info = RunLog.read_best(s.run_dir)
+    zero = {k: torch.zeros_like(v) for k, v in best.items()}
+    (s.run_dir / "checkpoints" / f"best-{rnd:05d}.wgts").write_bytes(encode_tensor_set(zero))
+    assert sample(s.run_dir, chars=20) != sample(s.run_dir, chars=20, final=True)
+    for p in (s.run_dir / "checkpoints").glob("best*"):  # Review Focus 4: an older run folder
+        p.unlink()
+    assert sample(s.run_dir, chars=20) == sample(s.run_dir, chars=20, final=True)

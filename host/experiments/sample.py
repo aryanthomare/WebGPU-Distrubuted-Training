@@ -1,6 +1,9 @@
-"""Print text sampled from a GPT run's latest checkpoint (host CPU), to read what the model has learned.
+"""Print text sampled from a GPT run's best round (host CPU), to read what the model has learned.
 
-python -m host.experiments.sample <run dir> [--chars 500] [--seed 0] [--temperature 1.0]
+python -m host.experiments.sample <run dir> [--chars 500] [--seed 0] [--temperature 1.0] [--final]
+
+The best round's weights (checkpoints/best.json) by default; --final, or a run folder made before best rounds were
+kept, uses the latest checkpoint instead.
 """
 import argparse
 import json
@@ -21,12 +24,13 @@ def vocabulary(cfg: RunConfig) -> list[str]:
     return shakespeare()
 
 
-def sample(run_dir: Path, chars: int = 500, seed: int = 0, temperature: float = 1.0) -> str:
+def sample(run_dir: Path, chars: int = 500, seed: int = 0, temperature: float = 1.0, final: bool = False) -> str:
     meta = json.loads((Path(run_dir) / "config.json").read_text(encoding="utf-8"))
     cfg = RunConfig(**{f.name: meta[f.name] for f in fields(RunConfig) if f.name in meta})
     model_fn, _, data_fn = MODELS[cfg.model]
     model = model_fn(cfg.seed)
-    found = RunLog.read_latest_checkpoint(Path(run_dir))
+    found = None if final else RunLog.read_best(Path(run_dir))
+    found = found or RunLog.read_latest_checkpoint(Path(run_dir))
     if found is None:
         raise ValueError(f"{run_dir}: no checkpoint")
     weights = found[1]
@@ -48,5 +52,6 @@ if __name__ == "__main__":
     p.add_argument("--chars", type=int, default=500)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--temperature", type=float, default=1.0)
+    p.add_argument("--final", action="store_true", help="the last checkpoint's weights, not the best round's")
     a = p.parse_args()
-    print(sample(a.run_dir, a.chars, a.seed, a.temperature))
+    print(sample(a.run_dir, a.chars, a.seed, a.temperature, a.final))
