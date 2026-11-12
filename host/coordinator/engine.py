@@ -27,13 +27,13 @@ class RunSummary:
     rounds: int
     accuracy: float
     loss: float
-    stopped_by: str  # "max_rounds" | "target_accuracy" | "target_loss" | "stop" | "no_devices"
+    stopped_by: str  # "max_rounds" | "target_accuracy" | "target_loss" | "patience" | "stop" | "no_devices"
     run_dir: Path
     best_round: int = 0
     best_loss: float = float("nan")  # test loss at the best round
 
 
-STOP_FIELDS = {"max_rounds", "target_accuracy", "target_loss"}  # may change on resume (e.g. to extend a run)
+STOP_FIELDS = {"max_rounds", "target_accuracy", "target_loss", "patience"}  # may change on resume (e.g. to extend a run)
 RESUME_FREE = STOP_FIELDS | {"port"}  # the only fields allowed to differ on resume
 
 
@@ -182,6 +182,18 @@ class Coordinator:
         self.best = {"round": self.round, **metrics}
         self.log.best(self.round, self.weights, metrics)
         self.log.event("best", round=self.round, **metrics)
+
+    def _target_reached(self, metrics: dict) -> str | None:
+        """Why the run should stop after this evaluation, if a target or patience says so."""
+        cfg = self.cfg
+        loss, accuracy = decision(metrics)
+        if cfg.target_accuracy > 0 and accuracy >= cfg.target_accuracy:
+            return "target_accuracy"
+        if cfg.target_loss > 0 and loss <= cfg.target_loss:
+            return "target_loss"
+        if cfg.patience > 0 and self.round - self.best["round"] >= cfg.patience:
+            return "patience"
+        return None
 
     def _best_fields(self) -> dict:
         return {"best_round": self.best["round"], "best_loss": self.best["loss"]}
@@ -385,12 +397,8 @@ class Coordinator:
                     break
                 continue
             metrics = await self._round()
-            loss, accuracy = decision(metrics)
-            if cfg.target_accuracy > 0 and accuracy >= cfg.target_accuracy:
-                stopped_by = "target_accuracy"
-                break
-            if cfg.target_loss > 0 and loss <= cfg.target_loss:
-                stopped_by = "target_loss"
+            stopped_by = self._target_reached(metrics)
+            if stopped_by:
                 break
             if self._stop:
                 stopped_by = "stop"

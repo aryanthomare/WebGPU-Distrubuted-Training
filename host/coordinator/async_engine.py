@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 import torch
 
-from host.coordinator.engine import Coordinator, RunSummary, decision
+from host.coordinator.engine import Coordinator, RunSummary
 from host.coordinator.simclock import offload
 from host.coordinator.strategy import Result
 from host.coordinator.verify import quick_check, verdict
@@ -247,13 +247,10 @@ class AsyncCoordinator(Coordinator):
         cfg = self.cfg
         if self._end is not None:
             return
-        loss, accuracy = decision(metrics)
         if self.round >= cfg.max_rounds:
             self._end = "max_rounds"
-        elif cfg.target_accuracy > 0 and accuracy >= cfg.target_accuracy:
-            self._end = "target_accuracy"
-        elif cfg.target_loss > 0 and loss <= cfg.target_loss:
-            self._end = "target_loss"
+        else:
+            self._end = self._target_reached(metrics)
         if self._end is not None:
             self._wake.set()
 

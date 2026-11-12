@@ -105,3 +105,13 @@ def test_val_fraction_is_checked(tmp_path):
     for bad in ("val_fraction = -0.1", "val_fraction = 0.5\ntest_fraction = 0.5"):
         with pytest.raises(ValueError, match="val_fraction"):
             load(bad)
+
+
+def test_patience_is_checked(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text("[rounds]\npatience = 5\n")
+    assert load_config(p).patience == 5
+    for bad in ("-1", "1.5"):
+        p.write_text(f"[rounds]\npatience = {bad}\n")
+        with pytest.raises(ValueError, match="patience"):
+            load_config(p)

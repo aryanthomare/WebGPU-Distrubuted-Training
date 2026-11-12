@@ -37,8 +37,9 @@ class RunConfig:
     deadline_factor: float = 3.0
     min_devices: int = 2
     max_rounds: int = 200
-    target_accuracy: float = 0.0  # 0 = off
-    target_loss: float = 0.0  # 0 = off; stop when the test loss is at or below it
+    target_accuracy: float = 0.0  # 0 = off; read on the validation set when there is one, else the test set
+    target_loss: float = 0.0  # 0 = off; stop when the loss is at or below it (validation set if any, else test)
+    patience: int = 0  # 0 = off; stop after this many rounds without a better loss (validation set if any, else test)
     checkpoint_every: int = 10
     timing_override: bool = False  # deterministic mode: size chunks from fixed_s/per_sample_s, not measurements
     fixed_s: float = 0.05
@@ -57,8 +58,8 @@ SECTIONS = {
     "train": {"batch_size", "lr", "lr_schedule", "lr_min", "lr_warmup", "strategy", "server_optimizer", "server_lr", "server_momentum", "server_beta1",
               "server_beta2", "server_tau", "optimizer", "beta1", "beta2", "eps", "weight_decay", "momentum", "ns_steps",
               "muon_weight_decay"},
-    "rounds": {"target_seconds", "deadline_factor", "min_devices", "max_rounds", "target_accuracy", "target_loss", "checkpoint_every",
-               "verify_every", "verify_tolerance", "round_tolerance", "mode",
+    "rounds": {"target_seconds", "deadline_factor", "min_devices", "max_rounds", "target_accuracy", "target_loss", "patience",
+               "checkpoint_every", "verify_every", "verify_tolerance", "round_tolerance", "mode",
                "buffer"},
     "timing_override": {"enabled", "fixed_s", "per_sample_s"},
     "server": {"port"},
@@ -108,6 +109,11 @@ def _check_lr(cfg: RunConfig) -> None:
         raise ValueError(f"lr_warmup must be an integer >= 0, not {cfg.lr_warmup!r}")
     if cfg.lr_min is not None and not 0 <= cfg.lr_min <= cfg.lr:
         raise ValueError(f"lr_min must be between 0 and lr ({cfg.lr}), not {cfg.lr_min!r}")
+
+
+def _check_patience(cfg: RunConfig) -> None:
+    if type(cfg.patience) is not int or cfg.patience < 0:
+        raise ValueError(f"patience must be an integer >= 0 (rounds; 0 = off), not {cfg.patience!r}")
 
 
 def _check_held_out(cfg: RunConfig) -> None:
@@ -169,6 +175,7 @@ def load_config(path: Path) -> RunConfig:
         _check_lr(cfg)
         _check_stride(cfg)
         _check_held_out(cfg)
+        _check_patience(cfg)
     except ValueError as e:
         raise ValueError(f"{path}: {e}") from e
     return cfg

@@ -516,3 +516,27 @@ def test_resume_from_a_checkpoint_older_than_the_best(tmp_path):  # Review Focus
     r = Coordinator(replace(cfg, max_rounds=5), devices(), tmp_path / "c", resume_from=s.run_dir).run()
     after = RunLog.read_best(r.run_dir)[2]
     assert r.rounds == 5 and decision(after)[0] <= decision(before)[0]
+
+
+# a constant loss, so no round beats round 0. lr = 0 is not enough: FedAvg sums w * n_i / total, which changes the
+# last bits of the weights unless the devices trained equal sample counts.
+def flat(monkeypatch):
+    import host.coordinator.engine as engine
+    monkeypatch.setattr(engine, "evaluate", lambda *a: {"loss": 1.0, "accuracy": 0.5})
+
+
+def test_patience_stops_after_rounds_without_improvement(tmp_path, monkeypatch):
+    flat(monkeypatch)
+    cfg = replace(BASE, val_fraction=0.2, patience=2, max_rounds=10)
+    s = Coordinator(cfg, devices(), tmp_path / "p").run()
+    assert (s.stopped_by, s.rounds, s.best_round) == ("patience", 2, 0)
+    off = Coordinator(replace(cfg, patience=0, max_rounds=4), devices(), tmp_path / "o").run()
+    assert (off.stopped_by, off.rounds) == ("max_rounds", 4)
+
+
+def test_resume_may_change_patience(tmp_path, monkeypatch):
+    flat(monkeypatch)
+    cfg = replace(BASE, checkpoint_every=1, max_rounds=2)
+    s = Coordinator(cfg, devices(), tmp_path / "r").run()
+    r = Coordinator(replace(cfg, max_rounds=10, patience=3), devices(), tmp_path / "r", resume_from=s.run_dir).run()
+    assert (r.stopped_by, r.rounds) == ("patience", 3)

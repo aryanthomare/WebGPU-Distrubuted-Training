@@ -440,3 +440,8 @@ def test_async_stop_considers_the_forced_update_for_best(tmp_path):  # Review Fo
     best = RunLog.read_best(s.run_dir)[2]
     assert forced["round"] == 1 and best["val_loss"] <= forced["val_loss"] and s.best_round == best["round"]
     assert (best["round"] == 1) == (forced["val_loss"] < of(ev, "best")[0]["val_loss"])
+
+
+def test_async_patience(tmp_path):  # lr = 0 is exact here (async adds weighted deltas, and every delta is 0)
+    c, s, ev = run(replace(A, val_fraction=0.2, lr=0.0, patience=2, max_rounds=20), [dev("a"), dev("b")], tmp_path)
+    assert (s.stopped_by, s.rounds, s.best_round) == ("patience", 2, 0)
