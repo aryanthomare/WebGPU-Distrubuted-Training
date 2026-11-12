@@ -81,6 +81,8 @@ function splitSums(nodes, metaOf, names, rule, views) {
   return nodes.flatMap((node) => {
     if (node.op !== 'aten.sum.dim_IntList' || node.out.dtype !== 'float32') return [node];
     const [x, dimsArg = [], keepdim = false] = node.args;
+    // the new nodes are float32 with no kwargs: a dtype kwarg or an int input would be mislabelled, not refused
+    if (Object.keys(node.kwargs ?? {}).length || metaOf(x.ref).dtype !== 'float32') return [node];
     const shape = metaOf(x.ref).shape, rank = shape.length;
     const dims = dimsArg.length ? dimsArg.map((d) => (d < 0 ? d + rank : d)) : [...Array(rank).keys()];
     const k = dims.length;

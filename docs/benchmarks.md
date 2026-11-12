@@ -442,7 +442,7 @@ Step time, `main` -> branch (`lower.js` swapped between alternating runs; RTX an
 | Mac M4 | Baby GPT b12 | 6.10 ms | 5.94 ms (-2.6%) |
 | Mac M4 | Baby GPT b48 (100 steps) | 22.18 ms | 21.71 ms (-2.1%) |
 | Mac M4 | `nanogpt-char` b64 (5 steps) | 1,068 ms | 1,043 ms (-2.4%) |
-| iPhone | Baby GPT b12 | 32.0 ms (median of 9) | 30.4 ms (median of 4) (-5%) |
+| iPhone | Baby GPT b12 | 32.0 ms (median of 9) | 30.4 ms (median of 4) (0 to -5%, see below) |
 | iPhone | Baby GPT b48 | 103.2 ms | 97.0 ms (-6%) |
 
 `sum` group, branch vs before: RTX b48 0.64 -> 0.38 ms, RTX char 6.0 -> 3.1 ms; Mac b12 0.65 -> 0.61 ms, Mac b48 2.17
@@ -450,6 +450,7 @@ Step time, `main` -> branch (`lower.js` swapped between alternating runs; RTX an
 reducing the last dim), which this change leaves alone.
 
 iPhone notes: each result's kernel count (440 before, 434 after) shows which code it ran. The b12 runs in strict
-alternation came out 30.4-30.5 ms after and 30.4 / 32.2 ms before, so -5% is from the medians and noisy. The b48 pair
+alternation came out 30.4-30.5 ms after and 30.4 / 32.2 ms before (0-5%); -5% is from the medians, so the phone's
+gain at b12 is uncertain. The Mac `nanogpt-char` row is one 5-step run per side. The b48 pair
 is the first three runs (97.0 ms after on both sides of 103.2 ms before); the phone then heated up and later runs of
 the same code took 108-120 ms.

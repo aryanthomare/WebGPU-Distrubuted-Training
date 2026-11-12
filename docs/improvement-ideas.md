@@ -22,7 +22,7 @@ split-K. Nothing here is built or measured yet. Each idea needs a design and the
 | 3 | Multi-output fused kernels (optimizer update, layer norm) | −54 (optimizer) and −18 (layer norm) kernels at b12 | medium; new feature |
 | 4 | Make the phone's `auto` matmul choice stable | up to 25% on the iPhone when it picks wrong | small; needs a design |
 | 5 | ~~Drop no-op `expand` copies~~ **done** | measured together with 6 | small (`lower.js`) |
-| 6 | ~~Parallel `sum` for few outputs over a long reduction~~ **done** (as split sums in `lower.js`) | 5 + 6: RTX −4 to −9%, Mac −2 to −3%, iPhone ~−5% | small (`lower.js`) |
+| 6 | ~~Parallel `sum` for few outputs over a long reduction~~ **done** (as split sums in `lower.js`) | 5 + 6: RTX −4 to −9%, Mac −2 to −3%, iPhone 0 to −6% (noisy) | small (`lower.js`) |
 
 ### 1. Fuse scalar-shaped nodes into their readers (done 2026-11-11)
 - **Result:** 527 → 440 kernels at b12 (735 → 612 for char); Baby GPT b12 6.5% faster on the RTX, 1.7% on the

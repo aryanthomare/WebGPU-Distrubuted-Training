@@ -188,7 +188,7 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   reports, and in async mode the next job's data downloaded while the current job trains (88-96% of jobs).
   The weights cache rarely hits when `buffer` ≤ the device count (docs/benchmarks.md, "Network").
 - [x] No-op expands and split sums (2026-11-11): same-shape expands read their source, and bias-gradient and loss sums
-  run as two short sums (`lower.js`); RTX 4-9% faster, Mac 2-3%, iPhone ~5% (docs/benchmarks.md).
+  run as two short sums (`lower.js`); RTX 4-9% faster, Mac 2-3%, iPhone 0-6% (noisy; docs/benchmarks.md).
 - [x] Scalar fusion (2026-11-11): one-element element-wise nodes fuse into their readers (`lower.js`); Baby GPT
   b12 527 -> 440 kernels per step, 6.5% faster on the RTX, 1.7% on the Mac (docs/benchmarks.md, "Scalar fusion").
 - [x] Split-K for weight gradients (2026-11-11): matmuls with few output tiles and a long K run as partial matmuls

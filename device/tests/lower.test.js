@@ -268,3 +268,12 @@ test('splitSum with views: false copies the view', () => {
   const view = lower(sumGraph([48, 64, 128], [0, 1], [128]), { views: false }).find((n) => n.name === 's_sumview');
   assert.ok(view && !view.view);
 });
+
+test('splitSum leaves alone a sum with kwargs or a non-float32 input (it would mislabel the data)', () => {
+  const withDtype = sumGraph([3072, 128], [0], [128]);
+  withDtype.nodes[0].kwargs = { dtype: 'float32' };
+  assert.equal(sumSplit(lower(withDtype)), null);
+  const intInput = sumGraph([3072, 128], [0], [128]);
+  intInput.inputs[0].dtype = 'int64';
+  assert.equal(sumSplit(lower(intInput)), null);
+});
