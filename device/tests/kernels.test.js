@@ -207,6 +207,10 @@ test('cat refuses more than 7 inputs', async () => {
     { dtype: 'float32', shape: [8] }, ins), /at most 7/);
 });
 
+test("the device agent's IndexedDB store: missing is null, a value round-trips, no IndexedDB is a no-op", async () => {
+  assert.deepEqual(await inPage('idbStoreCase'), { missing: null, back: { kernel: 'reg8' }, blocked: null });
+});
+
 test('a split sum equals the float64 sum', async () => {
   for (const c of [{ shape: [48, 64, 128], dims: [0, 1] }, { shape: [3072], dims: [] }, { shape: [1000, 7], dims: [0] },
     { shape: [96, 32, 64], dims: [0, 1], viewInput: true }]) {

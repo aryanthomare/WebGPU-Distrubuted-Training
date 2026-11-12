@@ -3,6 +3,7 @@
 import { getDevice, requireRealAdapter } from '../gpu.js';
 import { loadGraph } from '../runtime.js';
 import { Agent, cacheBudget } from './agent.js';
+import { idbStore } from './store.js';
 
 const RECONNECT_MS = 2000;
 let deviceId, name, ws, token = null, stopped = false;
@@ -11,6 +12,8 @@ let chain = Promise.resolve(); // host messages are handled one at a time, in or
 const post = (m) => self.postMessage(m);
 // memory for weights kept between jobs, reported in hello so the host knows what this device re-downloads
 const CACHE_BYTES = cacheBudget({ heapLimit: self.performance?.memory?.jsHeapSizeLimit, deviceMemory: navigator.deviceMemory });
+
+const MATMUL_CACHE = idbStore('wgdt', 'matmul');
 
 const agent = new Agent({ // one agent across reconnects, so the compiled graph is kept
   send: (m) => { if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m)); },
@@ -24,7 +27,8 @@ const agent = new Agent({ // one agent across reconnects, so the compiled graph 
     if (!r.ok) throw new Error(`upload for round ${round}: ${r.status} ${await r.text()}`);
     return (await r.json()).id;
   },
-  loadRuntime: async (ir) => loadGraph(await getDevice(), ir),
+  // the matmul choice is remembered per graph and GPU, so a reload skips timing it (runtime.js matmulCache)
+  loadRuntime: async (ir) => loadGraph(await getDevice(), ir, { matmulCache: MATMUL_CACHE }),
   status: post,
   cacheBytes: CACHE_BYTES,
 });

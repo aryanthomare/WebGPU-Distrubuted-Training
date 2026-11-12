@@ -488,3 +488,16 @@ export async function rememberCase(fixture, other) {
   try { await load(fixture, { get: async () => ({ kernel: 'nope' }), set: async () => {} }); } catch (e) { error = e.message; }
   return { first, second, third, size: map.size, error };
 }
+
+/** The device agent's IndexedDB store (agent/store.js): a missing key, a round trip, and a store with no IndexedDB. */
+export async function idbStoreCase() {
+  const { idbStore } = await import('../agent/store.js');
+  const store = idbStore('wgdt-test', 'matmul');
+  const missing = await store.get(`missing-${Math.random()}`);
+  const key = `k-${Math.random()}`;
+  await store.set(key, { kernel: 'reg8' });
+  const back = await store.get(key);
+  const none = idbStore('wgdt-test', 'matmul', { idb: undefined }); // private mode / blocked: get null, set a no-op
+  await none.set('x', { kernel: 'reg8' });
+  return { missing, back, blocked: await none.get('x') };
+}

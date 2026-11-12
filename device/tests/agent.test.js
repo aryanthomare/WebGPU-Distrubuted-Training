@@ -9,7 +9,8 @@ import { fixture } from './helpers.js';
 const fx = (name) => new Uint8Array(fixture(`fixtures/ir/spiral_mlp/${name}`));
 const CHUNK_ROWS = decodeTensorSet(fx('chunk.wgts')).get('x').shape[0];
 
-async function setup({ corrupt = 0, loadError, runError, uploadError, badPart = false, cacheBytes = 0, rangeErrors = 0 } = {}) {
+async function setup({ corrupt = 0, loadError, runError, uploadError, badPart = false, cacheBytes = 0, rangeErrors = 0,
+  matmulChoice = null } = {}) {
   const objs = new Map();
   const add = async (bytes) => { const id = await contentId(bytes); objs.set(id, bytes); return id; };
   const ids = { graph: await add(fx('graph.json')), weights: await add(fx('weights.wgts')),
@@ -19,6 +20,7 @@ async function setup({ corrupt = 0, loadError, runError, uploadError, badPart = 
   const weights = decodeTensorSet(fx('after_chunk.wgts'));
   let loads = 0, corruptLeft = corrupt, rangeLeft = rangeErrors;
   const runtime = {
+    matmulChoice,
     setWeights() {},
     async runChunk(chunk) {
       if (runError) throw new Error(runError);
@@ -80,6 +82,16 @@ test('probe then job sends probe_result and result', async () => {
   assert.equal(r.weights_id, 'w1');
   assert.equal(r.losses.length, CHUNK_ROWS / 8);
   assert.deepEqual(decodeTensorSet(uploads[0]), weights);
+});
+
+test("probe_result carries the runtime's matmul choice", async () => {
+  const choice = { kernel: 'reg8', ms: { tiled: 44, reg8: 34 }, pairs: 10, remembered: false };
+  const { agent, ids, sent } = await setup({ matmulChoice: choice });
+  await agent.handle(probe(ids, 1));
+  assert.deepEqual(sent[0].matmul, { kernel: 'reg8', tiled_ms: 44, reg8_ms: 34, remembered: false });
+  const remembered = await setup({ matmulChoice: { kernel: 'tiled', ms: null, remembered: true } });
+  await remembered.agent.handle(probe(remembered.ids, 1));
+  assert.deepEqual(remembered.sent[0].matmul, { kernel: 'tiled', tiled_ms: null, reg8_ms: null, remembered: true });
 });
 
 test('graph is fetched and loaded once across rounds', async () => {

@@ -115,6 +115,8 @@ test('two Chrome clients train with the real host while the dashboard watches', 
   assert.equal(results.length, 10);
   assert.equal(new Set(results.map((e) => e.device)).size, 2);
   assert.deepEqual(ev.filter((e) => e.event === 'dropped'), []); // the slow first probe fits the deadline
+  const probes = ev.filter((e) => e.event === 'probe'); // each device reports its matmul kernel (probe_result.matmul)
+  assert.ok(probes.length && probes.every((e) => ['tiled', 'reg8'].includes(e.matmul?.kernel)), JSON.stringify(probes.map((e) => e.matmul)));
   const verifies = ev.filter((e) => e.event === 'verify'); // live verification against M3 on this GPU
   assert.ok(verifies.every((e) => e.ok && e.error < 1e-4), `verify: ${JSON.stringify(verifies.filter((e) => !e.ok))}`);
   assert.equal(verifies.filter((e) => e.level === 'quick').length, results.length);

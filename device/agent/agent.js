@@ -119,7 +119,9 @@ export class Agent {
     this.runtime.setWeights(weights);
     const { losses, gpuMs } = await this.runtime.runChunk(batch, msg.hyper);
     this.probedRound = msg.round;
-    this.send({ type: 'probe_result', round: msg.round, gpu_ms: gpuMs, loss: losses[0] });
+    const c = this.runtime.matmulChoice; // the kernel it runs (spec/protocol.md, probe_result.matmul)
+    const matmul = c && { kernel: c.kernel, tiled_ms: c.ms?.tiled ?? null, reg8_ms: c.ms?.reg8 ?? null, remembered: Boolean(c.remembered) };
+    this.send({ type: 'probe_result', round: msg.round, gpu_ms: gpuMs, loss: losses[0], ...(matmul && { matmul }) });
     this.status({ type: 'probe', round: msg.round, loss: losses[0], gpu_ms: gpuMs });
   }
 
