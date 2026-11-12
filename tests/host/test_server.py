@@ -373,3 +373,13 @@ def test_a_prefetch_for_a_job_already_probed_is_not_sent(tmp_path):  # final rev
     sent, ev = asyncio.run(main())
     assert [m["type"] for m in sent] == ["probe"]
     assert [e["what"] for e in ev if e["event"] == "sent"] == ["probe"]  # the batch is counted once
+
+
+def test_probe_result_matmul_is_recorded_and_bad_ones_dropped(tmp_path):    # Review Focus 1
+    good = {"kernel": "reg8", "tiled_ms": 44.0, "reg8_ms": 34.0, "remembered": False}
+    c, s = asyncio.run(run_with(CFG, tmp_path, [NetClient("", "dev-a", matmul=good),
+                                                NetClient("", "dev-b", matmul={"kernel": "fast", "tiled_ms": "x"})]))
+    probes = [e for e in events(s) if e["event"] == "probe"]
+    assert probes and all(e["matmul"] == good for e in probes if e["device"] == "dev-a")
+    assert all("matmul" not in e for e in probes if e["device"] == "dev-b")
+    assert not any(e["event"] == "dropped" for e in events(s))

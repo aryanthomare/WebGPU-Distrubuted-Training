@@ -164,7 +164,7 @@ class AsyncCoordinator(Coordinator):
             if isinstance(p, str) or p.seconds > deadline:
                 return self._drop_job(j, did, dev, p if isinstance(p, str) else "deadline", "probe")
             self.log.event("probe", job=j, device=did, samples=probe_idx, loss=p.loss, seconds=p.seconds,
-                           gpu_ms=p.gpu_ms)
+                           gpu_ms=p.gpu_ms, **({"matmul": p.matmul} if p.matmul else {}))
             if chunk_idx is None:
                 chunk_idx = self.pool.take(self._rows_for(did, p, deadline))
                 self._inflight[j] = torch.cat([probe_idx, chunk_idx])

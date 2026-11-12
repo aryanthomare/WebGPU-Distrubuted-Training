@@ -13,10 +13,11 @@ from host.interp import run_chunk
 
 class NetClient:
     def __init__(self, base_url: str, device_id: str, ssl=True, name: str | None = None, stay: bool = False,
-                 encodings: str = "gzip", cache_bytes: int = 0):
+                 encodings: str = "gzip", cache_bytes: int = 0, matmul: dict | None = None):
         """stay: keep the connection after run_state done (the host may start another run).
         encodings: the Accept-Encoding this device sends (on the WebSocket handshake and on downloads)."""
         self.encodings = encodings
+        self.matmul = matmul  # sent in probe_result when set (spec/protocol.md)
         self.cache_bytes = cache_bytes  # the weights-cache budget it reports (spec/protocol.md, "Weights cache")
         self._cached = (None, None)  # (weights_id, weights)
         self._held: dict[str, tuple[int, bytes]] = {}  # prefetched objects: id -> (job number, bytes)
@@ -107,7 +108,8 @@ class NetClient:
         self._probed = msg["round"]
         self.weights, losses = run_chunk(self.ir, weights, batch, msg["hyper"])
         self.probe_rows = next(iter(batch.values())).shape[0]
-        await self.ws.send_json({"type": "probe_result", "round": msg["round"], "gpu_ms": 0.0, "loss": losses[0]})
+        await self.ws.send_json({"type": "probe_result", "round": msg["round"], "gpu_ms": 0.0, "loss": losses[0],
+                                 **({"matmul": self.matmul} if self.matmul is not None else {})})
 
     async def on_job(self, msg: dict) -> None:
         losses, rows = [], 0

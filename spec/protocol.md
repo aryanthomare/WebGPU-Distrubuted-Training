@@ -76,8 +76,12 @@ resulting weights on the GPU.
 
 **`probe_result`** (device → host)
 ```json
-{"type": "probe_result", "round": 12, "gpu_ms": 3.1, "loss": 0.94}
+{"type": "probe_result", "round": 12, "gpu_ms": 3.1, "loss": 0.94,
+ "matmul": {"kernel": "reg8", "tiled_ms": 44.0, "reg8_ms": 34.0, "remembered": false}}
 ```
+`matmul` (optional): the matmul kernel this device runs the graph with. `tiled_ms` / `reg8_ms` are the median step
+times it timed, both `null` when the kernel was forced, reg8 failed to compile, or the choice was remembered from an
+earlier load (`remembered: true`). Absent for a graph with no matmuls. The host only records it.
 The host times `probe` sent → `probe_result` received. Together with the previous round's chunk timing, this fits
 "round time = fixed cost + per-sample cost × samples" and sizes the chunk ([assumptions.md](../docs/assumptions.md)).
 

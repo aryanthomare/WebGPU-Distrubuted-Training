@@ -18,6 +18,18 @@ def _gpu_ms(reply: dict) -> float | None:
     return float(v) if _number(v) and v >= 0 else None
 
 
+def _matmul(reply: dict) -> dict | None:
+    """probe_result.matmul if it has exactly the spec's keys and types (spec/protocol.md), else None: it's only
+    recorded, so a malformed one is dropped and the probe still counts."""
+    m = reply.get("matmul")
+    if not isinstance(m, dict) or set(m) != {"kernel", "tiled_ms", "reg8_ms", "remembered"}:
+        return None
+    ms_ok = all(m[k] is None or (_number(m[k]) and m[k] >= 0) for k in ("tiled_ms", "reg8_ms"))
+    if m["kernel"] not in ("tiled", "reg8") or not ms_ok or not isinstance(m["remembered"], bool):
+        return None
+    return {"kernel": m["kernel"], "tiled_ms": m["tiled_ms"], "reg8_ms": m["reg8_ms"], "remembered": m["remembered"]}
+
+
 def _rows(tensors: dict) -> int:
     return next(iter(tensors.values())).shape[0]
 
@@ -104,7 +116,7 @@ class NetDevice:
             "hyper": hyper})
         if not _number(reply.get("loss")):
             raise DeviceDropped(f"{self.device_id}: probe_result has no valid loss")
-        return ProbeResult(loss=float(reply["loss"]), seconds=seconds, gpu_ms=_gpu_ms(reply))
+        return ProbeResult(loss=float(reply["loss"]), seconds=seconds, gpu_ms=_gpu_ms(reply), matmul=_matmul(reply))
 
     async def train(self, rnd: int, chunk: dict, hyper: dict) -> TrainResult:
         pre = self._pre if self._pre and self._pre["round"] == rnd else None

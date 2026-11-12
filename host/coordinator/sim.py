@@ -14,6 +14,7 @@ class ProbeResult:
     loss: float
     seconds: float
     gpu_ms: float | None = None  # device-reported GPU time (round time minus this = network)
+    matmul: dict | None = None  # the device's matmul kernel (probe_result.matmul, checked), recorded only
 
 
 @dataclass

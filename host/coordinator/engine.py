@@ -240,7 +240,7 @@ class Coordinator:
                                                                               self._batch(i), hyper), deadline)
             if not isinstance(p, str):
                 self.log.event("probe", device=did, samples=probe_idx[did], loss=p.loss, seconds=p.seconds,
-                               gpu_ms=p.gpu_ms)
+                               gpu_ms=p.gpu_ms, **({"matmul": p.matmul} if p.matmul else {}))
             return p
 
         outs = await asyncio.gather(*(probe_one(did) for did in ids))
