@@ -391,3 +391,20 @@ def test_cosine_resume_continues_the_schedule(tmp_path):
     after = [(e["round"], e["lr"]) for e in ev[resumed:] if e["event"] == "round_start"]
     assert after and all(lr == lr_at(cfg, r) for r, lr in after)
     assert all(torch.equal(b2.weights[k], a.weights[k]) for k in a.weights)
+
+
+def test_build_run_text_split():
+    from host.coordinator.engine import build_run
+    from host.data import split_train_test
+    from host.models.shakespeare import read_text, windows
+    cfg = RunConfig(model="gpt-tiny", test_fraction=0.1)
+    plain = build_run(cfg)
+    assert torch.equal(plain.x, windows(read_text(), 16)[0])
+    want_train, want_test = split_train_test(len(plain.x), 0.1, 0)
+    assert torch.equal(plain.train_idx, want_train) and torch.equal(plain.test_idx, want_test)
+    strided = build_run(replace(cfg, window_stride=4))
+    x_text = torch.cat([strided.x[i] for i in strided.test_idx[:3]])  # test windows are consecutive text
+    assert torch.equal(x_text[16:32], strided.x[strided.test_idx[1]])
+    assert 3.5 < len(strided.train_idx) / len(plain.train_idx) < 4.5
+    end_train = (strided.train_idx.max() * 4 + 16 + 1).item()                 # last character a train row covers
+    assert end_train <= (strided.test_idx.min() * 4).item()                  # before the first test row starts

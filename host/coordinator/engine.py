@@ -15,7 +15,7 @@ from host.coordinator.sim import DeviceDropped
 from host.coordinator.sizing import chunk_rows, first_round, fit_timing
 from host.coordinator.strategy import Result, make_strategy
 from host.coordinator.verify import full_check, quick_check, verdict
-from host.data import SamplePool, split_train_test
+from host.data import SamplePool, split_by_position, split_train_test
 from host.experiments.config import RunConfig, buffer_size, lr_at, optimizer_spec
 from host.experiments.runlog import RunLog, load_optimizer
 from host.exporter import export
@@ -59,8 +59,12 @@ class RunSetup:
 def build_run(cfg: RunConfig) -> RunSetup:
     model_fn, loss_fn, data_fn = MODELS[cfg.model]
     model = model_fn(cfg.seed)
-    x, y = data_fn()
-    train_idx, test_idx = split_train_test(len(x), cfg.test_fraction, cfg.seed)
+    if cfg.window_stride:  # overlapping text windows: split by position so no test text is trained on
+        x, y, pos = data_fn(cfg.window_stride)
+        train_idx, test_idx = split_by_position(pos, x.shape[1], cfg.test_fraction)
+    else:
+        x, y = data_fn()
+        train_idx, test_idx = split_train_test(len(x), cfg.test_fraction, cfg.seed)
     b = cfg.batch_size
     res = export(model, loss_fn, x[train_idx[:b]], y[train_idx[:b]], optimizer=optimizer_spec(cfg))
     return RunSetup(model, loss_fn, x, y, train_idx, test_idx, res.ir, res.weights, res.consts)

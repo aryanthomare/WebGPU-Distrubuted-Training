@@ -11,6 +11,7 @@ class RunConfig:
     seed: int = 0
     model: str = "spiral"
     test_fraction: float = 0.2
+    window_stride: int = 0  # text models: training windows every N characters, test text held out; 0 = off
     batch_size: int = 8
     lr: float = 0.1
     lr_schedule: str = "constant"  # or "cosine": lr_warmup rounds up to lr, then cosine down to lr_min at max_rounds
@@ -51,7 +52,7 @@ class RunConfig:
 
 # TOML layout: top-level keys plus these sections, flattened into RunConfig fields
 SECTIONS = {
-    "data": {"test_fraction"},
+    "data": {"test_fraction", "window_stride"},
     "train": {"batch_size", "lr", "lr_schedule", "lr_min", "lr_warmup", "strategy", "server_optimizer", "server_lr", "server_momentum", "server_beta1",
               "server_beta2", "server_tau", "optimizer", "beta1", "beta2", "eps", "weight_decay", "momentum", "ns_steps",
               "muon_weight_decay"},
@@ -108,6 +109,17 @@ def _check_lr(cfg: RunConfig) -> None:
         raise ValueError(f"lr_min must be between 0 and lr ({cfg.lr}), not {cfg.lr_min!r}")
 
 
+def _check_stride(cfg: RunConfig) -> None:
+    from host.models import TEXT_BLOCKS
+    s = cfg.window_stride
+    if s == 0:
+        return
+    if cfg.model not in TEXT_BLOCKS:
+        raise ValueError(f"window_stride applies to text models ({', '.join(TEXT_BLOCKS)}), not {cfg.model!r}")
+    if type(s) is not int or not 0 < s <= TEXT_BLOCKS[cfg.model]:
+        raise ValueError(f"window_stride must be an integer 1..{TEXT_BLOCKS[cfg.model]} (the window), not {s!r}")
+
+
 def buffer_size(cfg: RunConfig) -> int:
     """Async mode's K: results per host update."""
     return cfg.buffer or cfg.min_devices
@@ -148,6 +160,7 @@ def load_config(path: Path) -> RunConfig:
         optimizer_spec(cfg)
         _check_mode(cfg)
         _check_lr(cfg)
+        _check_stride(cfg)
     except ValueError as e:
         raise ValueError(f"{path}: {e}") from e
     return cfg

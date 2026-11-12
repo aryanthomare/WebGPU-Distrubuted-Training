@@ -79,3 +79,12 @@ def test_bad_lr_schedule_configs_are_refused(tmp_path):
     p.write_text('model = "spiral"\n[train]\nlr_schedule = "cosine"\n[rounds]\nmode = "async"\n')
     with pytest.raises(ValueError, match="sync"):
         load_config(p)
+
+def test_window_stride_is_checked(tmp_path):
+    p = tmp_path / "c.toml"
+    for model, stride in [("spiral", 8), ("nanogpt-baby", 65), ("nanogpt-baby", -1)]:
+        p.write_text(f'model = "{model}"\n[data]\nwindow_stride = {stride}\n')
+        with pytest.raises(ValueError, match="window_stride"):
+            load_config(p)
+    p.write_text('model = "nanogpt-baby"\n[data]\nwindow_stride = 8\n')
+    assert load_config(p).window_stride == 8
