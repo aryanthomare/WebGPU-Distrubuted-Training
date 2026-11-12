@@ -358,3 +358,36 @@ def test_fedopt_compare_per_round_is_exact(tmp_path):
     s = Coordinator(replace(ADAM, checkpoint_every=1, max_rounds=3), devices(), tmp_path).run()
     assert compare(s.run_dir)["per_round"] == {"1": 0.0, "2": 0.0, "3": 0.0}
 
+
+COSINE = replace(BASE, max_rounds=4, lr=0.1, lr_schedule="cosine", lr_min=0.01, lr_warmup=1, verify_every=1)
+
+
+def test_cosine_lr_reaches_devices_checks_and_replay(tmp_path):
+    from host.experiments.config import lr_at
+    from host.experiments.replay import replay
+    c = Coordinator(replace(COSINE, min_devices=1), devices(), tmp_path)
+    s = c.run()
+    ev = events(s)
+    assert [e["lr"] for e in ev if e["event"] == "round_start"] == [lr_at(COSINE, r) for r in range(1, 5)]
+    checks = [e for e in ev if e["event"] == "verify"]
+    assert {e["level"] for e in checks} >= {"quick", "periodic"} and all(e["ok"] for e in checks)
+    replayed = replay(s.run_dir)
+    assert all(torch.equal(replayed[k], c.weights[k]) for k in c.weights)
+
+
+def test_cosine_resume_continues_the_schedule(tmp_path):
+    from host.experiments.config import lr_at
+    cfg = replace(COSINE, timing_override=True)
+    a = Coordinator(cfg, devices(), tmp_path / "a")
+    a.run()
+    stopper = StoppingDevice("a", 0.05, 1e-3)
+    b1 = Coordinator(cfg, [stopper, SimDevice("b", 0.05, 1e-3)], tmp_path / "b")
+    stopper.coordinator = b1
+    first = b1.run()
+    b2 = Coordinator(cfg, devices(), tmp_path / "b", resume_from=first.run_dir)
+    second = b2.run()
+    ev = events(second)
+    resumed = next(i for i, e in enumerate(ev) if e["event"] == "run_resumed")
+    after = [(e["round"], e["lr"]) for e in ev[resumed:] if e["event"] == "round_start"]
+    assert after and all(lr == lr_at(cfg, r) for r, lr in after)
+    assert all(torch.equal(b2.weights[k], a.weights[k]) for k in a.weights)

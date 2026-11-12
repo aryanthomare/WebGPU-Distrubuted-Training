@@ -10,7 +10,7 @@ from host.coordinator.engine import build_run
 from host.coordinator.strategy import Result, make_strategy
 from host.coordinator.async_engine import staleness_weight
 from host.coordinator.verify import _round, rel_err, round_err
-from host.experiments.config import RunConfig
+from host.experiments.config import RunConfig, lr_at
 from host.experiments.runlog import load_optimizer, load_samples
 
 
@@ -98,7 +98,7 @@ def replay(run_dir: Path, upto: int | None = None, start_round: int = 0,
         assert start_round == 0 and start_weights is None and start_state is None, "async: use replay_async"
         return replay_async(run_dir, upto)
     setup = build_run(cfg)
-    strategy, hyper = make_strategy(cfg), {"lr": cfg.lr}
+    strategy = make_strategy(cfg)
     if start_state is not None:
         strategy.load_state(*start_state)
     batch = lambda idx: {"x": setup.x[torch.tensor(idx)], "y": setup.y[torch.tensor(idx)]}
@@ -116,7 +116,8 @@ def replay(run_dir: Path, upto: int | None = None, start_round: int = 0,
             rounds[-1][e["device"]]["done"] = True
 
     weights = setup.weights if start_weights is None else start_weights
-    for devices in rounds[start_round:upto]:
+    for r, devices in enumerate(rounds[start_round:upto], start_round + 1):
+        hyper = {"lr": lr_at(cfg, r)}
         results = []
         for did, d in devices.items():
             if not d.get("done"):

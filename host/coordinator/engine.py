@@ -16,7 +16,7 @@ from host.coordinator.sizing import chunk_rows, first_round, fit_timing
 from host.coordinator.strategy import Result, make_strategy
 from host.coordinator.verify import full_check, quick_check, verdict
 from host.data import SamplePool, split_train_test
-from host.experiments.config import RunConfig, buffer_size, optimizer_spec
+from host.experiments.config import RunConfig, buffer_size, lr_at, optimizer_spec
 from host.experiments.runlog import RunLog, load_optimizer
 from host.exporter import export
 from host.models import MODELS
@@ -199,7 +199,7 @@ class Coordinator:
     async def _full_check(self, r: int, did: str, level: str, start: dict, probe: torch.Tensor,
                           chunk: torch.Tensor, final: dict) -> None:
         """Off the event loop (a full replay can take longer than a round); the event is logged on the loop."""
-        hyper = {"lr": self.cfg.lr}
+        hyper = {"lr": lr_at(self.cfg, r)}  # the round's lr, as the device trained with
         try:
             error = await offload(
                 self._verifier, full_check, self.ir, start, self._batch(probe), self._batch(chunk), hyper, final)
@@ -224,13 +224,14 @@ class Coordinator:
     async def _round(self) -> dict:
         cfg, b = self.cfg, self.cfg.batch_size
         self.round += 1
-        r, hyper = self.round, {"lr": cfg.lr}
+        r = self.round
+        hyper = {"lr": lr_at(cfg, r)}
         start = {**self.weights, **self.consts}  # what devices get this round (also what verification replays)
         deadline = cfg.deadline_factor * cfg.target_seconds
         self._set_state("running")
         ids = sorted(self.active)
         devs = {did: self.devices[did] for did in ids}  # this round's connections, even if one rejoins mid-round
-        self.log.event("round_start", round=r, epoch=self.pool.epoch, devices=ids)
+        self.log.event("round_start", round=r, epoch=self.pool.epoch, devices=ids, lr=hyper["lr"])
 
         # probe every device at once; samples are taken in device-ID order so runs are repeatable
         probe_idx = {did: self.pool.take(b) for did in ids}
