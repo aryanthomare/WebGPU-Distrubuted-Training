@@ -6,7 +6,7 @@ from dataclasses import replace
 import pytest
 import torch
 
-from host.coordinator.engine import Coordinator
+from host.coordinator.engine import Coordinator, build_run
 from host.coordinator.sim import SimDevice
 from host.encoding import decode_tensor_set
 from host.experiments.runlog import load_samples
@@ -400,7 +400,7 @@ def test_build_run_text_split():
     cfg = RunConfig(model="gpt-tiny", test_fraction=0.1)
     plain = build_run(cfg)
     assert torch.equal(plain.x, windows(read_text(), 16)[0])
-    want_train, want_test = split_train_test(len(plain.x), 0.1, 0)
+    want_train, _, want_test = split_train_test(len(plain.x), 0.1, 0)
     assert torch.equal(plain.train_idx, want_train) and torch.equal(plain.test_idx, want_test)
     strided = build_run(replace(cfg, window_stride=4))
     x_text = torch.cat([strided.x[i] for i in strided.test_idx[:3]])  # test windows are consecutive text
@@ -429,3 +429,18 @@ def test_resume_refuses_a_new_key_an_old_run_did_not_have(tmp_path):   # final r
     Coordinator(BASE, devices(), tmp_path, resume_from=s.run_dir)   # defaults: same run, accepted
     with pytest.raises(ValueError, match="lr_schedule"):
         Coordinator(replace(BASE, lr_schedule="cosine"), devices(), tmp_path, resume_from=s.run_dir)
+
+
+def test_defaults_keep_the_old_split_and_no_validation_set(tmp_path):
+    c = Coordinator(BASE, devices(), tmp_path / "a")
+    setup = build_run(BASE)
+    perm = torch.randperm(len(setup.x), generator=torch.Generator().manual_seed(BASE.seed))
+    n_test = round(len(setup.x) * BASE.test_fraction)
+    assert setup.test_idx.tolist() == perm[:n_test].tolist() and setup.train_idx.tolist() == perm[n_test:].tolist()
+    assert len(setup.val_idx) == 0 and c.val_x is None
+    c.log.close()
+
+
+def test_empty_validation_set_is_refused():
+    with pytest.raises(ValueError, match="no validation rows"):
+        build_run(replace(BASE, val_fraction=1e-6))

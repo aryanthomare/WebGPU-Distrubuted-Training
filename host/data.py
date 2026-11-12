@@ -2,23 +2,36 @@
 import torch
 
 
-def split_train_test(n: int, test_fraction: float, seed: int) -> tuple[torch.Tensor, torch.Tensor]:
+def split_train_test(n: int, test_fraction: float, seed: int,
+                     val_fraction: float = 0.0) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """(train, validation, test): test is the first slice of one shuffle, validation the next, so a validation set
+    leaves the test set as it was without one."""
     perm = torch.randperm(n, generator=torch.Generator().manual_seed(seed))
-    n_test = round(n * test_fraction)
-    return perm[n_test:], perm[:n_test]
+    n_test, n_val = round(n * test_fraction), round(n * val_fraction)
+    return perm[n_test + n_val:], perm[n_test:n_test + n_val], perm[:n_test]
 
 
-def split_by_position(pos: torch.Tensor, block: int, test_fraction: float) -> tuple[torch.Tensor, torch.Tensor]:
-    """Text windows starting at characters `pos`: train = windows wholly before the cut at 1 - test_fraction of the
-    text, test = non-overlapping windows after it, so no test character is ever trained on."""
-    cut = round((int(pos[-1]) + block + 1) * (1 - test_fraction))
-    train = torch.nonzero(pos + block + 1 <= cut).flatten()
-    test, last = [], None
-    for i in torch.nonzero(pos >= cut).flatten().tolist():
+def _spaced(pos: torch.Tensor, keep: torch.Tensor, block: int) -> torch.Tensor:
+    """The windows in `keep`, skipping any that overlap the previous one taken."""
+    out, last = [], None
+    for i in torch.nonzero(keep).flatten().tolist():
         if last is None or pos[i] >= last + block:
-            test.append(i)
+            out.append(i)
             last = int(pos[i])
-    return train, torch.tensor(test, dtype=torch.int64)
+    return torch.tensor(out, dtype=torch.int64)
+
+
+def split_by_position(pos: torch.Tensor, block: int, test_fraction: float,
+                      val_fraction: float = 0.0) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Text windows starting at characters `pos`, as (train, validation, test): train = windows wholly before
+    1 - test_fraction - val_fraction of the text, validation = non-overlapping windows from there wholly before
+    1 - test_fraction, test = non-overlapping windows after that, so no held-out character is ever trained on."""
+    length = int(pos[-1]) + block + 1
+    cut_test = round(length * (1 - test_fraction))
+    cut_val = round(length * (1 - test_fraction - val_fraction))
+    train = torch.nonzero(pos + block + 1 <= cut_val).flatten()
+    val = _spaced(pos, (pos >= cut_val) & (pos + block + 1 <= cut_test), block)
+    return train, val, _spaced(pos, pos >= cut_test, block)
 
 
 class SamplePool:

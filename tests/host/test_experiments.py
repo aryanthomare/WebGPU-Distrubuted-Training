@@ -94,3 +94,14 @@ def test_async_baby_gpt_config_is_the_sync_one_in_async_mode():          # final
     from dataclasses import asdict
     sync, asyn = (asdict(load_config(ROOT / "configs" / f)) for f in ("nanogpt-baby-lan.toml", "nanogpt-baby-lan-async.toml"))
     assert {k for k in sync if sync[k] != asyn[k]} == {"name", "mode", "buffer"}
+
+
+def test_val_fraction_is_checked(tmp_path):
+    def load(data):
+        p = tmp_path / "c.toml"
+        p.write_text(f"[data]\n{data}\n")
+        return load_config(p)
+    assert load("val_fraction = 0.1").val_fraction == 0.1
+    for bad in ("val_fraction = -0.1", "val_fraction = 0.5\ntest_fraction = 0.5"):
+        with pytest.raises(ValueError, match="val_fraction"):
+            load(bad)

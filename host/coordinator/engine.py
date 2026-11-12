@@ -51,6 +51,7 @@ class RunSetup:
     x: torch.Tensor
     y: torch.Tensor
     train_idx: torch.Tensor
+    val_idx: torch.Tensor  # empty when val_fraction is 0
     test_idx: torch.Tensor
     ir: dict
     weights: dict[str, torch.Tensor]
@@ -62,13 +63,15 @@ def build_run(cfg: RunConfig) -> RunSetup:
     model = model_fn(cfg.seed)
     if cfg.window_stride:  # overlapping text windows: split by position so no test text is trained on
         x, y, pos = data_fn(cfg.window_stride)
-        train_idx, test_idx = split_by_position(pos, x.shape[1], cfg.test_fraction)
+        train_idx, val_idx, test_idx = split_by_position(pos, x.shape[1], cfg.test_fraction, cfg.val_fraction)
     else:
         x, y = data_fn()
-        train_idx, test_idx = split_train_test(len(x), cfg.test_fraction, cfg.seed)
+        train_idx, val_idx, test_idx = split_train_test(len(x), cfg.test_fraction, cfg.seed, cfg.val_fraction)
+    if cfg.val_fraction > 0 and len(val_idx) == 0:
+        raise ValueError(f"val_fraction {cfg.val_fraction} leaves no validation rows")
     b = cfg.batch_size
     res = export(model, loss_fn, x[train_idx[:b]], y[train_idx[:b]], optimizer=optimizer_spec(cfg))
-    return RunSetup(model, loss_fn, x, y, train_idx, test_idx, res.ir, res.weights, res.consts)
+    return RunSetup(model, loss_fn, x, y, train_idx, val_idx, test_idx, res.ir, res.weights, res.consts)
 
 
 class Coordinator:
@@ -82,6 +85,7 @@ class Coordinator:
         self.model, self.loss_fn, self.x, self.y = setup.model, setup.loss_fn, setup.x, setup.y
         self.ir, self.weights, self.consts = setup.ir, setup.weights, setup.consts
         self.test_x, self.test_y = self.x[setup.test_idx], self.y[setup.test_idx]
+        self.val_x, self.val_y = (self.x[setup.val_idx], self.y[setup.val_idx]) if len(setup.val_idx) else (None, None)
         self.pool = SamplePool(setup.train_idx, cfg.seed)
         self.strategy = make_strategy(cfg)
         self.devices = {d.device_id: d for d in devices}

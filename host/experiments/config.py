@@ -11,6 +11,7 @@ class RunConfig:
     seed: int = 0
     model: str = "spiral"
     test_fraction: float = 0.2
+    val_fraction: float = 0.0  # held out next to the test set; picks the best round and drives stopping. 0 = off
     window_stride: int = 0  # text models: training windows every N characters, test text held out; 0 = off
     batch_size: int = 8
     lr: float = 0.1
@@ -52,7 +53,7 @@ class RunConfig:
 
 # TOML layout: top-level keys plus these sections, flattened into RunConfig fields
 SECTIONS = {
-    "data": {"test_fraction", "window_stride"},
+    "data": {"test_fraction", "val_fraction", "window_stride"},
     "train": {"batch_size", "lr", "lr_schedule", "lr_min", "lr_warmup", "strategy", "server_optimizer", "server_lr", "server_momentum", "server_beta1",
               "server_beta2", "server_tau", "optimizer", "beta1", "beta2", "eps", "weight_decay", "momentum", "ns_steps",
               "muon_weight_decay"},
@@ -109,6 +110,12 @@ def _check_lr(cfg: RunConfig) -> None:
         raise ValueError(f"lr_min must be between 0 and lr ({cfg.lr}), not {cfg.lr_min!r}")
 
 
+def _check_held_out(cfg: RunConfig) -> None:
+    if not (0 <= cfg.val_fraction and cfg.val_fraction + cfg.test_fraction < 1):
+        raise ValueError(f"val_fraction must be >= 0 and val_fraction + test_fraction < 1, not {cfg.val_fraction!r} "
+                         f"+ {cfg.test_fraction!r}")
+
+
 def _check_stride(cfg: RunConfig) -> None:
     from host.models import TEXT_BLOCKS
     s = cfg.window_stride
@@ -161,6 +168,7 @@ def load_config(path: Path) -> RunConfig:
         _check_mode(cfg)
         _check_lr(cfg)
         _check_stride(cfg)
+        _check_held_out(cfg)
     except ValueError as e:
         raise ValueError(f"{path}: {e}") from e
     return cfg
