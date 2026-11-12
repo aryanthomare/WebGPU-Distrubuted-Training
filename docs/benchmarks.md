@@ -458,8 +458,9 @@ the same code took 108-120 ms.
 ## Robust matmul choice (2026-11-12)
 
 `matmul: 'auto'` used to time each kernel as a slope (2r steps minus r steps, best of 3) right after load. On the
-iPhone that came out in whole milliseconds, 5-10 ms off the real step times, and picked `tiled` in 2 of 4 runs where
-`reg8` was 12-25% faster. Now (`device/autotune.js`, `timePairs` / `pickMatmul`):
+iPhone that came out in whole milliseconds, 5-10 ms off the real step times, and picked `tiled` in 2 of 4 runs (jobs 7-10: two
+with split-K, where forced `reg8` is ~25% faster, and two without, where it is 6-11% faster; job 7 is the clear
+wrong pick). Now (`device/autotune.js`, `timePairs` / `pickMatmul`):
 - the GPU runs tiled steps for 300 ms first, so its clock has ramped up;
 - the two kernels are timed back to back in 10 pairs, alternating which goes first, each sample one submit of n
   steps lasting at least 50 ms (6 pairs once past 8 s, for 1 s steps);
@@ -469,7 +470,7 @@ iPhone that came out in whole milliseconds, 5-10 ms off the real step times, and
 
 | Device | Model | Choices | Timed tiled / reg8 (median) | Real step |
 |---|---|---|---|---|
-| iPhone, before | Baby GPT b12 | tiled 2/4, reg8 2/4 | 36-49 / 35-45 ms | 31.1-46.5 ms |
+| iPhone, before | Baby GPT b12 (2 with split-K, 2 without) | tiled 2/4, reg8 2/4 | 36-49 / 35-45 ms | 31.1-46.5 ms |
 | iPhone | Baby GPT b12 | reg8 3/3 | 42.0-44.8 / 33.0-34.5 ms | 28.8-30.4 ms |
 | iPhone | Baby GPT b48 | reg8 3/3 | 148.0-148.5 / 103.0-108.0 ms | 96.4-97.3 ms |
 | RTX 5080 | Baby GPT b12 | tiled 3/3 | 2.25-2.29 / 2.82-2.87 ms | 1.81-1.84 ms |

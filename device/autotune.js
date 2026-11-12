@@ -35,7 +35,7 @@ export function pickMatmul(pairs, margin = MARGIN) {
 
 /**
  * Time `tiled` and `reg8` ({name: (pass) => encodes one step into a compute pass}) as pairs, ms per step. First
- * tiled steps run for WARM_MS, which also settles n, the steps per submit: doubled while a submit is under
+ * tiled steps run for WARM_MS of wall time, which also settles n, the steps per submit: doubled while a submit is under
  * SAMPLE_MS and 2n stays within maxReps. Then pair i times both with n steps each, tiled first when i is even,
  * reg8 first when odd: PAIRS pairs, or MIN_PAIRS once BUDGET_MS has passed. `clock` is for tests.
  */
@@ -52,9 +52,8 @@ export async function timePairs(device, candidates, maxReps, clock = () => perfo
   };
   const start = clock();
   let n = 1;
-  for (let warm = 0; warm < WARM_MS;) {
+  while (clock() - start < WARM_MS) { // wall time, not submit time: a skipped (invalid) submit reads ~0 ms
     const t = await timed(candidates.tiled, n);
-    warm += t;
     if (t < SAMPLE_MS && 2 * n <= maxReps) n *= 2;
   }
   const pairs = [];

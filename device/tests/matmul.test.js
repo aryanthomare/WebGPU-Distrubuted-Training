@@ -25,10 +25,10 @@ test('pickMatmul: reg8 needs a 5% median speedup and wins in 7 of 10 pairs', () 
  * A fake GPU: each encode adds its candidate's per-step cost (ms) to the pending submit; finishing a submit moves a
  * fake clock on by that cost times drift(now) (a GPU whose clock is still rising runs slower early on).
  */
-function fakeDevice({ cost, drift = () => 1 }) {
+function fakeDevice({ cost, drift = () => 1, encodeMs = 0 }) {
   let now = 0, pending = 0;
   const submits = []; // [candidate, steps] per submit
-  const encoders = Object.fromEntries(Object.entries(cost).map(([name, ms]) => [name, (pass) => { pass.ran.push(name); pending += ms; }]));
+  const encoders = Object.fromEntries(Object.entries(cost).map(([name, ms]) => [name, (pass) => { pass.ran.push(name); pending += ms; now += encodeMs; }]));
   const device = {
     createCommandEncoder: () => {
       const pass = { ran: [], end() {} };
@@ -56,6 +56,12 @@ test('timePairs: warm-up, then pairs in alternating order with n steps per submi
 test('timePairs: a GPU speeding up while timed does not make equal kernels differ', async () => {
   const f = fakeDevice({ cost: { tiled: 35, reg8: 35 }, drift: (t) => (t < 600 ? 2 - t / 600 : 1) });
   assert.equal(pickMatmul(await timePairs(f.device, f.encoders, 18, f.clock)), 'tiled');
+});
+
+test('timePairs: the warm-up is bounded by wall time when submits read ~0 ms (an invalid submit is skipped)', async () => {
+  const f = fakeDevice({ cost: { tiled: 0.0001, reg8: 0.0001 }, encodeMs: 1 }); // encoding a step costs 1 ms of CPU
+  await timePairs(f.device, f.encoders, 16, f.clock);
+  assert.ok(f.submits.length < 100, `${f.submits.length} submits`);
 });
 
 test('timePairs: 1 s steps stop at 6 pairs past the budget; maxReps 1 means one step per submit', async () => {

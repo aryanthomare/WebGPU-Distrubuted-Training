@@ -36,19 +36,17 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 - Mac dev setup needs Node 20+ (brew node@20 is keg-only: add its bin to PATH), Google Chrome, and a `.venv` with torch 2.13.0 + numpy + aiohttp + cryptography + pytest (Homebrew Python refuses system pip installs, PEP 668).
 
 **M5 Runtime**
-- **Load time of the matmul choice** (2026-11-11): `matmul: 'auto'` adds 1.3 s to a phone's Baby GPT load at batch 12,
-  7.9 s at batch 96 (timed steps are 300 ms there), 2-4 s on the RTX (compiling `reg8` on Windows). It falls inside the
-  first probe (15 s deadline). Open: cache the choice per device and graph across runs, or time fewer steps when a step
-  is long.
-
 - **Matmuls leave fast GPUs idle at small batches** (2026-11-11): split-K now covers weight gradients
   (docs/benchmarks.md, "Split-K"). Open: forward shapes with 24 tiles (768x128 outputs) still run at ~2.5 TFLOP/s on the
   RTX (smaller tiles?); on the Mac the kernel itself tops out at ~1.45 TFLOP/s; a parallel `sum` for bias gradients
   and split-K partials (the Mac's `sum` group grew 0.26 -> 0.64 ms with split-K).
 - **Matmul kernel not in run logs** (2026-11-12): `auto` is now stable (warmed-up paired timing, docs/benchmarks.md,
   "Robust matmul choice": iPhone reg8 6/6, RTX and Mac tiled 6/6), but the host never learns which kernel a device
-  chose. Open: report it in the probe result (a protocol change; needs approval). The choice also adds ~2 s to a
-  phone's load (0.7 s on the RTX/Mac at Baby GPT); remembering it per device would save that.
+  chose. Open: report it in the probe result (a protocol change; needs approval). Load time of the choice (2026-11-12,
+  paired timing): ~2 s on the iPhone at Baby GPT b12 against a forced kernel (2.2 s vs 0.24 s; about the same as the
+  old `auto`, 1.3-3.8 s), 3-4 s at b48; +0.7 s on the RTX and the Mac at b12 against the old `auto`. A long step is
+  not bounded by the 8 s budget: 6 pairs are still timed (a 7 s phone step would take ~85 s, inside no deadline).
+  Remembering the choice per device would save the time; timing fewer pairs when a step is long would bound it.
 - **Short or strided softmax rows unmeasured** (2026-11-11): one 64-thread workgroup per row leaves most threads idle
   for rows of 10 (MNIST/LeNet `log_softmax`) and reads a non-last dim with a stride. Not measured; if slower, keep
   one thread per output for short rows.

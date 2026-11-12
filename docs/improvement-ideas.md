@@ -59,7 +59,8 @@ split-K. Nothing here is built or measured yet. Each idea needs a design and the
 
 ### 4. Make the phone's `auto` matmul choice stable (done 2026-11-12)
 - **Result:** warmed-up paired timing with a majority rule; iPhone picks reg8 6/6 (it picked tiled in 2 of 4 before),
-  RTX and Mac tiled 6/6; ~2 s more load on the phone (docs/benchmarks.md, "Robust matmul choice").
+  RTX and Mac tiled 6/6; ~2 s of load on the phone against a forced kernel, about the same as the old `auto` (docs/benchmarks.md, "Robust
+  matmul choice").
 - **Problem:** with split-K, `reg8` is 25% faster on the iPhone, but `auto` picked `tiled` in one of two runs
   (docs/issues.md, "Unstable matmul choice on the phone").
 - **Options:**
