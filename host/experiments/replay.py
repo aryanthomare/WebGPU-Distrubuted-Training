@@ -104,12 +104,14 @@ def replay(run_dir: Path, upto: int | None = None, start_round: int = 0,
     batch = lambda idx: {"x": setup.x[torch.tensor(idx)], "y": setup.y[torch.tensor(idx)]}
 
     rounds: list[dict] = []  # per round: device -> {"probe": idx, "job": idx, "done": bool}
+    lrs: list[float | None] = []  # per round: the lr its round_start logged (None in logs from before lr schedules)
     for line in (Path(run_dir) / "events.jsonl").read_text(encoding="utf-8").splitlines():
         e = json.loads(line)
         if e["event"] == "run_resumed":
-            del rounds[e["round"]:]  # rounds after the resumed checkpoint were redone; drop the crashed attempt
+            del rounds[e["round"]:], lrs[e["round"]:]  # rounds after the resumed checkpoint were redone; drop the crashed attempt
         elif e["event"] == "round_start":
             rounds.append({})
+            lrs.append(e.get("lr"))  # the engine's lr, also after a Continue that changed max_rounds
         elif e["event"] in ("probe", "job"):
             rounds[-1].setdefault(e["device"], {})[e["event"]] = load_samples(run_dir, e)
         elif e["event"] == "result":
@@ -117,7 +119,7 @@ def replay(run_dir: Path, upto: int | None = None, start_round: int = 0,
 
     weights = setup.weights if start_weights is None else start_weights
     for r, devices in enumerate(rounds[start_round:upto], start_round + 1):
-        hyper = {"lr": lr_at(cfg, r)}
+        hyper = {"lr": lrs[r - 1] if lrs[r - 1] is not None else lr_at(cfg, r)}
         results = []
         for did, d in devices.items():
             if not d.get("done"):

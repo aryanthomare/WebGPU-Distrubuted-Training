@@ -8,6 +8,7 @@ model = "nanogpt-baby"
 
 [data]
 test_fraction = 0.1
+window_stride = 8       # as in nanogpt-baby-lan.toml
 
 [train]
 batch_size = 12         # nanoGPT's baby GPT settings: batch 12, AdamW lr 1e-3, beta2 0.99, weight decay 0.1

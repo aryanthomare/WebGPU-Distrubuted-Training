@@ -37,7 +37,8 @@ RESUME_FREE = STOP_FIELDS | {"port"}  # the only fields allowed to differ on res
 
 def _check_resume_config(cfg: RunConfig, run_dir: Path) -> None:
     saved = json.loads((run_dir / "config.json").read_text(encoding="utf-8"))
-    changed = [k for k, v in asdict(cfg).items() if k not in RESUME_FREE and k in saved and saved[k] != v]
+    default = asdict(RunConfig())  # a key an older run folder lacks had its default then
+    changed = [k for k, v in asdict(cfg).items() if k not in RESUME_FREE and saved.get(k, default[k]) != v]
     if changed:
         raise ValueError(f"{run_dir}: resume config differs from the run's config.json in {', '.join(changed)}")
 

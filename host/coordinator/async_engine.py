@@ -41,6 +41,8 @@ class _Done:
 class AsyncCoordinator(Coordinator):
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
+        if self.cfg.lr_schedule != "constant":  # load_config refuses it; this catches replace(cfg, mode="async")
+            raise ValueError(f"lr_schedule = {self.cfg.lr_schedule!r} needs mode = \"sync\"")
         self.versions: dict[int, dict] = {}  # start weights of versions that unfinished jobs started from
         self._holds: dict[int, int] = {}  # version -> unfinished jobs started from it
         self._inflight: dict[int, torch.Tensor] = {}  # job -> its samples, until applied, dropped or discarded

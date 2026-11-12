@@ -88,3 +88,9 @@ def test_window_stride_is_checked(tmp_path):
             load_config(p)
     p.write_text('model = "nanogpt-baby"\n[data]\nwindow_stride = 8\n')
     assert load_config(p).window_stride == 8
+
+
+def test_async_baby_gpt_config_is_the_sync_one_in_async_mode():          # final review I4
+    from dataclasses import asdict
+    sync, asyn = (asdict(load_config(ROOT / "configs" / f)) for f in ("nanogpt-baby-lan.toml", "nanogpt-baby-lan-async.toml"))
+    assert {k for k in sync if sync[k] != asyn[k]} == {"name", "mode", "buffer"}

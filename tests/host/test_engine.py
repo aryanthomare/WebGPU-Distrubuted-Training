@@ -408,3 +408,24 @@ def test_build_run_text_split():
     assert 3.5 < len(strided.train_idx) / len(plain.train_idx) < 4.5
     end_train = (strided.train_idx.max() * 4 + 16 + 1).item()                 # last character a train row covers
     assert end_train <= (strided.test_idx.min() * 4).item()                  # before the first test row starts
+
+
+def test_cosine_continued_with_more_rounds_replays_exactly(tmp_path):    # final review I1
+    from host.experiments.replay import replay
+    first = Coordinator(replace(COSINE, min_devices=1), devices(), tmp_path)
+    s = first.run()
+    more = Coordinator(replace(COSINE, min_devices=1, max_rounds=8), devices(), tmp_path, resume_from=s.run_dir)
+    more.run()
+    replayed = replay(s.run_dir)
+    assert all(torch.equal(replayed[k], more.weights[k]) for k in more.weights)
+
+
+def test_resume_refuses_a_new_key_an_old_run_did_not_have(tmp_path):   # final review I2
+    s = Coordinator(BASE, devices(), tmp_path).run()
+    path = s.run_dir / "config.json"
+    saved = json.loads(path.read_text())
+    del saved["lr_schedule"], saved["window_stride"]                # a run folder from before these keys
+    path.write_text(json.dumps(saved))
+    Coordinator(BASE, devices(), tmp_path, resume_from=s.run_dir)   # defaults: same run, accepted
+    with pytest.raises(ValueError, match="lr_schedule"):
+        Coordinator(replace(BASE, lr_schedule="cosine"), devices(), tmp_path, resume_from=s.run_dir)

@@ -422,3 +422,8 @@ def test_prefetches_still_on_their_way_end_with_the_run(tmp_path):  # final revi
     c, s, ev = run(P, [dev("a", cls=SlowPrefetching), dev("b", cls=SlowPrefetching)], tmp_path)
     assert of(ev, "reserved")
     assert not c._sending
+
+
+def test_async_refuses_an_lr_schedule(tmp_path):                         # final review I3
+    with pytest.raises(ValueError, match="sync"):
+        AsyncCoordinator(replace(A, lr_schedule="cosine"), [], tmp_path)
