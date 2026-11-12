@@ -149,6 +149,7 @@ test('matmul auto: whole steps are timed with each kernel, and one is chosen for
   assert.ok(steps > 0);
   assert.ok(['tiled', 'reg8'].includes(choice.kernel), JSON.stringify(choice));
   assert.ok(choice.ms.tiled > 0 && choice.ms.reg8 > 0, JSON.stringify(choice));
+  assert.ok(choice.pairs >= 6, JSON.stringify(choice)); // paired timing (autotune.js timePairs)
 });
 
 test('matmul forced (tiled or reg8): nothing is timed', async () => {

@@ -3,7 +3,7 @@
 // weights on the GPU between chunks.
 // No DOM access: M8 runs this in a web worker.
 import { uploadChunk } from './data.js';
-import { MATMUL_OPS, MATMUL_SETTINGS, pickMatmul, timeCandidates } from './autotune.js';
+import { MATMUL_OPS, MATMUL_SETTINGS, median, pickMatmul, timePairs } from './autotune.js';
 import { DTYPES } from './encoding.js';
 import { compileNode, generateNode } from './gpu.js';
 import { KERNELS } from './kernels/index.js';
@@ -149,7 +149,8 @@ export class Runtime {
         try { alt.push(...await this.#compileSteps({ ...node, matmul: 'reg8' }, metaOf)); } catch { alt = null; }
       }
     }
-    this.matmulChoice = null; // auto: { kernel, ms: { tiled, reg8 } per step, or null when reg8 didn't compile }
+    // auto: { kernel, ms: { tiled, reg8 } (median ms per step), pairs (how many timed) }, ms null when reg8 didn't compile
+    this.matmulChoice = null;
     if (auto && matmuls) this.matmulChoice = alt ? await this.#chooseSteps(alt) : { kernel: 'tiled', ms: null };
   }
 
@@ -167,23 +168,23 @@ export class Runtime {
   }
 
   /**
-   * Time whole steps (their kernels) with tiled and with reg8 matmuls and keep the faster list (autotune.js). Weights
+   * Time whole steps (their kernels) with tiled and with reg8 matmuls, in pairs, and keep the faster list (autotune.js). Weights
    * aren't set yet: the kernels run on zeros (speed doesn't depend on the values) and write only computed values,
    * never a param or state input, and setWeights sets those afterwards anyway.
    */
   async #chooseSteps(alt) {
     const encode = (steps) => (pass) => Runtime.#dispatch(pass, steps);
     this.device.pushErrorScope('validation'); // an invalid submit is skipped and would look instant
-    let ms;
+    let pairs;
     try {
-      ms = await timeCandidates(this.device, { tiled: encode(this.steps), reg8: encode(alt) }, stepsPerSubmit(this.steps.length));
+      pairs = await timePairs(this.device, { tiled: encode(this.steps), reg8: encode(alt) }, stepsPerSubmit(this.steps.length));
     } finally {
       const err = await this.device.popErrorScope();
       if (err) throw new Error(`timing the matmul kernels: ${err.message}`);
     }
-    const kernel = pickMatmul(ms);
+    const kernel = pickMatmul(pairs);
     if (kernel === 'reg8') this.steps = alt;
-    return { kernel, ms };
+    return { kernel, ms: { tiled: median(pairs.map((p) => p.tiled)), reg8: median(pairs.map((p) => p.reg8)) }, pairs: pairs.length };
   }
 
   static #dispatch(pass, steps) {
