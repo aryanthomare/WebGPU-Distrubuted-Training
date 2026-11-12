@@ -1,6 +1,7 @@
 // Graph lowering (performance sub-project): rewrite a graph's node list when it loads, before kernels are generated.
 // Pure logic, no GPU. The graph on the wire (spec/ir.md) doesn't change; this is how the runtime chooses to run it.
-//  - a transpose (a permute that swaps the last two dims) of a transpose is its source; so is a clone or an alias;
+//  - a transpose (a permute that swaps the last two dims) of a transpose is its source; so is a clone or an alias,
+//    and an expand to the same shape;
 //  - a matmul (mm, addmm, bmm) whose operand is a transpose reads the source in place ({ ref, t: true }, see
 //    kernels/matrix.js);
 //  - a view, squeeze or unsqueeze is free ({ ...node, view: true }): graph values are packed, so its value is its
@@ -96,6 +97,9 @@ function fuseElementwise(nodes, outputs) {
 /** @returns the nodes to run, in order (unchanged nodes are the graph's own objects) */
 export function lower(ir, { fuse = true, views = true, splitK = true } = {}) {
   const outputs = new Set(ir.outputs.map((o) => o.ref));
+  const metas = new Map(ir.inputs.map((i) => [i.name, i])); // value name -> { dtype, shape }, as on the wire
+  for (const n of ir.nodes) for (const o of n.outs ?? [n.out && { name: n.name, ...n.out }]) if (o) metas.set(o.name, o);
+  const sameShape = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const alias = new Map(); // value name -> the equal value to read instead
   const made = new Map(); // value name -> its lowered single-output node
   let nodes = ir.nodes.map((n) => {
@@ -108,6 +112,9 @@ export function lower(ir, { fuse = true, views = true, splitK = true } = {}) {
       if (src && isTranspose(src) && !outputs.has(node.name)) alias.set(node.name, src.args[0].ref);
     }
     if (COPIES.has(node.op) && !node.kwargs?.memory_format && !outputs.has(node.name)) alias.set(node.name, node.args[0].ref);
+    if (node.op === 'aten.expand.default' && !outputs.has(node.name) && sameShape(metas.get(node.args[0].ref)?.shape, node.out.shape)) {
+      alias.set(node.name, node.args[0].ref);
+    }
     // a graph output keeps its copy: it needs a buffer of its own that lasts to the end of the step
     if (views && VIEWS.has(node.op) && !outputs.has(node.name)) node = { ...node, view: true };
     if (node.op in MATMUL) {
@@ -130,8 +137,6 @@ export function lower(ir, { fuse = true, views = true, splitK = true } = {}) {
     return true;
   }).reverse();
   if (splitK) {
-    const metas = new Map(ir.inputs.map((i) => [i.name, i]));
-    for (const n of ir.nodes) for (const o of n.outs ?? [n.out && { name: n.name, ...n.out }]) if (o) metas.set(o.name, o);
     nodes = splitMatmuls(nodes, (r) => metas.get(r), { ...SPLIT_K, ...(splitK === true ? {} : splitK) });
   }
   return fuse ? fuseElementwise(nodes, outputs) : nodes;

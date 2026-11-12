@@ -180,6 +180,19 @@ test('a view that is a graph output keeps its copy; views: false copies every vi
 
 // ---- split-K: a matmul with few output tiles and a long K runs as S partial matmuls over K chunks, then a sum ----
 /** A graph of one matmul node g (op, operand shapes, out shape), read by the graph output (plus `extra` nodes). */
+test('an expand that keeps the shape is an alias; a broadcast or a graph output keeps its node', () => {
+  const ex = (name, src, shape) => ({ name, op: 'aten.expand.default', args: [{ ref: src }, shape], kwargs: {}, out: f32(shape) });
+  const same = graph(['x'], [ex('e', 'x', [4]), ew('y', 'aten.neg.default', [{ ref: 'e' }])], 'y');
+  const lowered = lower(same);
+  assert.deepEqual(lowered.map((n) => n.name), ['y']);
+  assert.deepEqual(lowered[0].args, [{ ref: 'x' }]);
+  const broadcast = graph(['x'], [ex('e', 'x', [3, 4]), ew('y', 'aten.neg.default', [{ ref: 'e' }], [3, 4])], 'y');
+  assert.deepEqual(lower(broadcast).map((n) => n.name), ['e', 'y']);
+  const output = graph(['x'], [ex('e', 'x', [4]), ew('y', 'aten.neg.default', [{ ref: 'e' }])], 'y');
+  output.outputs.push({ ref: 'e', role: 'state' });
+  assert.ok(lower(output).some((n) => n.name === 'e'));
+});
+
 function matmulGraph(op, shapes, out, extra = []) {
   const names = ['c', 'x', 'y'].slice(3 - shapes.length);
   return { inputs: shapes.map((shape, k) => ({ name: names[k], ...f32(shape) })),
