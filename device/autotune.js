@@ -16,6 +16,17 @@ const PAIRS = 10, MIN_PAIRS = 6, BUDGET_MS = 8000; // past the budget, stop at M
 const TARGET_MS = 20; // timeCandidates: the timed difference at least this long
 const ROUNDS = 3;
 
+/**
+ * The key a remembered choice is stored under (runtime.js `matmulCache`): SHA-256 hex of the adapter's vendor,
+ * architecture and description and every matmul shader's text for both kernels, so a change to the kernels, the
+ * lowering or the shapes never reuses an old choice.
+ */
+export async function matmulKey(info, codes) {
+  const text = JSON.stringify([info.vendor ?? '', info.architecture ?? '', info.description ?? '', codes]);
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 export function median(xs) {
   const s = [...xs].sort((a, b) => a - b), m = s.length >> 1;
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { pickMatmul, timePairs } from '../autotune.js';
+import { matmulKey, pickMatmul, timePairs } from '../autotune.js';
 import { generateNode } from '../gpu.js';
 
 const f32 = (shape) => ({ dtype: 'float32', shape });
@@ -88,4 +88,14 @@ test('split: S partial results over K chunks, one workgroup layer per (batch, sp
   assert.match(g.code, /kEnd/);
   const addmm = { ...mm({ split: 2, out: f32([2, 70, 65]) }), op: 'aten.addmm.default', args: [{ ref: 'c' }, { ref: 'a' }, { ref: 'b' }] };
   assert.throws(() => generateNode(addmm, (r) => (r === 'c' ? f32([65]) : metas.get(r))), /split-K needs mm or bmm/);
+});
+
+test('matmulKey: the same adapter and shaders give the same key; a changed shader or adapter does not', async () => {
+  const info = { vendor: 'apple', architecture: 'common-3', description: '' };
+  const k = await matmulKey(info, ['a', 'b']);
+  assert.match(k, /^[0-9a-f]{64}$/);
+  assert.equal(await matmulKey({ ...info }, ['a', 'b']), k);
+  assert.notEqual(await matmulKey(info, ['a', 'c']), k); // Review Focus 2: kernel code changed
+  assert.notEqual(await matmulKey({ ...info, vendor: 'nvidia' }, ['a', 'b']), k);
+  assert.notEqual(await matmulKey(info, ['ab']), k); // codes are not just concatenated
 });

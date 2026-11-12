@@ -3,7 +3,7 @@
 // weights on the GPU between chunks.
 // No DOM access: M8 runs this in a web worker.
 import { uploadChunk } from './data.js';
-import { MATMUL_OPS, MATMUL_SETTINGS, median, pickMatmul, timePairs } from './autotune.js';
+import { MATMUL_OPS, MATMUL_SETTINGS, matmulKey, median, pickMatmul, timePairs } from './autotune.js';
 import { DTYPES } from './encoding.js';
 import { compileNode, generateNode } from './gpu.js';
 import { KERNELS } from './kernels/index.js';
@@ -23,7 +23,9 @@ const numelOf = (shape) => shape.reduce((a, b) => a * b, 1);
  * runs every matmul whole, or `splitK: { minK, minChunk, targetTiles, maxSplit }` sets split-K's thresholds;
  * `{ splitSum: false }` runs every sum in one pass), and `matmul`:
  * 'auto' (the default: time whole steps with each matmul kernel on this device and keep the faster, autotune.js),
- * or 'tiled' / 'reg8' to use one everywhere (repeatable results, debugging).
+ * or 'tiled' / 'reg8' to use one everywhere (repeatable results, debugging); with 'auto', `matmulCache`
+ * ({ get(key), set(key, { kernel }) }, async; the device agent's is IndexedDB) remembers the choice per graph and
+ * GPU, so a later load skips the timing (autotune.js `matmulKey`).
  */
 export async function loadGraph(device, ir, options = {}) {
   if (ir.format !== 'wgdt-ir') throw new Error(`graph format ${JSON.stringify(ir.format)} is not "wgdt-ir"`);
@@ -49,6 +51,7 @@ export class Runtime {
     this.ir = ir;
     this.nodes = lower(ir, options); // what actually runs (lower.js)
     this.matmul = options.matmul ?? 'auto';
+    this.matmulCache = options.matmulCache ?? null;
     this.metas = new Map();
     for (const i of ir.inputs) this.metas.set(i.name, { dtype: i.dtype, shape: i.shape });
     for (const n of ir.nodes) {
@@ -134,24 +137,41 @@ export class Runtime {
     for (const name of pinned) this.buffers.set(name, create(bytesOf(name)));
     for (const [name, slot] of plan.slotOf) this.buffers.set(name, slots[slot]);
     for (const [view, source] of viewOf) this.buffers.set(view, this.buffers.get(source)); // in order: chains resolve
+    // a remembered choice (matmulCache) runs as if forced: no timing, no second compile
+    let kernel = this.matmul, key = null, remembered = null;
+    const matmulNodes = this.nodes.filter((n) => !n.view && MATMUL_OPS.has(n.op));
+    if (kernel === 'auto' && this.matmulCache && matmulNodes.length) {
+      const codeOf = (n, k) => {
+        try { return generateNode({ ...n, matmul: k }, metaOf).map((p) => p.code); } catch { return ['(none)']; }
+      };
+      const codes = matmulNodes.flatMap((n) => [...codeOf(n, 'tiled'), ...codeOf(n, 'reg8')]);
+      key = await matmulKey(this.device.adapterInfo ?? {}, codes);
+      try { remembered = (await this.matmulCache.get(key))?.kernel ?? null; } catch { remembered = null; }
+      if (remembered) kernel = remembered;
+    }
     // auto: matmuls compiled with both kernels, as two step lists sharing every other step, then timed as whole steps
-    const auto = this.matmul === 'auto';
+    const auto = kernel === 'auto';
     let alt = auto ? [] : null; // the steps with reg8 matmuls; null once reg8 fails to compile here
     let matmuls = 0;
     for (const node of this.nodes) {
       if (node.view) continue;
       const isMatmul = MATMUL_OPS.has(node.op);
       matmuls += isMatmul;
-      const steps = await this.#compileSteps(isMatmul ? { ...node, matmul: auto ? 'tiled' : this.matmul } : node, metaOf);
+      const steps = await this.#compileSteps(isMatmul ? { ...node, matmul: auto ? 'tiled' : kernel } : node, metaOf);
       this.steps.push(...steps);
       if (alt && !isMatmul) alt.push(...steps);
       else if (alt) {
         try { alt.push(...await this.#compileSteps({ ...node, matmul: 'reg8' }, metaOf)); } catch { alt = null; }
       }
     }
-    // auto: { kernel, ms: { tiled, reg8 } (median ms per step), pairs (how many timed) }, ms null when reg8 didn't compile
-    this.matmulChoice = null;
-    if (auto && matmuls) this.matmulChoice = alt ? await this.#chooseSteps(alt) : { kernel: 'tiled', ms: null };
+    // auto: { kernel, ms: { tiled, reg8 } (median ms per step), pairs (how many timed), remembered: false }, ms null
+    // when reg8 didn't compile; a remembered choice: { kernel, ms: null, remembered: true }
+    this.matmulChoice = remembered ? { kernel: remembered, ms: null, remembered: true } : null;
+    if (auto && matmuls) {
+      const choice = alt ? await this.#chooseSteps(alt) : { kernel: 'tiled', ms: null };
+      this.matmulChoice = { ...choice, remembered: false };
+      if (key) { try { await this.matmulCache.set(key, { kernel: choice.kernel }); } catch { /* not remembered: timed again next load */ } }
+    }
   }
 
   async #compileSteps(node, metaOf) {

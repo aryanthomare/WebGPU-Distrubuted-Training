@@ -467,3 +467,24 @@ export async function splitSumCase({ shape, dims, viewInput = false }) {
   }
   return { nodes: lowered.length, err };
 }
+
+/**
+ * matmul 'auto' with a Map-backed matmulCache: `fixture` loaded twice and `other` once, then `fixture` with a cache that
+ * remembers a kernel the runtime can't build. Each load's matmulChoice, the cache size, and that load's error.
+ */
+export async function rememberCase(fixture, other) {
+  const { loadGraph } = await import('../runtime.js');
+  const map = new Map();
+  const cache = { get: async (k) => map.get(k) ?? null, set: async (k, v) => { map.set(k, v); } };
+  const load = async (name, matmulCache) => {
+    const { ir } = await loadSpiralFixture(name);
+    const rt = await loadGraph(await getDevice(), ir, { matmulCache });
+    const choice = rt.matmulChoice;
+    rt.destroy();
+    return choice;
+  };
+  const first = await load(fixture, cache), second = await load(fixture, cache), third = await load(other, cache);
+  let error = null;
+  try { await load(fixture, { get: async () => ({ kernel: 'nope' }), set: async () => {} }); } catch (e) { error = e.message; }
+  return { first, second, third, size: map.size, error };
+}

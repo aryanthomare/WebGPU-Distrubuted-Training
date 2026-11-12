@@ -143,6 +143,16 @@ for (const fixture of ['bench_mlp', 'cnn_zoo', 'gpt_tiny_adamw', 'transformer_zo
   }
 }
 
+test('matmul auto remembers its choice per graph and GPU, and a remembered kernel that fails is an error', async () => {
+  const r = await inPage('rememberCase', 'transformer_zoo', 'gpt_tiny');
+  assert.equal(r.first.remembered, false, JSON.stringify(r.first));
+  assert.ok(r.first.pairs >= 6, JSON.stringify(r.first));
+  assert.deepEqual(r.second, { kernel: r.first.kernel, ms: null, remembered: true });
+  assert.equal(r.third.remembered, false);
+  assert.equal(r.size, 2);
+  assert.match(r.error ?? '', /unknown matmul kernel "nope"/); // Review Focus 3: loud, not a silent fallback
+});
+
 test('matmul auto: whole steps are timed with each kernel, and one is chosen for the graph', async () => {
   const r = await inPage('runtimeScenario', 'probe', 'transformer_zoo', { matmul: 'auto' });
   const { choice, steps } = r.matmul;
