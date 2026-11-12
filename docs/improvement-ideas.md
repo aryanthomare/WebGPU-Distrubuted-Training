@@ -20,7 +20,7 @@ split-K. Nothing here is built or measured yet. Each idea needs a design and the
 | 1 | ~~Fuse scalar-shaped nodes into their readers~~ **done** | −87 kernels (b12), −123 (char); RTX −6.5%, Mac −1.7% at b12 | small (`lower.js`) |
 | 2 | Cache compiled pipelines by shader text | ~4× fewer compiles at load; no step-time change | small (`gpu.js`) |
 | 3 | Multi-output fused kernels (optimizer update, layer norm) | −54 (optimizer) and −18 (layer norm) kernels at b12 | medium; new feature |
-| 4 | Make the phone's `auto` matmul choice stable | up to 25% on the iPhone when it picks wrong | small; needs a design |
+| 4 | ~~Make the phone's `auto` matmul choice stable~~ **done** | iPhone reg8 6/6 (was 2/4); RTX, Mac tiled 6/6 | small (`autotune.js`) |
 | 5 | ~~Drop no-op `expand` copies~~ **done** | measured together with 6 | small (`lower.js`) |
 | 6 | ~~Parallel `sum` for few outputs over a long reduction~~ **done** (as split sums in `lower.js`) | 5 + 6: RTX −4 to −9%, Mac −2 to −3%, iPhone 0 to −6% (noisy) | small (`lower.js`) |
 
@@ -57,7 +57,9 @@ split-K. Nothing here is built or measured yet. Each idea needs a design and the
 - **Needs:** generators whose one kernel writes several output bindings. Today a multi-output node returns one part
   per output.
 
-### 4. Make the phone's `auto` matmul choice stable
+### 4. Make the phone's `auto` matmul choice stable (done 2026-11-12)
+- **Result:** warmed-up paired timing with a majority rule; iPhone picks reg8 6/6 (it picked tiled in 2 of 4 before),
+  RTX and Mac tiled 6/6; ~2 s more load on the phone (docs/benchmarks.md, "Robust matmul choice").
 - **Problem:** with split-K, `reg8` is 25% faster on the iPhone, but `auto` picked `tiled` in one of two runs
   (docs/issues.md, "Unstable matmul choice on the phone").
 - **Options:**
@@ -123,7 +125,7 @@ From the final split-K review (all Minor):
 
 ## Suggested order (updated 2026-11-11, after split sums)
 1. ~~Idea 5~~ and ~~idea 6~~: done 2026-11-11. Next in this line: row sums with a workgroup per row.
-2. **Idea 2** (load time) and **idea 4** (the iPhone's 25% swing; needs the phone online).
+2. **Idea 2** (load time; also offsets the ~2 s the matmul choice adds on the phone). Idea 4: done 2026-11-12.
 3. **Idea 3**, then the smaller ideas, chosen from the by-op table on each device.
 4. On the Mac, matmuls are 52-67% of a step and the kernel tops out at ~1.45 TFLOP/s: the matmul kernel itself is the
    Mac's biggest lever (a design of its own).

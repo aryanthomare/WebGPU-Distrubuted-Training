@@ -454,3 +454,39 @@ alternation came out 30.4-30.5 ms after and 30.4 / 32.2 ms before (0-5%); -5% is
 gain at b12 is uncertain. The Mac `nanogpt-char` row is one 5-step run per side. The b48 pair
 is the first three runs (97.0 ms after on both sides of 103.2 ms before); the phone then heated up and later runs of
 the same code took 108-120 ms.
+
+## Robust matmul choice (2026-11-12)
+
+`matmul: 'auto'` used to time each kernel as a slope (2r steps minus r steps, best of 3) right after load. On the
+iPhone that came out in whole milliseconds, 5-10 ms off the real step times, and picked `tiled` in 2 of 4 runs where
+`reg8` was 12-25% faster. Now (`device/autotune.js`, `timePairs` / `pickMatmul`):
+- the GPU runs tiled steps for 300 ms first, so its clock has ramped up;
+- the two kernels are timed back to back in 10 pairs, alternating which goes first, each sample one submit of n
+  steps lasting at least 50 ms (6 pairs once past 8 s, for 1 s steps);
+- reg8 is kept only if its median speedup is at least 5% and it is faster in at least 7 of 10 pairs.
+
+`auto` choices, `main` (jobs 7-10) -> branch:
+
+| Device | Model | Choices | Timed tiled / reg8 (median) | Real step |
+|---|---|---|---|---|
+| iPhone, before | Baby GPT b12 | tiled 2/4, reg8 2/4 | 36-49 / 35-45 ms | 31.1-46.5 ms |
+| iPhone | Baby GPT b12 | reg8 3/3 | 42.0-44.8 / 33.0-34.5 ms | 28.8-30.4 ms |
+| iPhone | Baby GPT b48 | reg8 3/3 | 148.0-148.5 / 103.0-108.0 ms | 96.4-97.3 ms |
+| RTX 5080 | Baby GPT b12 | tiled 3/3 | 2.25-2.29 / 2.82-2.87 ms | 1.81-1.84 ms |
+| RTX 5080 | `nanogpt-char` b64 | tiled 3/3 | 118.1-118.8 / 140.5-141.2 ms | 118.6-119.0 ms |
+| Mac M4 | Baby GPT b12 | tiled 3/3 | 6.27-6.32 / 7.17-7.21 ms | 6.19-6.20 ms |
+| Mac M4 | `nanogpt-char` b64 | tiled 3/3 | 1,042-1,043 / 1,113-1,115 ms | 1,041-1,043 ms |
+
+Timed values now include a submit's fixed cost (no slope), so they read above the real step on short steps (RTX b12
++25%, iPhone b12 +15%). Both kernels pay it equally, so it only makes the choice more conservative.
+
+Load time (graph load including the choice), `main` -> branch:
+
+| Device | Model | Before | After |
+|---|---|---|---|
+| RTX 5080 | Baby GPT b12 | 2.5 s | 3.2 s |
+| RTX 5080 | `nanogpt-char` b64 | 5.1 s | 5.1 s |
+| Mac M4 | Baby GPT b12 | 0.85 s | 1.6 s |
+| Mac M4 | `nanogpt-char` b64 | 25.1 s | 14.3 s (the 8 s budget stops at 6 pairs) |
+| iPhone | Baby GPT b12 | 1.3-3.8 s (`auto`, older code) | 2.2 s (0.24 s with the kernel forced) |
+| iPhone | Baby GPT b48 | - | 3.1-4.3 s |

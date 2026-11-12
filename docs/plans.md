@@ -187,6 +187,8 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   downloads (token chunks 4.2x smaller, weights 82-85% of raw), a weights cache within a memory budget the device
   reports, and in async mode the next job's data downloaded while the current job trains (88-96% of jobs).
   The weights cache rarely hits when `buffer` ≤ the device count (docs/benchmarks.md, "Network").
+- [x] Robust matmul choice (2026-11-12): `auto` times the kernels in warmed-up, alternating pairs and keeps reg8 only on
+  a median speedup most pairs agree with (`autotune.js`); iPhone reg8 6/6, RTX and Mac tiled 6/6 (docs/benchmarks.md).
 - [x] No-op expands and split sums (2026-11-11): same-shape expands read their source, and bias-gradient and loss sums
   run as two short sums (`lower.js`); RTX 4-9% faster, Mac 2-3%, iPhone 0-6% (noisy; docs/benchmarks.md).
 - [x] Scalar fusion (2026-11-11): one-element element-wise nodes fuse into their readers (`lower.js`); Baby GPT
