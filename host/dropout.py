@@ -3,6 +3,8 @@
 Threefry2x32-20 (Salmon et al., Random123), counter-based: element e's mask depends only on (seed, stream, step, e),
 so no random state is carried. One call gives 8 masks, one byte each. Importing this module registers the op
 `torch.ops.wgdt.dropout_mask`, which the exporter traces and M3 runs."""
+import struct
+
 import torch
 
 M32 = 0xFFFFFFFF
@@ -35,8 +37,9 @@ def threshold(p: float) -> int:
 
 
 def scale_of(t: int) -> float:
-    """1 / (1 - t / 256) as a float32 value, so the mask keeps the expected value exactly."""
-    return torch.tensor(1 / (1 - t / 256), dtype=torch.float32).item()
+    """1 / (1 - t / 256) rounded to float32, so the mask keeps the expected value exactly. Plain Python: the exporter
+    calls it while tracing, where a torch.tensor would become a graph constant."""
+    return struct.unpack("<f", struct.pack("<f", 1 / (1 - t / 256)))[0]
 
 
 def _mask(seed: int, step: int, shape: list[int], stream: int, t: int, scale: float) -> torch.Tensor:

@@ -201,3 +201,73 @@ def test_fixtures_match_record(name):
         # atol 1e-5: Adam divides by sqrt(v) + eps, so on a parameter whose true gradient is zero (attention's key
         # bias) it turns float noise into steps that differ between machines and thread counts (measured 1.7e-6)
         assert torch.allclose(after_chunk[k], v, rtol=1e-5, atol=1e-5), k
+
+
+def _tokens(rows, seed=0):
+    g = torch.Generator().manual_seed(seed)
+    return torch.randint(0, 65, (rows, 16), generator=g), torch.randint(0, 65, (rows, 16), generator=g)
+
+
+def test_dropout_zero_is_todays_graph():
+    x, y = _tokens(2)
+    for opt in (None, ADAMW):
+        a = export(gpt(**TINY, dropout=0.0), lm_loss, x, y, optimizer=opt).ir
+        b = export(gpt(**TINY), lm_loss, x, y, optimizer=opt).ir
+        assert json.dumps(a) == json.dumps(b)
+
+
+def test_dropout_graph_inputs_and_version():
+    x, y = _tokens(2)
+    for opt in (None, ADAMW):  # SGD has no optimizer state, but still gets the step counter
+        ir = export(gpt(**TINY, dropout=0.2), lm_loss, x, y, optimizer=opt).ir
+        validate_ir(ir)
+        assert ir["version"] == 4
+        roles = {(i["role"], i.get("hyper_name") or i.get("state_name")): i["dtype"] for i in ir["inputs"]}
+        assert roles[("hyper", "seed")] == "int32" and roles[("state", "dropout.step")] == "int32"
+        masks = [n for n in ir["nodes"] if n["op"] == "wgdt.dropout_mask.default"]
+        assert len(masks) == 1 + 3 * TINY["layers"]
+        assert [n["args"][4] for n in masks] == list(range(len(masks)))  # streams in forward order
+        assert all(n["args"][3] == 0.2 and n["args"][5] == 51 for n in masks)
+
+
+def test_dropout_step_matches_pytorch():
+    """3 SGD steps in M3 against eager PyTorch with F.dropout multiplying by the same masks (forward and backward)."""
+    from host.dropout import mask
+    x, y = _tokens(6, seed=1)
+    lr, seed, p = 0.1, 5, 0.2
+    res = export(gpt(**TINY, dropout=p), lm_loss, x[:2], y[:2])
+    weights, losses = run_chunk(res.ir, {**res.weights, **res.consts}, {"x": x, "y": y}, {"lr": lr, "seed": seed})
+
+    model = gpt(**TINY, dropout=p)
+    params = dict(model.named_parameters())
+    original, eager = F.dropout, []
+    try:
+        for step in range(3):
+            streams = iter(range(100))
+            F.dropout = lambda t, p=0.5, training=True, inplace=False, s=step: (
+                t * mask(seed, s, list(t.shape), p, next(streams)) if training and p > 0 else t)
+            loss = lm_loss(model(x[2 * step:2 * step + 2]), y[2 * step:2 * step + 2])
+            grads = torch.autograd.grad(loss, list(params.values()))
+            with torch.no_grad():
+                for prm, g in zip(params.values(), grads):
+                    prm -= lr * g
+            eager.append(loss.item())
+    finally:
+        F.dropout = original
+    assert losses == pytest.approx(eager, rel=1e-5)
+    for name, prm in params.items():
+        torch.testing.assert_close(weights[name], prm.detach(), rtol=1e-5, atol=1e-6)
+
+
+def test_flash_dropout_still_refused():
+    class Flash(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.w = nn.Linear(8, 8)
+
+        def forward(self, x):
+            q = self.w(x).view(2, 1, 4, 8)
+            return F.scaled_dot_product_attention(q, q, q, dropout_p=0.1).sum(-1).view(2, 4)
+
+    with pytest.raises(ExportError, match="dropout"):
+        export(Flash(), lambda o, t: ((o - t) ** 2).mean(), torch.randn(2, 4, 8), torch.randn(2, 4))

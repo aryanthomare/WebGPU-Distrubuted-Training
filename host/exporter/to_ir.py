@@ -127,12 +127,12 @@ def _node(node: torch.fx.Node) -> dict:
 
 
 def graph_to_ir(gm: torch.fx.GraphModule, param_names: list[str], batch_size: int,
-                const_names: list[str] = (), state_names: list[str] = ()) -> dict:
+                const_names: list[str] = (), state_names: list[str] = (), hyper_names: list[str] = HYPER_NAMES) -> dict:
     """The traced step's inputs are, in order: params, consts, optimizer state, the batch, the hypers."""
     placeholders = [n for n in gm.graph.nodes if n.op == "placeholder"]
     roles = ([("param", "state_dict", n) for n in param_names] + [("const", "state_dict", n) for n in const_names]
              + [("state", "state_name", n) for n in state_names] + [("batch", "batch_name", n) for n in BATCH_NAMES]
-             + [("hyper", "hyper_name", n) for n in HYPER_NAMES])
+             + [("hyper", "hyper_name", n) for n in hyper_names])
     if len(placeholders) != len(roles):
         raise ExportError(f"expected {len(roles)} graph inputs, traced {len(placeholders)}")
     inputs = [{"name": ph.name, **_meta(ph), "role": role, field: link}
@@ -160,7 +160,9 @@ def graph_to_ir(gm: torch.fx.GraphModule, param_names: list[str], batch_size: in
                 for i, v in enumerate(out_vals[n_params:-1])]
     outputs.append({"ref": out_vals[-1].name, "role": "loss"})
 
-    version = 3 if const_names or state_names else 2  # version 3 only adds the const and state roles
+    # version 3 adds the const and state roles; version 4 int32 hyper and state inputs (dropout's seed and step)
+    version = 4 if any(i["dtype"] == "int32" and i["role"] in ("hyper", "state") for i in inputs) else (
+        3 if const_names or state_names else 2)
     return {"format": "wgdt-ir", "version": version, "torch_version": torch.__version__.split("+")[0],
             "batch_size": batch_size, "inputs": inputs, "nodes": nodes, "outputs": outputs,
             "ops": sorted({n["op"] for n in nodes})}
@@ -184,5 +186,5 @@ def export(model: nn.Module, loss_fn: Callable[[torch.Tensor, torch.Tensor], tor
         raise ExportError(str(e)) from e
     except RuntimeError as e:  # e.g. torch.func refusing an in-place buffer update (batchnorm running stats)
         raise ExportError(f"tracing failed: {e}") from e
-    ir = graph_to_ir(trace.gm, trace.params, int(example_x.shape[0]), list(trace.consts), trace.state)
+    ir = graph_to_ir(trace.gm, trace.params, int(example_x.shape[0]), list(trace.consts), trace.state, trace.hypers)
     return ExportResult(ir=ir, weights=weights, consts={k: v.clone() for k, v in trace.consts.items()})
