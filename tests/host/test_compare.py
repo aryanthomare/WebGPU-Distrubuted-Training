@@ -1,7 +1,9 @@
 """Sync vs async on simulated devices under the virtual clock (host/experiments/compare.py)."""
 from dataclasses import replace
 
-from host.experiments.compare import PROFILES, DeviceSpec, compare_modes
+import pytest
+
+from host.experiments.compare import PROFILES, DeviceSpec, compare_modes, pick_devices
 from host.experiments.config import RunConfig
 
 CFG = replace(RunConfig(name="cmp"), max_rounds=4, target_seconds=0.3, min_devices=2)
@@ -24,3 +26,15 @@ def test_profiles():
     assert set(lan) == {"rtx5080", "m4", "intel", "iphone"} and lan["rtx5080"].speed == 1.0
     stalls = {d.name: d.stall_every for d in PROFILES["lan-stalls"]}
     assert stalls == {"rtx5080": 0, "m4": 0, "intel": 0, "iphone": 10}
+
+
+def test_compare_can_run_sync_only_and_reports_the_best_round(tmp_path):
+    rows = compare_modes(CFG, "lan", tmp_path, modes=("sync",), base_seconds=1e-3)
+    assert [r["mode"] for r in rows] == ["sync"]
+    assert 0 <= rows[0]["best_round"] <= rows[0]["versions"] and rows[0]["best_loss"] <= rows[0]["loss"] + 1e-9
+
+
+def test_pick_devices_keeps_the_named_ones(tmp_path):
+    assert [d.name for d in pick_devices(PROFILES["lan"], "rtx5080,m4,iphone")] == ["rtx5080", "m4", "iphone"]
+    with pytest.raises(ValueError, match="pixel"):
+        pick_devices(PROFILES["lan"], "rtx5080,pixel")

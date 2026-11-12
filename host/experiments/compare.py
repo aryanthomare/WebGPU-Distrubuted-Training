@@ -2,6 +2,7 @@
 (docs/superpowers/specs/2026-11-10-async-design.md, section 5).
 
 python -m host.experiments.compare <config> --profile lan|lan-stalls [--runs DIR] [--target-seconds S]
+    [--modes sync,async] [--devices rtx5080,m4,iphone] [--seed N] [--max-rounds N]
 """
 import argparse
 import json
@@ -32,6 +33,16 @@ LAN = [DeviceSpec("rtx5080", 1.0, 0.2), DeviceSpec("m4", 6.1, 0.2), DeviceSpec("
 PROFILES = {"lan": LAN, "lan-stalls": [replace(d, stall_every=10) if d.name == "iphone" else d for d in LAN]}
 
 
+def pick_devices(profile: list[DeviceSpec], names: str) -> list[DeviceSpec]:
+    """The profile's devices named in a comma-separated list, in that order."""
+    known = {d.name: d for d in profile}
+    wanted = [n.strip() for n in names.split(",") if n.strip()]
+    unknown = [n for n in wanted if n not in known]
+    if unknown:
+        raise ValueError(f"unknown device {', '.join(unknown)} (the profile has {', '.join(known)})")
+    return [known[n] for n in wanted]
+
+
 def _devices(cfg: RunConfig, profile: list[DeviceSpec], base: float) -> list[SimDevice]:
     out = []
     for i, d in enumerate(profile):
@@ -44,17 +55,17 @@ def _devices(cfg: RunConfig, profile: list[DeviceSpec], base: float) -> list[Sim
 
 
 def compare_modes(cfg: RunConfig, profile: list[DeviceSpec] | str, runs_root: Path, buffers=(1, 2, None),
-                  base_seconds: float | None = None) -> list[dict]:
-    """One sync run, then one async run per buffer size (None = the device count), each on fresh devices.
-    Returns per run: mode, buffer, seconds (virtual, to the stop), reached (a target stopped it), rows trained,
-    versions (rounds for sync), final loss and accuracy."""
+                  base_seconds: float | None = None, modes=("sync", "async")) -> list[dict]:
+    """One sync run, then one async run per buffer size (None = the device count), each on fresh devices; `modes`
+    leaves out either. Returns per run: mode, buffer, seconds (virtual, to the stop), reached (a target stopped it),
+    rows trained, versions (rounds for sync), final loss and accuracy, the best round and its test loss."""
     profile = PROFILES[profile] if isinstance(profile, str) else profile
     if base_seconds is None:
         if cfg.model not in MODEL_SECONDS:
             raise ValueError(f"no measured speed for model {cfg.model!r} (known: {', '.join(MODEL_SECONDS)})")
         base_seconds = MODEL_SECONDS[cfg.model]
-    runs = [replace(cfg, mode="sync", buffer=None)] + [replace(cfg, mode="async", buffer=b or len(profile))
-                                                        for b in buffers]
+    runs = ([replace(cfg, mode="sync", buffer=None)] if "sync" in modes else []) + \
+        ([replace(cfg, mode="async", buffer=b or len(profile)) for b in buffers] if "async" in modes else [])
     rows = []
     for run_cfg in runs:
         run_cfg = replace(run_cfg, timing_override=False, name=f"{cfg.name}-{run_cfg.mode}{run_cfg.buffer or ''}")
@@ -64,7 +75,9 @@ def compare_modes(cfg: RunConfig, profile: list[DeviceSpec] | str, runs_root: Pa
         rows.append({"mode": run_cfg.mode, "buffer": run_cfg.buffer, "seconds": round(seconds, 3),
                      "reached": summary.stopped_by in ("target_loss", "target_accuracy"),
                      "rows": sum(e["samples_trained"] for e in events if e["event"] == "result"),
-                     "versions": summary.rounds, "loss": summary.loss, "accuracy": summary.accuracy})
+                     "versions": summary.rounds, "loss": summary.loss, "accuracy": summary.accuracy,
+                     "stopped_by": summary.stopped_by, "best_round": summary.best_round,
+                     "best_loss": summary.best_loss})
     return rows
 
 
@@ -74,11 +87,21 @@ if __name__ == "__main__":
     p.add_argument("--profile", choices=sorted(PROFILES), default="lan")
     p.add_argument("--runs", type=Path, default=Path("runs") / "compare")
     p.add_argument("--target-seconds", type=float, help="override the config's (shorter jobs simulate faster)")
+    p.add_argument("--modes", default="sync,async", help="which modes to run (default: sync,async)")
+    p.add_argument("--devices", help="only these devices from the profile, e.g. rtx5080,m4,iphone")
+    p.add_argument("--seed", type=int, help="override the config's seed")
+    p.add_argument("--max-rounds", type=int, help="override the config's max_rounds")
     a = p.parse_args()
     cfg = load_config(a.config)
-    if a.target_seconds:
-        cfg = replace(cfg, target_seconds=a.target_seconds)
-    print(f"{'mode':<6} {'buffer':>6} {'seconds':>9} {'reached':>8} {'rows':>9} {'versions':>9} {'loss':>7} {'acc':>6}")
-    for r in compare_modes(cfg, a.profile, a.runs):
+    modes = tuple(m.strip() for m in a.modes.split(","))
+    if not modes or set(modes) - {"sync", "async"}:
+        p.error(f"--modes takes sync and/or async, not {a.modes!r}")
+    profile = pick_devices(PROFILES[a.profile], a.devices) if a.devices else PROFILES[a.profile]
+    overrides = {"target_seconds": a.target_seconds, "seed": a.seed, "max_rounds": a.max_rounds}
+    cfg = replace(cfg, **{k: v for k, v in overrides.items() if v is not None})
+    print(f"{'mode':<6} {'buffer':>6} {'seconds':>9} {'reached':>8} {'rows':>9} {'versions':>9} {'loss':>7} {'acc':>6} "
+          f"{'stopped by':>15} {'best':>5} {'best loss':>9}")
+    for r in compare_modes(cfg, profile, a.runs, modes=modes):
         print(f"{r['mode']:<6} {r['buffer'] or '':>6} {r['seconds']:>9.1f} {str(r['reached']):>8} {r['rows']:>9} "
-              f"{r['versions']:>9} {r['loss']:>7.4f} {r['accuracy']:>6.3f}", flush=True)
+              f"{r['versions']:>9} {r['loss']:>7.4f} {r['accuracy']:>6.3f} {r['stopped_by']:>15} {r['best_round']:>5} "
+              f"{r['best_loss']:>9.4f}", flush=True)
