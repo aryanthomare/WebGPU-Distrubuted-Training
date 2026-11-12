@@ -22,7 +22,8 @@ Network (protocol 3, lossless): byte-shuffled float tensors and zstd on download
 budget a device reports, and in async mode the next job's data fetched while the current job trains
 (`python -m scripts.measure_network nanogpt-baby 12 200`; docs/benchmarks.md, "Network").
 Matmul kernel per device: `tiled` or `reg8`, chosen from warmed-up, paired timing of whole steps when a graph loads (`device/autotune.js`;
-the iPhone picks `reg8`, 12-25% faster there; the RTX and the Mac keep `tiled`).
+the iPhone picks `reg8`, 12-25% faster there; the RTX and the Mac keep `tiled`). Each device reports its kernel in
+`probe_result` (in the run log's `probe` events) and remembers the choice per graph and GPU (IndexedDB).
 LAN, 2026-11-11: sync vs async for LeNet-5 and Baby GPT on Windows + Mac + iPhone (docs/benchmarks.md); devices
 needed can be set from the dashboard.
 Next: a longer LAN comparison (lower target loss), `nanogpt-char` over the LAN, then smaller weight transfers.

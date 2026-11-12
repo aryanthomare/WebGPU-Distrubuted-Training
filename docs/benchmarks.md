@@ -491,3 +491,17 @@ Load time (graph load including the choice), `main` -> branch:
 | Mac M4 | `nanogpt-char` b64 | 25.1 s | 14.3 s (the 8 s budget stops at 6 pairs) |
 | iPhone | Baby GPT b12 | 1.3-3.8 s (`auto`, older code) | 2.2 s (0.24 s with the kernel forced) |
 | iPhone | Baby GPT b48 | - | 3.1-4.3 s |
+
+## Matmul kernel in run logs (2026-11-12)
+
+Devices now send their matmul kernel in `probe_result.matmul` (spec/protocol.md), and the host records it on every
+`probe` event. A device's choice is remembered per graph and GPU in IndexedDB (key: the adapter plus every matmul
+shader's text), so a later load uses it without timing. LAN check: Baby GPT (b12), 3 rounds, Mac (`join.js`) and
+iPhone, twice, the iPhone page reloaded between the runs:
+
+| Run | Device | `matmul` on its probes |
+|---|---|---|
+| 1 | iPhone | reg8, timed 38.8 / 28.0 ms (tiled / reg8), remembered: false |
+| 1 | Mac M4 | tiled, timed 6.2 / 7.1 ms, remembered: false |
+| 2 | iPhone | reg8, remembered: true (no timing) |
+| 2 | Mac M4 | tiled, timed 6.3 / 7.2 ms, remembered: false (`join.js` starts a fresh profile) |
