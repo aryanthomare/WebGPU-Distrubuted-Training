@@ -417,3 +417,39 @@ What the shapes show (`lower()` on the bench graphs):
 - **Layer-norm-backward row sums:** `[48,64,128] -> [48,64,1]` (18 per step) are 3,072 threads with 128 reads each.
 - Running kernels one at a time measures only submit latency (every kernel ~0.205 ms on the RTX), so per-kernel cost
   above comes from shapes, not timings.
+
+## No-op expands and split sums (2026-11-11)
+
+Two lowering changes (`lower.js`), measured together:
+- an `expand` to the same shape reads its source instead of copying it;
+- a float32 sum with few outputs over long leading dims (bias gradients, the loss) runs as a free view
+  `[S, R/S, ...kept]`, a sum into S partials and a sum of those (S the largest divisor of R up to
+  min(ceil(16384 / N), R / 16)).
+
+| Model | Kernels per step before | After |
+|---|---|---|
+| Baby GPT b12 | 440 | 434 (-16 expands, +10 split sums) |
+| `nanogpt-char` b64 | 612 | 602 (-24, +14) |
+
+Step time, `main` -> branch (`lower.js` swapped between alternating runs; RTX and Mac `--matmul tiled`, iPhone
+`reg8`, 200 steps unless noted):
+
+| Device | Model | Before | After |
+|---|---|---|---|
+| RTX 5080 | Baby GPT b12 | 1.89 ms | 1.79 ms (-5.3%) |
+| RTX 5080 | Baby GPT b48 | 3.92 ms | 3.58 ms (-8.7%) |
+| RTX 5080 | `nanogpt-char` b64 (20 steps) | 125.0 ms | 119.5 ms (-4.3%) |
+| Mac M4 | Baby GPT b12 | 6.10 ms | 5.94 ms (-2.6%) |
+| Mac M4 | Baby GPT b48 (100 steps) | 22.18 ms | 21.71 ms (-2.1%) |
+| Mac M4 | `nanogpt-char` b64 (5 steps) | 1,068 ms | 1,043 ms (-2.4%) |
+| iPhone | Baby GPT b12 | 32.0 ms (median of 9) | 30.4 ms (median of 4) (-5%) |
+| iPhone | Baby GPT b48 | 103.2 ms | 97.0 ms (-6%) |
+
+`sum` group, branch vs before: RTX b48 0.64 -> 0.38 ms, RTX char 6.0 -> 3.1 ms; Mac b12 0.65 -> 0.61 ms, Mac b48 2.17
+-> 1.92 ms. The Mac gains less: most of its sum time is the layer-norm-backward row sums (`[B,64,128] -> [B,64,1]`,
+reducing the last dim), which this change leaves alone.
+
+iPhone notes: each result's kernel count (440 before, 434 after) shows which code it ran. The b12 runs in strict
+alternation came out 30.4-30.5 ms after and 30.4 / 32.2 ms before, so -5% is from the medians and noisy. The b48 pair
+is the first three runs (97.0 ms after on both sides of 103.2 ms before); the phone then heated up and later runs of
+the same code took 108-120 ms.

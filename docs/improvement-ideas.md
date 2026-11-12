@@ -21,8 +21,8 @@ split-K. Nothing here is built or measured yet. Each idea needs a design and the
 | 2 | Cache compiled pipelines by shader text | ~4× fewer compiles at load; no step-time change | small (`gpu.js`) |
 | 3 | Multi-output fused kernels (optimizer update, layer norm) | −54 (optimizer) and −18 (layer norm) kernels at b12 | medium; new feature |
 | 4 | Make the phone's `auto` matmul choice stable | up to 25% on the iPhone when it picks wrong | small; needs a design |
-| 5 | Drop no-op `expand` copies | −16 kernels (b12), −24 (char); ~2-3% of a step on both machines | small (`lower.js`) |
-| 6 | Parallel `sum` for few outputs over a long reduction | `sum` is 10-16% of a step at b12-b48 | medium (`reduce.js`) |
+| 5 | ~~Drop no-op `expand` copies~~ **done** | measured together with 6 | small (`lower.js`) |
+| 6 | ~~Parallel `sum` for few outputs over a long reduction~~ **done** (as split sums in `lower.js`) | 5 + 6: RTX −4 to −9%, Mac −2 to −3%, iPhone ~−5% | small (`lower.js`) |
 
 ### 1. Fuse scalar-shaped nodes into their readers (done 2026-11-11)
 - **Result:** 527 → 440 kernels at b12 (735 → 612 for char); Baby GPT b12 6.5% faster on the RTX, 1.7% on the
@@ -65,7 +65,8 @@ split-K. Nothing here is built or measured yet. Each idea needs a design and the
   - remember the choice per device (for example in local storage, keyed by adapter info and graph hash);
   - report the chosen kernel to the host so run logs show it (a protocol change: needs approval).
 
-### 5. Drop no-op `expand` copies
+### 5. Drop no-op `expand` copies (done 2026-11-11, with 6)
+- **Result:** see docs/benchmarks.md, "No-op expands and split sums".
 - **Problem:** every `expand` in the GPT graphs has an output shape equal to its input shape, so it is a plain copy.
   There are 16 per step at Baby GPT b12 and 24 at `nanogpt-char`; six of char's copy a `[64,6,256,256]` attention
   tensor (100 MB) every step.
@@ -74,7 +75,10 @@ split-K. Nothing here is built or measured yet. Each idea needs a design and the
 - **Gain:** the `expand` group is 2-3% of a step on the RTX and the Mac (2.7 ms of 125 on the RTX, 20.8 ms of 1,066
   on the Mac, for char).
 
-### 6. Parallel `sum` for few outputs over a long reduction
+### 6. Parallel `sum` for few outputs over a long reduction (done 2026-11-11, as split sums)
+- **Result:** built as a lowering (view + two existing sums), not a new kernel. The `sum` group fell 40-50% on the
+  RTX but only ~10% on the Mac. Left open: the layer-norm-backward row sums (last-dim reductions), which need a
+  workgroup-per-row kernel like `rowwise`; they are most of the Mac's remaining `sum` time.
 - **Problem:** `sum` runs one thread per output, looping over the reduced elements. Bias gradients have few outputs
   and a long reduction:
   - `[48,64,128] -> [128]`: 128 threads (two workgroups on the whole GPU), 3,072 reads each, 9 per step at b48;
@@ -117,10 +121,9 @@ From the final split-K review (all Minor):
 - The `lower.test.js` fusion invariants don't run on `gpt_tiny_adamw` / `gpt_tiny_muon`, where scalar fusion happens.
 - The header comment of `device/kernels/elementwise.js` still says fused operands have the same shape.
 
-## Suggested order (updated 2026-11-11, after scalar fusion)
-1. **Idea 5:** a few lines, 2-3% on both machines.
-2. **Idea 6:** the biggest non-matmul group at small batches.
-3. **Idea 2** (load time) and **idea 4** (the iPhone's 25% swing; needs the phone online).
-4. **Idea 3**, then the smaller ideas, chosen from the by-op table on each device.
-5. On the Mac, matmuls are 52-67% of a step and the kernel tops out at ~1.45 TFLOP/s: the matmul kernel itself is the
+## Suggested order (updated 2026-11-11, after split sums)
+1. ~~Idea 5~~ and ~~idea 6~~: done 2026-11-11. Next in this line: row sums with a workgroup per row.
+2. **Idea 2** (load time) and **idea 4** (the iPhone's 25% swing; needs the phone online).
+3. **Idea 3**, then the smaller ideas, chosen from the by-op table on each device.
+4. On the Mac, matmuls are 52-67% of a step and the kernel tops out at ~1.45 TFLOP/s: the matmul kernel itself is the
    Mac's biggest lever (a design of its own).
