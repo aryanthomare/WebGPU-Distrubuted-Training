@@ -40,7 +40,10 @@ end-to-end run that needs the host's Python environment).
 Benchmark: `python -m scripts.make_bench bench_mlp 16384`, then `npm run bench` in `device/` (prints time by op); on a
 phone, start the host and open `/device/bench/agent.html` once, then queue jobs from this PC
 (`curl -sk -X POST https://localhost:8443/bench/queue -d '[{"graph": "nanogpt-baby_b12.json", "steps": 200, "device": "iphone"}]'`;
-results in `runs/bench/<date>.jsonl`). The Mac M4 is `ssh mac` (repo at `~/WebGPU-Distrubuted-Inference`; `git push
+results in `runs/bench/<date>.jsonl`). A job can also run a kernel check from `device/tests/cases.js` on the
+device against M3's fixtures: `[{"graph": "check reg8", "device": "iphone", "call": {"fn": "runtimeScenario", "args":
+["probe+chunk", "gpt_tiny_adamw", {"matmul": "reg8"}]}}]` (`value.mismatches` is empty when it matches M3); run one
+on the phone after a kernel change, not just timings. The Mac M4 is `ssh mac` (repo at `~/WebGPU-Distrubuted-Inference`; `git push
 mac:WebGPU-Distrubuted-Inference <branch>`; bench graphs are not in git, `scp` them to `fixtures/bench/`).
 
 ## Specs (the contracts modules implement)

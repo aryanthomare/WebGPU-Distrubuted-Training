@@ -84,6 +84,8 @@ class Server:
         app.router.add_static("/dashboard/", DASHBOARD_DIR)
         BENCH_DIR.mkdir(parents=True, exist_ok=True)  # git-ignored; aiohttp needs the folder to exist
         app.router.add_static("/fixtures/bench/", BENCH_DIR)
+        for sub in ("ir", "kernels"):  # M3 fixtures, for the kernel checks a bench job runs on a phone (job-worker.js)
+            app.router.add_static(f"/fixtures/{sub}/", BENCH_DIR.parent / sub)
         self.bench = BenchQueue(bench_dir)
         self.bench.add_routes(app)
         self.app = app

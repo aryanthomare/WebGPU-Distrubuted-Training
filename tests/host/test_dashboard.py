@@ -212,6 +212,25 @@ def test_join_qr_and_dashboard_page(tmp_path):
     assert asyncio.run(main()) == [404, 200, "image/svg+xml", True, 200, "text/html"]
 
 
+def test_m3_fixtures_are_served_for_phone_checks(tmp_path):  # bench jobs that run tests/cases.js on a device
+    async def main():
+        c, server, base = await start(NET, tmp_path)
+        out = []
+        async with aiohttp.ClientSession() as http:
+            async with http.get(base + "fixtures/ir/spiral_mlp/graph.json") as r:
+                out += [r.status, "nodes" in await r.json(content_type=None)]
+            async with http.get(base + "fixtures/kernels/spiral_probe/env.wgts") as r:
+                out.append(r.status)
+            async with http.get(base + "fixtures/ir/../../host/serve.py") as r:
+                out.append(r.status == 200)
+        c.stop()
+        await c.run_async()
+        await server.close()
+        return out
+
+    assert asyncio.run(main()) == [200, True, 200, False]
+
+
 def test_spiral_boundary_shape_and_agreement():
     import torch
     from host.coordinator.views import spiral_boundary
