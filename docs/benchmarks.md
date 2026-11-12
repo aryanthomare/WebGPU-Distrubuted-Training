@@ -377,3 +377,43 @@ Step time, `main` -> branch, alternating runs (RTX: 3 pairs of 200 steps; Mac: 3
 
 The gain is dispatch overhead, so it shows only where steps are short. The iPhone was not measured (offline); its
 dispatches cost ~30 us each, so it should gain the most.
+
+Other models (2 alternating pairs each, `--matmul tiled`):
+
+| Model | RTX 5080 before -> after | Mac M4 before -> after |
+|---|---|---|
+| MNIST MLP b32 | 0.20 -> 0.20 ms | 0.22 -> 0.22 ms |
+| LeNet-5 b32 | 1.65 -> 1.64 ms | 2.80 -> 2.80 ms |
+| bench MLP b2048 | 3.96 -> 3.94 ms | 22.6 -> 22.5 ms |
+| Baby GPT b48 | 4.03 -> 3.93 ms (-2.5%) | 22.1 -> 22.1 ms |
+| Baby GPT b192 | 12.28 -> 12.18 ms (-0.8%) | 88.7 -> 88.7 ms |
+
+The MLPs and LeNet-5 train with plain SGD (almost no scalars), so nothing changes. Nothing got slower, so recomputing
+a scalar in every element of its reader costs nothing measurable.
+
+## Time by op after scalar fusion (2026-11-11)
+
+`npm run bench -- --no-kernels` (`matmul` auto: both machines picked `tiled`), share of a step:
+
+| Op group | RTX b12 | RTX b48 | RTX char | Mac b12 | Mac b48 | Mac char |
+|---|---|---|---|---|---|---|
+| Step | 1.88 ms | 3.89 ms | 125 ms | 6.07 ms | 21.9 ms | 1,066 ms |
+| mm | 39% | 45% | 65% | 56% | 52% | 67% |
+| sum | 12% | 16% | 5% | 11% | 10% | 2% |
+| mul | 9% | 10% | 8% | 10% | 12% | 8% |
+| bmm | 8% | 7% | 7% | 10% | 10% | 9% |
+| optimizer (writes params/state) | 11% | 5% | <1% | 6% | 2% | <1% |
+| layer norm | 9% | 4% | 2% | 3% | 2% | 1% |
+| permute | 6% | 6% | 3% | 4% | 5% | 3% |
+| expand | 3% | 2% | 2% | 3% | 3% | 2% |
+| index_put | 2% | 3% | <1% | <1% | <1% | <1% |
+
+What the shapes show (`lower()` on the bench graphs):
+- **Every `expand` is a no-op copy:** output shape equals input shape. There are 16 per step at Baby GPT and 24 at
+  `nanogpt-char`; six of char's copy a 100 MB attention tensor.
+- **Bias-gradient sums run on a handful of threads:** `[48,64,128] -> [128]` is 128 threads, each reading 3,072
+  values in turn (9 per step at b48). For char, `[64,256,384] -> [384]` is 384 threads reading 16,384 each (13 per
+  step). The loss's `[3072] -> []` is one thread.
+- **Layer-norm-backward row sums:** `[48,64,128] -> [48,64,1]` (18 per step) are 3,072 threads with 128 reads each.
+- Running kernels one at a time measures only submit latency (every kernel ~0.205 ms on the RTX), so per-kernel cost
+  above comes from shapes, not timings.

@@ -21,6 +21,8 @@ split-K. Nothing here is built or measured yet. Each idea needs a design and the
 | 2 | Cache compiled pipelines by shader text | ~4× fewer compiles at load; no step-time change | small (`gpu.js`) |
 | 3 | Multi-output fused kernels (optimizer update, layer norm) | −54 (optimizer) and −18 (layer norm) kernels at b12 | medium; new feature |
 | 4 | Make the phone's `auto` matmul choice stable | up to 25% on the iPhone when it picks wrong | small; needs a design |
+| 5 | Drop no-op `expand` copies | −16 kernels (b12), −24 (char); ~2-3% of a step on both machines | small (`lower.js`) |
+| 6 | Parallel `sum` for few outputs over a long reduction | `sum` is 10-16% of a step at b12-b48 | medium (`reduce.js`) |
 
 ### 1. Fuse scalar-shaped nodes into their readers (done 2026-11-11)
 - **Result:** 527 → 440 kernels at b12 (735 → 612 for char); Baby GPT b12 6.5% faster on the RTX, 1.7% on the
@@ -42,6 +44,8 @@ split-K. Nothing here is built or measured yet. Each idea needs a design and the
 - **Gain:** load time only (docs/issues.md, "M5 load time"); step time is unchanged.
 
 ### 3. Multi-output fused kernels
+- **Re-measured after scalar fusion (2026-11-11):** the optimizer group is now 2-6% of a step (11% only on the RTX at
+  b12) and layer norm 1-4% (9% on the RTX at b12), so this idea ranks below 5 and 6.
 - **Optimizer:** each parameter update is three kernels: m, v and the new weight. m and v can't be inlined into the
   update because they are graph outputs (state). One kernel could write all three.
   - Gain: −54 kernels at b12 (27 params × 2).
@@ -61,13 +65,32 @@ split-K. Nothing here is built or measured yet. Each idea needs a design and the
   - remember the choice per device (for example in local storage, keyed by adapter info and graph hash);
   - report the chosen kernel to the host so run logs show it (a protocol change: needs approval).
 
+### 5. Drop no-op `expand` copies
+- **Problem:** every `expand` in the GPT graphs has an output shape equal to its input shape, so it is a plain copy.
+  There are 16 per step at Baby GPT b12 and 24 at `nanogpt-char`; six of char's copy a `[64,6,256,256]` attention
+  tensor (100 MB) every step.
+- **Fix:** in `lower.js`, treat an `expand` whose shape equals its input's like a clone: readers read the source, and
+  the node goes (a graph output keeps its copy, as clones do).
+- **Gain:** the `expand` group is 2-3% of a step on the RTX and the Mac (2.7 ms of 125 on the RTX, 20.8 ms of 1,066
+  on the Mac, for char).
+
+### 6. Parallel `sum` for few outputs over a long reduction
+- **Problem:** `sum` runs one thread per output, looping over the reduced elements. Bias gradients have few outputs
+  and a long reduction:
+  - `[48,64,128] -> [128]`: 128 threads (two workgroups on the whole GPU), 3,072 reads each, 9 per step at b48;
+  - `[64,256,384] -> [384]`: 384 threads, 16,384 reads each, 13 per step for char;
+  - the loss's `[N] -> []`: one thread.
+- **Fix:** when outputs are few and the reduction is long, give each output a workgroup that splits the reduction and
+  combines in workgroup memory (like `rowwise` in `reduce.js`), or reduce in two passes.
+- **Also:** layer-norm-backward row sums (`[48,64,128] -> [48,64,1]`, 18 per step, 128 reads per thread) could use the
+  same kernel.
+- **Gain:** the `sum` group is 12-16% of a step on the RTX and 10-11% on the Mac at b12-b48; 5% (RTX) and 2% (Mac) at
+  char.
+
 ## Smaller ideas
 - **Read permuted heads in place:** 32 head split/merge permutes per step at b12 (`[0,2,1,3]` on
   `[12,64,4,32]`↔`[12,4,64,32]`) are real copies. bmm could read that layout directly with strides, as it already
   reads transposes (`t: true`).
-- **Row-parallel `sum`:** one thread per output loops serially over every token. A bias gradient `[64,256,384]→[384]`
-  is 16,384 strided reads per thread. A workgroup-per-output tree, like softmax's, would parallelise it.
-  - The `sum` group is 4-7% of a step, and it grew on the Mac with split-K (0.26 → 0.64 ms).
 - **Align split-K chunks to the 16-wide K block:** use `Kc = ceil(K / S / 16) * 16`. Today K 16384 with S 3 gives
   Kc 5462, which starts chunks mid-block. A tiny gain, but free. Note the change in the split-K spec.
 - **Faster forward linears with K = 128:** 24-tile forward shapes (768×128) still run at ~2.5 TFLOP/s on the RTX.
@@ -77,6 +100,7 @@ split-K. Nothing here is built or measured yet. Each idea needs a design and the
 - **Embedding gradient (`index_put`):** every output thread scans every token index (a `shortcut:` comment in
   `device/kernels/indexing.js`). For char, the 65×384 output with 16,384 indices is ~409M iterations a step. Check
   its share in the by-op table before acting; for character vocabularies it may already be small.
+  - Measured 2026-11-11: 2-3% of a step on the RTX at b12-b48, under 1% elsewhere. Not worth it yet.
 
 ## Split-K review follow-ups (deferred minors)
 From the final split-K review (all Minor):
@@ -88,8 +112,15 @@ From the final split-K review (all Minor):
   - `gpt_tiny_muon` in the forced split-K runtime loop;
   - a test that separates `minK` from `minChunk`.
 
-## Suggested order
-1. **Ideas 1 and 2:** small and independent of each other; idea 1 helps every device.
-2. **Idea 4:** the iPhone's 25% swing is the biggest single-device gap.
-3. **Idea 3:** a larger change to how kernels are generated.
-4. **The smaller ideas**, chosen from the by-op table on each device.
+## Scalar fusion review follow-ups (deferred minors)
+- The 7-buffer test only checks `leaves <= 7`; it should also check that fusion happened.
+- The `lower.test.js` fusion invariants don't run on `gpt_tiny_adamw` / `gpt_tiny_muon`, where scalar fusion happens.
+- The header comment of `device/kernels/elementwise.js` still says fused operands have the same shape.
+
+## Suggested order (updated 2026-11-11, after scalar fusion)
+1. **Idea 5:** a few lines, 2-3% on both machines.
+2. **Idea 6:** the biggest non-matmul group at small batches.
+3. **Idea 2** (load time) and **idea 4** (the iPhone's 25% swing; needs the phone online).
+4. **Idea 3**, then the smaller ideas, chosen from the by-op table on each device.
+5. On the Mac, matmuls are 52-67% of a step and the kernel tops out at ~1.45 TFLOP/s: the matmul kernel itself is the
+   Mac's biggest lever (a design of its own).
