@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { pickMatmul } from '../autotune.js';
+import { pickMatmul, timePairs } from '../autotune.js';
 import { generateNode } from '../gpu.js';
 
 const f32 = (shape) => ({ dtype: 'float32', shape });
@@ -10,11 +10,59 @@ const metas = new Map([['a', f32([70, 33])], ['b', f32([33, 65])]]);
 const mm = (extra = {}) => ({ name: 'mat', op: 'aten.mm.default', args: [{ ref: 'a' }, { ref: 'b' }], kwargs: {},
   out: f32([70, 65]), ...extra });
 
-test('pickMatmul keeps reg8 only when a step is at least 5% faster, and tiled when reg8 failed', () => {
-  assert.equal(pickMatmul({ tiled: 1, reg8: 0.94 }), 'reg8');
-  assert.equal(pickMatmul({ tiled: 1, reg8: 0.97 }), 'tiled'); // within timing noise
-  assert.equal(pickMatmul({ tiled: 1, reg8: 1.4 }), 'tiled');
-  assert.equal(pickMatmul({ tiled: 1, reg8: null }), 'tiled'); // reg8 did not compile
+const pairs = (ratios) => ratios.map((r) => ({ tiled: 10, reg8: 10 * r }));
+test('pickMatmul: reg8 needs a 5% median speedup and wins in 7 of 10 pairs', () => {
+  assert.equal(pickMatmul(pairs(Array(10).fill(0.75))), 'reg8');
+  assert.equal(pickMatmul(pairs(Array(10).fill(0.97))), 'tiled'); // within noise
+  assert.equal(pickMatmul(pairs([0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 1.1, 1.1, 1.1, 1.1])), 'tiled'); // 6 of 10 wins
+  assert.equal(pickMatmul(pairs([0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 1.1, 1.1, 1.1])), 'reg8'); // 7 of 10
+  assert.equal(pickMatmul(pairs(Array(10).fill(1.3))), 'tiled');
+  assert.equal(pickMatmul([{ tiled: 10, reg8: null }]), 'tiled'); // reg8 did not compile
+  assert.equal(pickMatmul([]), 'tiled');
+});
+
+/**
+ * A fake GPU: each encode adds its candidate's per-step cost (ms) to the pending submit; finishing a submit moves a
+ * fake clock on by that cost times drift(now) (a GPU whose clock is still rising runs slower early on).
+ */
+function fakeDevice({ cost, drift = () => 1 }) {
+  let now = 0, pending = 0;
+  const submits = []; // [candidate, steps] per submit
+  const encoders = Object.fromEntries(Object.entries(cost).map(([name, ms]) => [name, (pass) => { pass.ran.push(name); pending += ms; }]));
+  const device = {
+    createCommandEncoder: () => {
+      const pass = { ran: [], end() {} };
+      return { beginComputePass: () => pass, finish: () => pass };
+    },
+    queue: {
+      submit([pass]) { submits.push([pass.ran[0], pass.ran.length]); },
+      async onSubmittedWorkDone() { now += pending * drift(now); pending = 0; },
+    },
+  };
+  return { device, encoders, submits, clock: () => now };
+}
+
+test('timePairs: warm-up, then pairs in alternating order with n steps per submit', async () => {
+  const f = fakeDevice({ cost: { tiled: 35, reg8: 26 } });
+  const got = await timePairs(f.device, f.encoders, 18, f.clock);
+  assert.equal(got.length, 10);
+  for (const p of got) assert.deepEqual(p, { tiled: 35, reg8: 26 });
+  const timed = f.submits.slice(-20);
+  assert.ok(timed.every(([, n]) => n === 2), JSON.stringify(timed)); // 35 ms < 50 ms, so 2 steps per submit
+  assert.deepEqual(timed.slice(0, 4).map(([c]) => c), ['tiled', 'reg8', 'reg8', 'tiled']);
+  assert.equal(pickMatmul(got), 'reg8');
+});
+
+test('timePairs: a GPU speeding up while timed does not make equal kernels differ', async () => {
+  const f = fakeDevice({ cost: { tiled: 35, reg8: 35 }, drift: (t) => (t < 600 ? 2 - t / 600 : 1) });
+  assert.equal(pickMatmul(await timePairs(f.device, f.encoders, 18, f.clock)), 'tiled');
+});
+
+test('timePairs: 1 s steps stop at 6 pairs past the budget; maxReps 1 means one step per submit', async () => {
+  const f = fakeDevice({ cost: { tiled: 1000, reg8: 900 } });
+  const got = await timePairs(f.device, f.encoders, 1, f.clock);
+  assert.equal(got.length, 6);
+  assert.ok(f.submits.every(([, n]) => n === 1));
 });
 
 test('node.matmul picks the kernel (tiled when unset); an unknown kernel is refused', () => {

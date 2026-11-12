@@ -1,16 +1,69 @@
 // Matmul kernel per device, chosen when a graph loads (runtime.js): whole training steps are timed with each kernel
-// (kernels/matrix.js) on this device, and reg8 is kept only if a step is clearly faster. Measured 2026-11-11, Baby GPT:
-// reg8 16% faster on an iPhone, 7-16% slower on an RTX 5080 (docs/benchmarks.md). Whole steps, not single kernels:
-// a phone's timer resolves ~1 ms, too coarse for one kernel, and a step is 40-300 ms there.
+// (kernels/matrix.js) on this device, and reg8 is kept only if it is clearly and consistently faster. Measured
+// 2026-11-11, Baby GPT: reg8 12-25% faster on an iPhone, 7-16% slower on an RTX 5080 (docs/benchmarks.md).
+// Whole steps, not single kernels: a phone's timer resolves ~1 ms, and a step is 30-300 ms there. The choice used
+// to come from a slope (time of 2r steps minus r) best of 3 rounds, right after load: on the iPhone that came out
+// 5-10 ms off the real step times and picked tiled in two of four runs (runs/bench jobs 7-10). So now: warm the GPU
+// up first (its clock rises while it works), then time the two kernels back to back in pairs, alternating which
+// goes first, and keep reg8 only on a median speedup that most pairs agree with.
 export const MATMUL_OPS = new Set(['aten.mm.default', 'aten.addmm.default', 'aten.bmm.default']);
 export const MATMUL_SETTINGS = ['auto', 'tiled', 'reg8'];
-const MARGIN = 0.05; // reg8 must be this much faster: timing noise must not flip the choice
-const TARGET_MS = 20; // the timed difference at least this long: 2% of it is a phone's ~1 ms timer resolution
+const MARGIN = 0.05; // reg8's median speedup must be at least this: timing noise must not flip the choice
+const MAJORITY = 0.7; // ... and reg8 must be faster in at least this share of the pairs
+const WARM_MS = 300; // tiled steps run this long before any timing
+const SAMPLE_MS = 50; // one timed submit at least this long (a phone's 1 ms timer is 2% of it), within maxReps
+const PAIRS = 10, MIN_PAIRS = 6, BUDGET_MS = 8000; // past the budget, stop at MIN_PAIRS (1 s steps: nanogpt-char)
+const TARGET_MS = 20; // timeCandidates: the timed difference at least this long
 const ROUNDS = 3;
 
-/** 'reg8' if its step took at most (1 - margin) of tiled's; 'tiled' otherwise, or when reg8 failed (null). */
-export function pickMatmul({ tiled, reg8 }, margin = MARGIN) {
-  return reg8 != null && reg8 <= tiled * (1 - margin) ? 'reg8' : 'tiled';
+export function median(xs) {
+  const s = [...xs].sort((a, b) => a - b), m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
+/**
+ * 'reg8' if the median of (tiled - reg8) / tiled over the pairs is at least `margin` and reg8 was faster in at least
+ * MAJORITY of them; 'tiled' otherwise, with no pairs, or when reg8 failed (null).
+ * @param pairs Array<{ tiled: ms, reg8: ms | null }>, ms per step (timePairs)
+ */
+export function pickMatmul(pairs, margin = MARGIN) {
+  if (!pairs.length || pairs.some((p) => p.reg8 == null)) return 'tiled';
+  const gains = pairs.map((p) => (p.tiled - p.reg8) / p.tiled);
+  const wins = gains.filter((g) => g > 0).length;
+  return median(gains) >= margin && wins >= Math.ceil(MAJORITY * pairs.length) ? 'reg8' : 'tiled';
+}
+
+/**
+ * Time `tiled` and `reg8` ({name: (pass) => encodes one step into a compute pass}) as pairs, ms per step. First
+ * tiled steps run for WARM_MS, which also settles n, the steps per submit: doubled while a submit is under
+ * SAMPLE_MS and 2n stays within maxReps. Then pair i times both with n steps each, tiled first when i is even,
+ * reg8 first when odd: PAIRS pairs, or MIN_PAIRS once BUDGET_MS has passed. `clock` is for tests.
+ */
+export async function timePairs(device, candidates, maxReps, clock = () => performance.now()) {
+  const timed = async (encode, n) => {
+    const enc = device.createCommandEncoder();
+    const pass = enc.beginComputePass();
+    for (let i = 0; i < n; i++) encode(pass);
+    pass.end();
+    const t0 = clock();
+    device.queue.submit([enc.finish()]);
+    await device.queue.onSubmittedWorkDone();
+    return clock() - t0;
+  };
+  const start = clock();
+  let n = 1;
+  for (let warm = 0; warm < WARM_MS;) {
+    const t = await timed(candidates.tiled, n);
+    warm += t;
+    if (t < SAMPLE_MS && 2 * n <= maxReps) n *= 2;
+  }
+  const pairs = [];
+  while (pairs.length < PAIRS && !(pairs.length >= MIN_PAIRS && clock() - start >= BUDGET_MS)) {
+    const p = {};
+    for (const name of (pairs.length % 2 ? ['reg8', 'tiled'] : ['tiled', 'reg8'])) p[name] = (await timed(candidates[name], n)) / n;
+    pairs.push({ tiled: p.tiled, reg8: p.reg8 });
+  }
+  return pairs;
 }
 
 /**
