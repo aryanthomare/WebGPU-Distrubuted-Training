@@ -1,4 +1,5 @@
 """Run configs (TOML). Unknown keys are refused so a typo can't silently fall back to a default."""
+import math
 import tomllib
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -12,6 +13,9 @@ class RunConfig:
     test_fraction: float = 0.2
     batch_size: int = 8
     lr: float = 0.1
+    lr_schedule: str = "constant"  # or "cosine": lr_warmup rounds up to lr, then cosine down to lr_min at max_rounds
+    lr_min: float | None = None  # cosine only; default lr / 10
+    lr_warmup: int = 0  # cosine only: rounds
     strategy: str = "fedavg"
     server_optimizer: str = ""  # fedopt only: sgd, momentum, adam, yogi; unset server_* keys take its defaults
     server_lr: float | None = None
@@ -48,7 +52,7 @@ class RunConfig:
 # TOML layout: top-level keys plus these sections, flattened into RunConfig fields
 SECTIONS = {
     "data": {"test_fraction"},
-    "train": {"batch_size", "lr", "strategy", "server_optimizer", "server_lr", "server_momentum", "server_beta1",
+    "train": {"batch_size", "lr", "lr_schedule", "lr_min", "lr_warmup", "strategy", "server_optimizer", "server_lr", "server_momentum", "server_beta1",
               "server_beta2", "server_tau", "optimizer", "beta1", "beta2", "eps", "weight_decay", "momentum", "ns_steps",
               "muon_weight_decay"},
     "rounds": {"target_seconds", "deadline_factor", "min_devices", "max_rounds", "target_accuracy", "target_loss", "checkpoint_every",
@@ -76,6 +80,32 @@ def optimizer_spec(cfg: RunConfig) -> dict | None:
     if cfg.optimizer == "sgd":
         return None
     return {"name": cfg.optimizer, **{k: getattr(cfg, k) for k in allowed[cfg.optimizer] if getattr(cfg, k) is not None}}
+
+
+def lr_at(cfg: RunConfig, r: int) -> float:
+    """The learning rate of round r (1..max_rounds)."""
+    if cfg.lr_schedule == "constant":
+        return cfg.lr
+    w, lo = cfg.lr_warmup, cfg.lr / 10 if cfg.lr_min is None else cfg.lr_min
+    if r <= w:
+        return cfg.lr * r / w
+    p = min(1.0, (r - w - 1) / max(1, cfg.max_rounds - w - 1))
+    return lo + 0.5 * (cfg.lr - lo) * (1 + math.cos(math.pi * p))
+
+
+def _check_lr(cfg: RunConfig) -> None:
+    if cfg.lr_schedule not in ("constant", "cosine"):
+        raise ValueError(f"unknown lr_schedule {cfg.lr_schedule!r} (constant or cosine)")
+    if cfg.lr_schedule == "constant":
+        if cfg.lr_min is not None or cfg.lr_warmup:
+            raise ValueError("lr_min and lr_warmup apply to lr_schedule = \"cosine\" only")
+        return
+    if cfg.mode != "sync":
+        raise ValueError("lr_schedule = \"cosine\" needs mode = \"sync\"")
+    if type(cfg.lr_warmup) is not int or cfg.lr_warmup < 0:
+        raise ValueError(f"lr_warmup must be an integer >= 0, not {cfg.lr_warmup!r}")
+    if cfg.lr_min is not None and not 0 <= cfg.lr_min <= cfg.lr:
+        raise ValueError(f"lr_min must be between 0 and lr ({cfg.lr}), not {cfg.lr_min!r}")
 
 
 def buffer_size(cfg: RunConfig) -> int:
@@ -117,6 +147,7 @@ def load_config(path: Path) -> RunConfig:
         make_strategy(cfg)
         optimizer_spec(cfg)
         _check_mode(cfg)
+        _check_lr(cfg)
     except ValueError as e:
         raise ValueError(f"{path}: {e}") from e
     return cfg

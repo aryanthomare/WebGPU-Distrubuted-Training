@@ -1,10 +1,11 @@
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 import torch
 
-from host.experiments.config import load_config
+from host.experiments.config import RunConfig, load_config, lr_at
 from host.experiments.runlog import RunLog
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -52,3 +53,29 @@ def test_runlog_writes_folder_events_and_checkpoints(tmp_path):
     rnd, w, state = log.latest_checkpoint()
     assert rnd == 10 and torch.equal(w["w"], weights["w"]) and state == {"round": 10}
     assert RunLog(tmp_path, cfg).dir != log.dir
+
+
+def test_lr_at_constant_and_cosine():
+    base = RunConfig(lr=1e-3, max_rounds=100)
+    assert lr_at(base, 1) == lr_at(base, 100) == 1e-3
+    cos = replace(base, lr_schedule="cosine", lr_min=1e-4, lr_warmup=2)
+    assert [lr_at(cos, r) for r in (1, 2)] == [5e-4, 1e-3]          # warm-up
+    assert lr_at(cos, 3) == 1e-3 and abs(lr_at(cos, 100) - 1e-4) < 1e-12
+    mid = lr_at(cos, 3 + 97 // 2)
+    assert 5e-4 < mid < 6.2e-4                                      # about halfway down
+    assert all(lr_at(cos, r) >= lr_at(cos, r + 1) for r in range(2, 100))
+    assert lr_at(replace(base, lr_schedule="cosine"), 100) == pytest.approx(1e-4)  # lr_min defaults to lr / 10
+    for edge in (replace(cos, max_rounds=1, lr_warmup=0), replace(cos, max_rounds=3, lr_warmup=5)):
+        assert all(0 < lr_at(edge, r) <= 1e-3 for r in range(1, edge.max_rounds + 1))
+
+
+def test_bad_lr_schedule_configs_are_refused(tmp_path):
+    p = tmp_path / "c.toml"
+    for train in ['lr_schedule = "step"', 'lr_min = 1e-4', 'lr_warmup = 2',
+                  'lr_schedule = "cosine"\nlr = 1e-3\nlr_min = 1e-2', 'lr_schedule = "cosine"\nlr_warmup = -1']:
+        p.write_text(f'model = "spiral"\n[train]\n{train}\n')
+        with pytest.raises(ValueError):
+            load_config(p)
+    p.write_text('model = "spiral"\n[train]\nlr_schedule = "cosine"\n[rounds]\nmode = "async"\n')
+    with pytest.raises(ValueError, match="sync"):
+        load_config(p)
