@@ -4,6 +4,16 @@
 When an assumption gets confirmed or overturned, move or edit it here.
 
 ## Decided
+- Validation set, best round and patience (approved 2026-11-12, docs/superpowers/specs/2026-11-12-accuracy-design.md):
+  `[data] val_fraction` holds out a validation set next to the test set (text with `window_stride`: train, then
+  validation, then test along the text; otherwise a random slice with the run's seed). Validation picks the best round
+  and drives stopping (`patience`, `target_loss`, `target_accuracy`); the test set is only reported. The best round's
+  weights are kept (`checkpoints/best-NNNNN.wgts` + `best.json`; the weights before training count as round 0) and
+  `host.experiments.sample` uses them (`--final` for the last). `[rounds] patience` stops a run after that many rounds
+  (async: versions) without a better validation loss. All off by default; without a validation set the test set
+  does both jobs, as before.
+- Dropout (approved 2026-11-12, same spec; not built yet): its own counter-based generator (Threefry2x32-20) in a new
+  op `dropout_mask` (graph version 4), so M3, not PyTorch, is the reference for the masks.
 - Learning-rate schedule and text windows (approved 2026-11-12): `[train] lr_schedule = "cosine"` (`lr_min` default
   lr / 10, `lr_warmup` rounds; sync only) and `[data] window_stride` for text models (training windows every N
   characters; the test set is the last `test_fraction` of the text). Both off by default, so old runs replay unchanged.

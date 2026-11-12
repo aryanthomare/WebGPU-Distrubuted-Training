@@ -6,7 +6,8 @@ seed = 0
 model = "nanogpt-baby"
 
 [data]
-test_fraction = 0.1     # with window_stride: the last 10% of the text, never trained on
+test_fraction = 0.05    # with window_stride: the last 5% of the text, never trained on; only reported
+val_fraction = 0.05     # the 5% before it: picks the best round (checkpoints/best.json) and drives patience
 window_stride = 8       # training windows every 8 characters (8x the samples of non-overlapping windows); 0 = off
 
 [train]
@@ -14,6 +15,7 @@ batch_size = 12         # nanoGPT's baby GPT settings: batch 12, AdamW lr 1e-3, 
 lr = 1e-3
 # lr_schedule = "cosine"  # lr_warmup rounds up to lr, then cosine down to lr_min (default lr / 10) at max_rounds
 # lr_warmup = 2           # (sync only; it helped in simulation, but long runs overfit either way: docs/benchmarks.md)
+#                         # cosine decays over max_rounds, so a run that patience stops early ends near the peak lr
 strategy = "fedavg"
 optimizer = "adamw"     # or "muon" (Muon for the hidden weight matrices, AdamW for the rest; same lr)
 beta2 = 0.99
@@ -24,7 +26,7 @@ target_seconds = 5.0
 deadline_factor = 3.0
 min_devices = 2
 max_rounds = 200
-target_loss = 2.0       # nanoGPT's baby GPT reaches about 1.88 validation loss; stop at 2.0
+patience = 15           # stop after 15 rounds without a better validation loss (it overfits after ~40 rounds)
 checkpoint_every = 10
 verify_every = 10
 verify_tolerance = 1e-4 # quick checks: max |gpu - ref| / (1 + |ref|) on the 2 checked losses

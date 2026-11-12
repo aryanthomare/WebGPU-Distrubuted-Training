@@ -7,7 +7,8 @@ seed = 0
 model = "nanogpt-baby"
 
 [data]
-test_fraction = 0.1
+test_fraction = 0.05
+val_fraction = 0.05     # as in nanogpt-baby-lan.toml
 window_stride = 8       # as in nanogpt-baby-lan.toml
 
 [train]
@@ -25,7 +26,7 @@ target_seconds = 5.0
 deadline_factor = 3.0
 min_devices = 2
 max_rounds = 200  # versions in async mode
-target_loss = 2.0       # nanoGPT's baby GPT reaches about 1.88 validation loss; stop at 2.0
+patience = 15           # versions without a better validation loss; as in nanogpt-baby-lan.toml
 checkpoint_every = 10
 verify_every = 10
 verify_tolerance = 1e-4 # quick checks: max |gpu - ref| / (1 + |ref|) on the 2 checked losses

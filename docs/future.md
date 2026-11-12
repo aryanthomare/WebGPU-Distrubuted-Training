@@ -89,16 +89,6 @@ instead of fixed non-overlapping windows, so the model sees every character at e
 
 **Brings it back:** a model that uses one.
 
-## Patience / early stopping
-**Idea:** a stop condition that ends the run when the validation metric hasn't improved for P rounds,
-optionally restoring the best checkpoint.
-
-**Why it's parked:** the proof of concept stops on fixed rounds, target accuracy or a stop command. The
-stop-condition interface is in place so this slots in without changing M7.
-
-**Brings it back:** runs long enough that picking the round count by hand wastes time, or comparing
-strategies where each should train to convergence. Needs a held-out validation set the host evaluates each round.
-
 ## mkcert local certificates
 **Idea:** use mkcert to create a local certificate authority, install it once on each device, and issue the
 host's certificate from it, so Chrome shows no warning at all.

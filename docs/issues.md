@@ -66,7 +66,8 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   help (future.md). Open: leave out or down-weight devices much slower than the fastest, or that keep missing
   deadlines, and/or a shorter deadline (simulate first); check on the LAN that the iPhone hurts sync.
 - Evaluation, averaging and checkpoints run on the server's event loop. Fine for the spiral MLP; for bigger models
-  move them off the loop, or the 5 s heartbeat could miss while the host is busy.
+  move them off the loop, or the 5 s heartbeat could miss while the host is busy. Best-round weights are written
+  there too, on every improvement (nearly every early round): 3.3 MB for Baby GPT, 43 MB for `nanogpt-char`.
 - Measure on real hardware: how much do fast devices idle waiting for the slowest probe each round?
 - **Full verification checks cost CPU time:** M3 takes 0.26 ms per spiral step on the PC (about 6 s for a 24k-step
   chunk, three times a 2 s round). They run on one worker thread, so with bigger models (MNIST CNN) or many devices
