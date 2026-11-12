@@ -38,3 +38,14 @@ def test_pick_devices_keeps_the_named_ones(tmp_path):
     assert [d.name for d in pick_devices(PROFILES["lan"], "rtx5080,m4,iphone")] == ["rtx5080", "m4", "iphone"]
     with pytest.raises(ValueError, match="pixel"):
         pick_devices(PROFILES["lan"], "rtx5080,pixel")
+
+
+def test_cli_dropout_reaches_the_config_and_is_checked(tmp_path):
+    from pathlib import Path
+    from host.experiments.compare import parse_args
+    root = Path(__file__).resolve().parents[2] / "configs"
+    cfg, profile, modes, runs = parse_args([str(root / "nanogpt-baby-lan.toml"), "--dropout", "0.1", "--modes", "sync",
+                                            "--devices", "rtx5080,iphone"])
+    assert cfg.dropout == 0.1 and modes == ("sync",) and [d.name for d in profile] == ["rtx5080", "iphone"]
+    with pytest.raises(ValueError, match="dropout"):
+        parse_args([str(root / "spiral-lan.toml"), "--dropout", "0.1"])
