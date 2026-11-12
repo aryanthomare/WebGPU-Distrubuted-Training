@@ -507,15 +507,24 @@ def test_resume_keeps_the_best_so_far(tmp_path):
     assert RunLog.read_best(resumed.run_dir)[2] == RunLog.read_best(full.run_dir)[2]
 
 
-def test_resume_from_a_checkpoint_older_than_the_best(tmp_path):  # Review Focus 1
-    cfg = replace(BASE, val_fraction=0.2, checkpoint_every=2, max_rounds=3, timing_override=True)
+def test_resume_from_a_checkpoint_older_than_the_best(tmp_path, monkeypatch):  # Review Focus 1
+    import host.coordinator.engine as engine
+    cfg = replace(BASE, val_fraction=0.1, checkpoint_every=2, max_rounds=3, timing_override=True)
+    n_val, val_losses = len(build_run(cfg).val_idx), iter([4.0, 3.0, 2.0, 1.0])  # rounds 0..3: best at round 3
+
+    def falling(model, loss_fn, weights, x, y):
+        return {"loss": next(val_losses) if len(x) == n_val else 1.0, "accuracy": 0.5}
+    monkeypatch.setattr(engine, "evaluate", falling)
     s = Coordinator(cfg, devices(), tmp_path / "c").run()
+    assert RunLog.read_best(s.run_dir)[0] == 3
     for p in (s.run_dir / "checkpoints").glob("round-00003.*"):  # as if it crashed after round 3's best
         p.unlink()
-    before = RunLog.read_best(s.run_dir)[2]
-    r = Coordinator(replace(cfg, max_rounds=5), devices(), tmp_path / "c", resume_from=s.run_dir).run()
-    after = RunLog.read_best(r.run_dir)[2]
-    assert r.rounds == 5 and decision(after)[0] <= decision(before)[0]
+    monkeypatch.setattr(engine, "evaluate", lambda *a: {"loss": 5.0, "accuracy": 0.5})  # never beats round 3
+    r = Coordinator(replace(cfg, max_rounds=10, patience=2), devices(), tmp_path / "c", resume_from=s.run_dir).run()
+    ev = events(r)
+    resumed = next(i for i, e in enumerate(ev) if e["event"] == "run_resumed")
+    assert (r.stopped_by, r.rounds, r.best_round) == ("patience", 5, 3)  # counted from round 3, not from round 2
+    assert not [e for e in ev[resumed:] if e["event"] == "best"] and RunLog.read_best(r.run_dir)[0] == 3
 
 
 # a constant loss, so no round beats round 0. lr = 0 is not enough: FedAvg sums w * n_i / total, which changes the
@@ -540,3 +549,9 @@ def test_resume_may_change_patience(tmp_path, monkeypatch):
     s = Coordinator(cfg, devices(), tmp_path / "r").run()
     r = Coordinator(replace(cfg, max_rounds=10, patience=3), devices(), tmp_path / "r", resume_from=s.run_dir).run()
     assert (r.stopped_by, r.rounds) == ("patience", 3)
+
+
+def test_build_run_checks_the_held_out_fractions():  # a config built in code skips load_config's check
+    for bad in ({"val_fraction": -0.1}, {"val_fraction": 0.5, "test_fraction": 0.5}):
+        with pytest.raises(ValueError, match="val_fraction"):
+            build_run(replace(BASE, **bad))

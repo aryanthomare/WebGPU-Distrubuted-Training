@@ -16,7 +16,7 @@ from host.coordinator.sizing import chunk_rows, first_round, fit_timing
 from host.coordinator.strategy import Result, make_strategy
 from host.coordinator.verify import full_check, quick_check, verdict
 from host.data import SamplePool, split_by_position, split_train_test
-from host.experiments.config import RunConfig, buffer_size, lr_at, optimizer_spec
+from host.experiments.config import RunConfig, _check_held_out, buffer_size, lr_at, optimizer_spec
 from host.experiments.runlog import RunLog, load_optimizer
 from host.exporter import export
 from host.models import MODELS
@@ -75,6 +75,7 @@ class RunSetup:
 
 
 def build_run(cfg: RunConfig) -> RunSetup:
+    _check_held_out(cfg)  # also for configs built in code, which skip load_config
     model_fn, loss_fn, data_fn = MODELS[cfg.model]
     model = model_fn(cfg.seed)
     if cfg.window_stride:  # overlapping text windows: split by position so no test text is trained on

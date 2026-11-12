@@ -27,8 +27,9 @@ def test_metrics_read_loss_at_fixed_times_and_time_to_loss():
 
 
 def test_variants_are_named_and_run_for_a_fixed_time():
-    base = RunConfig(name="g", target_loss=2.0, min_devices=2)
+    base = RunConfig(name="g", target_loss=2.0, patience=15, min_devices=2)
     vs = variants(base, ["sync", "async:3", "async"], devices=3)
     assert [v.name for v in vs] == ["g-sync", "g-async-b3", "g-async"]
     assert [(v.mode, v.buffer) for v in vs] == [("sync", None), ("async", 3), ("async", None)]
     assert all(v.min_devices == 3 and v.target_loss == 0 and v.target_accuracy == 0 for v in vs)
+    assert all(v.patience == 0 for v in vs)  # fixed time: patience would stop a variant early

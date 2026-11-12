@@ -35,7 +35,7 @@ def variants(base: RunConfig, specs: list[str], devices: int) -> list[RunConfig]
         mode, _, k = spec.partition(":")
         name = f"{base.name}-{mode}" + (f"-b{k}" if k else "")
         out.append(replace(base, name=name, mode=mode, buffer=int(k) if k else base.buffer, min_devices=devices,
-                           target_loss=0.0, target_accuracy=0.0, max_rounds=100_000))
+                           target_loss=0.0, target_accuracy=0.0, patience=0, max_rounds=100_000))
     return out
 
 
