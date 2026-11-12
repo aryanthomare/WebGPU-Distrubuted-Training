@@ -25,6 +25,7 @@ class RunConfig:
     server_beta1: float | None = None
     server_beta2: float | None = None
     server_tau: float | None = None
+    dropout: float = 0.0  # nanoGPT models only: the drop rate, run as round(p * 256) / 256 (graph version 4)
     optimizer: str = "sgd"  # the device-side optimizer in the graph: sgd, adamw or muon (Muon + AdamW for the rest)
     beta1: float | None = None  # adamw / muon (their AdamW part); unset keys take torch's defaults
     beta2: float | None = None
@@ -55,7 +56,7 @@ class RunConfig:
 # TOML layout: top-level keys plus these sections, flattened into RunConfig fields
 SECTIONS = {
     "data": {"test_fraction", "val_fraction", "window_stride"},
-    "train": {"batch_size", "lr", "lr_schedule", "lr_min", "lr_warmup", "strategy", "server_optimizer", "server_lr", "server_momentum", "server_beta1",
+    "train": {"batch_size", "lr", "dropout", "lr_schedule", "lr_min", "lr_warmup", "strategy", "server_optimizer", "server_lr", "server_momentum", "server_beta1",
               "server_beta2", "server_tau", "optimizer", "beta1", "beta2", "eps", "weight_decay", "momentum", "ns_steps",
               "muon_weight_decay"},
     "rounds": {"target_seconds", "deadline_factor", "min_devices", "max_rounds", "target_accuracy", "target_loss", "patience",
@@ -122,6 +123,16 @@ def _check_held_out(cfg: RunConfig) -> None:
                          f"+ {cfg.test_fraction!r}")
 
 
+def _check_dropout(cfg: RunConfig) -> None:
+    from host.dropout import threshold
+    from host.models import TEXT_BLOCKS
+    if cfg.dropout == 0:
+        return
+    if cfg.model not in TEXT_BLOCKS:
+        raise ValueError(f"dropout applies to the nanoGPT models ({', '.join(TEXT_BLOCKS)}), not {cfg.model!r}")
+    threshold(cfg.dropout)  # a ValueError naming the rate when it rounds to 0 or 256 / 256
+
+
 def _check_stride(cfg: RunConfig) -> None:
     from host.models import TEXT_BLOCKS
     s = cfg.window_stride
@@ -174,6 +185,7 @@ def load_config(path: Path) -> RunConfig:
         _check_mode(cfg)
         _check_lr(cfg)
         _check_stride(cfg)
+        _check_dropout(cfg)
         _check_held_out(cfg)
         _check_patience(cfg)
     except ValueError as e:

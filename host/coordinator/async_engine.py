@@ -151,7 +151,8 @@ class AsyncCoordinator(Coordinator):
         reserved = self._reserved.pop(did, None)
         if reserved is None:
             self._job += 1
-        j, v, hyper = reserved[0] if reserved else self._job, self.round, {"lr": cfg.lr}
+        j, v = reserved[0] if reserved else self._job, self.round
+        hyper = self.hyper_for(j, did, cfg.lr)  # the job's own dropout seed, when the graph has one
         deadline = cfg.deadline_factor * cfg.target_seconds
         start = self._hold(v)
         try:
@@ -165,7 +166,8 @@ class AsyncCoordinator(Coordinator):
             if isinstance(p, str) or p.seconds > deadline:
                 return self._drop_job(j, did, dev, p if isinstance(p, str) else "deadline", "probe")
             self.log.event("probe", job=j, device=did, samples=probe_idx, loss=p.loss, seconds=p.seconds,
-                           gpu_ms=p.gpu_ms, **({"matmul": p.matmul} if p.matmul else {}))
+                           gpu_ms=p.gpu_ms, **({"matmul": p.matmul} if p.matmul else {}),
+                           **({"seed": hyper["seed"]} if "seed" in hyper else {}))
             if chunk_idx is None:
                 chunk_idx = self.pool.take(self._rows_for(did, p, deadline))
                 self._inflight[j] = torch.cat([probe_idx, chunk_idx])

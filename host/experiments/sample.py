@@ -28,7 +28,7 @@ def sample(run_dir: Path, chars: int = 500, seed: int = 0, temperature: float = 
     meta = json.loads((Path(run_dir) / "config.json").read_text(encoding="utf-8"))
     cfg = RunConfig(**{f.name: meta[f.name] for f in fields(RunConfig) if f.name in meta})
     model_fn, _, data_fn = MODELS[cfg.model]
-    model = model_fn(cfg.seed)
+    model = model_fn(cfg.seed).eval()  # sampling runs with dropout off
     found = None if final else RunLog.read_best(Path(run_dir))
     found = found or RunLog.read_latest_checkpoint(Path(run_dir))
     if found is None:

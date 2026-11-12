@@ -2,6 +2,7 @@
 A device is anything with device_id, async probe()/train() (raising DeviceDropped) and optionally `alive`:
 SimDevice in-process, NetDevice over the network."""
 import asyncio
+import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace
@@ -77,7 +78,7 @@ class RunSetup:
 def build_run(cfg: RunConfig) -> RunSetup:
     _check_held_out(cfg)  # also for configs built in code, which skip load_config
     model_fn, loss_fn, data_fn = MODELS[cfg.model]
-    model = model_fn(cfg.seed)
+    model = model_fn(cfg.seed, cfg.dropout) if cfg.dropout else model_fn(cfg.seed)
     if cfg.window_stride:  # overlapping text windows: split by position so no test text is trained on
         x, y, pos = data_fn(cfg.window_stride)
         train_idx, val_idx, test_idx = split_by_position(pos, x.shape[1], cfg.test_fraction, cfg.val_fraction)
@@ -88,7 +89,13 @@ def build_run(cfg: RunConfig) -> RunSetup:
         raise ValueError(f"val_fraction {cfg.val_fraction} leaves no validation rows")
     b = cfg.batch_size
     res = export(model, loss_fn, x[train_idx[:b]], y[train_idx[:b]], optimizer=optimizer_spec(cfg))
+    model.eval()  # traced in training mode (dropout on); the host's evaluation runs with dropout off
     return RunSetup(model, loss_fn, x, y, train_idx, val_idx, test_idx, res.ir, res.weights, res.consts)
+
+
+def job_seed(run_seed: int, n: int, device: str) -> int:
+    """The dropout seed (int32) of round n (async: job n) on a device: a different mask stream for every job."""
+    return int.from_bytes(hashlib.sha256(f"{run_seed}/{n}/{device}".encode()).digest()[:4], "little", signed=True)
 
 
 class Coordinator:
@@ -251,7 +258,7 @@ class Coordinator:
     async def _full_check(self, r: int, did: str, level: str, start: dict, probe: torch.Tensor,
                           chunk: torch.Tensor, final: dict) -> None:
         """Off the event loop (a full replay can take longer than a round); the event is logged on the loop."""
-        hyper = {"lr": lr_at(self.cfg, r)}  # the round's lr, as the device trained with
+        hyper = self.hyper_for(r, did, lr_at(self.cfg, r))  # the round's lr and seed, as the device trained with
         try:
             error = await offload(
                 self._verifier, full_check, self.ir, start, self._batch(probe), self._batch(chunk), hyper, final)
@@ -273,27 +280,35 @@ class Coordinator:
             self._checks.add(task)
             task.add_done_callback(self._checks.discard)
 
+    def hyper_for(self, n: int, did: str, lr: float) -> dict:
+        """A job's hyper object: the lr, plus the device's dropout seed when the graph has one (version 4)."""
+        if any(i["role"] == "hyper" and i["hyper_name"] == "seed" for i in self.ir["inputs"]):
+            return {"lr": lr, "seed": job_seed(self.cfg.seed, n, did)}
+        return {"lr": lr}
+
     async def _round(self) -> dict:
         cfg, b = self.cfg, self.cfg.batch_size
         self.round += 1
         r = self.round
-        hyper = {"lr": lr_at(cfg, r)}
+        lr = lr_at(cfg, r)
+        hyper = {did: self.hyper_for(r, did, lr) for did in self.active}  # per device: its own dropout seed
         start = {**self.weights, **self.consts}  # what devices get this round (also what verification replays)
         deadline = cfg.deadline_factor * cfg.target_seconds
         self._set_state("running")
         ids = sorted(self.active)
         devs = {did: self.devices[did] for did in ids}  # this round's connections, even if one rejoins mid-round
-        self.log.event("round_start", round=r, epoch=self.pool.epoch, devices=ids, lr=hyper["lr"])
+        self.log.event("round_start", round=r, epoch=self.pool.epoch, devices=ids, lr=lr)
 
         # probe every device at once; samples are taken in device-ID order so runs are repeatable
         probe_idx = {did: self.pool.take(b) for did in ids}
 
         async def probe_one(did):  # each probe is logged as its device answers (the dashboard's live map)
             p = await self._phase(lambda d=devs[did], i=probe_idx[did]: d.probe(r, self.ir, start,
-                                                                              self._batch(i), hyper), deadline)
+                                                                              self._batch(i), hyper[did]), deadline)
             if not isinstance(p, str):
                 self.log.event("probe", device=did, samples=probe_idx[did], loss=p.loss, seconds=p.seconds,
-                               gpu_ms=p.gpu_ms, **({"matmul": p.matmul} if p.matmul else {}))
+                               gpu_ms=p.gpu_ms, **({"matmul": p.matmul} if p.matmul else {}),
+                               **({"seed": hyper[did]["seed"]} if "seed" in hyper[did] else {}))
             return p
 
         outs = await asyncio.gather(*(probe_one(did) for did in ids))
@@ -317,7 +332,7 @@ class Coordinator:
         # train every surviving device at once
         tids = list(probes)
         outs = await asyncio.gather(*(self._phase(
-            lambda d=devs[did], i=chunk_idx[did]: d.train(r, self._batch(i), hyper), deadline) for did in tids))
+            lambda d=devs[did], i=chunk_idx[did], h=hyper[did]: d.train(r, self._batch(i), h), deadline) for did in tids))
         results = []
         for did, t in zip(tids, outs):
             served = torch.cat([probe_idx[did], chunk_idx[did]])
@@ -334,7 +349,7 @@ class Coordinator:
             try:  # 2 M3 steps off the event loop (seconds for a big GPT); a failed check never ends the run
                 error = await offload(
                     None, quick_check, self.ir, start, self._batch(probe_idx[did]), self._batch(chunk_idx[did][:b]),
-                    hyper, probes[did].loss, t.losses[0])
+                    hyper[did], probes[did].loss, t.losses[0])
             except Exception:
                 error = float("nan")
             self._log_verify(r, did, "quick", 2, error)

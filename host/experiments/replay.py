@@ -27,6 +27,8 @@ def _async_log(run_dir: Path) -> tuple[dict[int, dict], list[dict]]:
         e = json.loads(line)
         if e["event"] in ("probe", "job") and "job" in e:
             jobs.setdefault(e["job"], {})[e["event"]] = load_samples(run_dir, e)
+            if "seed" in e:  # the job's dropout seed (graph version 4)
+                jobs[e["job"]]["seed"] = e["seed"]
         elif e["event"] == "apply":
             applies.append(e)
         elif e["event"] == "run_resumed":
@@ -40,8 +42,9 @@ def _apply_one(setup, strategy, hyper, jobs: dict, a: dict, g: dict, start_of) -
     results = []
     for j in a["jobs"]:
         start = start_of(j["version"])
+        seeded = {**hyper, "seed": jobs[j["job"]]["seed"]} if "seed" in jobs[j["job"]] else hyper
         w_dev, probe_losses, losses = _round(setup.ir, {**start, **setup.consts}, batch(jobs[j["job"]]["probe"]),
-                                             batch(jobs[j["job"]]["job"]), hyper)
+                                             batch(jobs[j["job"]]["job"]), seeded)
         w = staleness_weight(j["staleness"])
         results.append(Result(j["device"], {k: g[k] + w * (w_dev[k] - start[k]) for k in g},
                               len(jobs[j["job"]]["probe"]) + len(jobs[j["job"]]["job"]), probe_losses + losses))
@@ -114,6 +117,8 @@ def replay(run_dir: Path, upto: int | None = None, start_round: int = 0,
             lrs.append(e.get("lr"))  # the engine's lr, also after a Continue that changed max_rounds
         elif e["event"] in ("probe", "job"):
             rounds[-1].setdefault(e["device"], {})[e["event"]] = load_samples(run_dir, e)
+            if "seed" in e:  # the device's dropout seed this round (graph version 4)
+                rounds[-1][e["device"]]["seed"] = e["seed"]
         elif e["event"] == "result":
             rounds[-1][e["device"]]["done"] = True
 
@@ -124,7 +129,8 @@ def replay(run_dir: Path, upto: int | None = None, start_round: int = 0,
         for did, d in devices.items():
             if not d.get("done"):
                 continue  # dropped: not in this round's average
-            w, probe_losses, losses = _round(setup.ir, {**weights, **setup.consts}, batch(d["probe"]), batch(d["job"]), hyper)
+            seeded = {**hyper, "seed": d["seed"]} if "seed" in d else hyper
+            w, probe_losses, losses = _round(setup.ir, {**weights, **setup.consts}, batch(d["probe"]), batch(d["job"]), seeded)
             results.append(Result(did, w, len(d["probe"]) + len(d["job"]), probe_losses + losses))
         weights = strategy.combine(weights, results)
     return weights
