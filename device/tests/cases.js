@@ -485,8 +485,11 @@ export async function rememberCase(fixture, other) {
   };
   const first = await load(fixture, cache), second = await load(fixture, cache), third = await load(other, cache);
   let error = null;
-  try { await load(fixture, { get: async () => ({ kernel: 'nope' }), set: async () => {} }); } catch (e) { error = e.message; }
-  return { first, second, third, size: map.size, error };
+  const cleared = []; // what the failing load wrote back: the bad choice is forgotten, so the next load times again
+  try {
+    await load(fixture, { get: async () => ({ kernel: 'nope' }), set: async (k, v) => { cleared.push(v); } });
+  } catch (e) { error = e.message; }
+  return { first, second, third, size: map.size, error, cleared };
 }
 
 /** The device agent's IndexedDB store (agent/store.js): a missing key, a round trip, and a store with no IndexedDB. */

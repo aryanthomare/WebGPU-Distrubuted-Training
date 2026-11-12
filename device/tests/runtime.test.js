@@ -151,6 +151,7 @@ test('matmul auto remembers its choice per graph and GPU, and a remembered kerne
   assert.equal(r.third.remembered, false);
   assert.equal(r.size, 2);
   assert.match(r.error ?? '', /unknown matmul kernel "nope"/); // Review Focus 3: loud, not a silent fallback
+  assert.deepEqual(r.cleared, [null]); // ... and forgotten, so a driver update can't block this graph for good
 });
 
 test('matmul auto: whole steps are timed with each kernel, and one is chosen for the graph', async () => {

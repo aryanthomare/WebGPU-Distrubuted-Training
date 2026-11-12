@@ -383,3 +383,14 @@ def test_probe_result_matmul_is_recorded_and_bad_ones_dropped(tmp_path):    # Re
     assert probes and all(e["matmul"] == good for e in probes if e["device"] == "dev-a")
     assert all("matmul" not in e for e in probes if e["device"] == "dev-b")
     assert not any(e["event"] == "dropped" for e in events(s))
+
+
+def test_matmul_field_checks():                         # the host's trust boundary for probe_result.matmul
+    from host.coordinator.netdevice import _matmul
+    ok = {"kernel": "tiled", "tiled_ms": 6.2, "reg8_ms": None, "remembered": False}
+    assert _matmul({"matmul": ok}) == ok
+    for bad in ([], "reg8", {**ok, "kernel": ["tiled"]}, {**ok, "kernel": "fast"}, {**ok, "tiled_ms": True},
+                {**ok, "tiled_ms": float("nan")}, {**ok, "reg8_ms": -1}, {**ok, "remembered": 1},
+                {**ok, "tiled_ms": 10 ** 400}, {**ok, "extra": 1}):
+        assert _matmul({"matmul": bad}) is None, bad
+    assert _matmul({}) is None

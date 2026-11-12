@@ -157,7 +157,13 @@ export class Runtime {
       if (node.view) continue;
       const isMatmul = MATMUL_OPS.has(node.op);
       matmuls += isMatmul;
-      const steps = await this.#compileSteps(isMatmul ? { ...node, matmul: auto ? 'tiled' : kernel } : node, metaOf);
+      let steps;
+      try {
+        steps = await this.#compileSteps(isMatmul ? { ...node, matmul: auto ? 'tiled' : kernel } : node, metaOf);
+      } catch (e) { // a remembered kernel that no longer builds (a driver update): fail loudly, and time it next load
+        if (remembered && isMatmul) { try { await this.matmulCache.set(key, null); } catch { /* storage gone */ } }
+        throw e;
+      }
       this.steps.push(...steps);
       if (alt && !isMatmul) alt.push(...steps);
       else if (alt) {

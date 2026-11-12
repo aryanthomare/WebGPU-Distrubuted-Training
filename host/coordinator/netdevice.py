@@ -10,7 +10,12 @@ from host.encoding import encode_tensor_set
 
 
 def _number(v) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        return False
+    try:
+        return math.isfinite(v)
+    except OverflowError:  # a JSON integer too big for a float (a client can send one): not a usable number
+        return False
 
 
 def _gpu_ms(reply: dict) -> float | None:
