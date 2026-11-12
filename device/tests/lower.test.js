@@ -232,3 +232,39 @@ test('splitK: a split value read by two nodes keeps one partial node and its nam
   assert.equal(nodes.find((n) => n.name === 'g').op, 'aten.sum.dim_IntList');
   assert.deepEqual(nodes.find((n) => n.name === 'h').args, [{ ref: 'g' }, { ref: 'g' }]);
 });
+
+const sumGraph = (shape, dims, out, keepdim = false) => ({ inputs: [{ name: 'x', ...f32(shape) }],
+  nodes: [{ name: 's', op: 'aten.sum.dim_IntList', args: [{ ref: 'x' }, dims, keepdim], kwargs: {}, out: f32(out) }],
+  outputs: [{ ref: 's', role: 'loss' }] });
+const sumSplit = (nodes) => nodes.find((n) => n.name === 's_sumview')?.args[1][0] ?? null; // S, or null if not split
+
+test('splitSum: a bias-gradient sum runs as a view, partial sums and a sum keeping the name', () => {
+  const ir = sumGraph([48, 64, 128], [0, 1], [128]);
+  const lowered = lower(ir);
+  assert.deepEqual(lowered.map((n) => n.name), ['s_sumview', 's_sumparts', 's']);
+  assert.deepEqual(lowered[0].args, [{ ref: 'x' }, [128, 24, 128]]);
+  assert.equal(lowered[0].view, true);
+  assert.deepEqual(lowered[1].out.shape, [128, 128]);
+  assert.deepEqual(lowered[1].args, [{ ref: 's_sumview' }, [1], false]);
+  assert.deepEqual(lowered[2].args, [{ ref: 's_sumparts' }, [0], false]);
+  assert.equal(lowered[2].out, ir.nodes[0].out);
+});
+
+test('splitSum: the loss sum over every dim and an R with few divisors', () => {
+  assert.equal(sumSplit(lower(sumGraph([3072], [], []))), 192);
+  assert.equal(sumSplit(lower(sumGraph([1000, 7], [0], [7]))), 50);
+  assert.equal(sumSplit(lower(sumGraph([257, 7], [0], [7]))), null);
+});
+
+test('splitSum leaves alone: many outputs, short reductions, trailing dims, keepdim, splitSum: false', () => {
+  assert.equal(sumSplit(lower(sumGraph([48, 64, 128], [0], [64, 128]))), null);
+  assert.equal(sumSplit(lower(sumGraph([3072, 8192], [0], [8192]))), null);
+  assert.equal(sumSplit(lower(sumGraph([128, 3072], [1], [128]))), null);
+  assert.equal(sumSplit(lower(sumGraph([3072, 128], [0], [1, 128], true))), null);
+  assert.equal(sumSplit(lower(sumGraph([48, 64, 128], [0, 1], [128]), { splitSum: false })), null);
+});
+
+test('splitSum with views: false copies the view', () => {
+  const view = lower(sumGraph([48, 64, 128], [0, 1], [128]), { views: false }).find((n) => n.name === 's_sumview');
+  assert.ok(view && !view.view);
+});

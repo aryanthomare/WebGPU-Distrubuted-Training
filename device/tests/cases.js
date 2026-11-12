@@ -436,3 +436,34 @@ export async function fusedScalarCase() {
   const got = await runNode(await getDevice(), node, env, (r) => env.get(r));
   return got.data.length === 12 ? Math.max(...x.map((v, i) => Math.abs(got.data[i] - v * 2.5))) : Infinity;
 }
+
+/**
+ * A one-sum graph lowered (split sums, lower.js) and run node by node; `viewInput` reads the sum's input through a
+ * free view of an input. The number of lowered nodes, and the largest error against a float64 sum, relative to
+ * 1 + sum |x| (an index bug is off by about one element, far above f32 rounding).
+ */
+export async function splitSumCase({ shape, dims, viewInput = false }) {
+  const { lower } = await import('../lower.js');
+  const f32 = (s) => ({ dtype: 'float32', shape: s });
+  const n = shape.reduce((a, b) => a * b, 1);
+  let seed = 99;
+  const x = Float32Array.from({ length: n }, () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 31 - 1; });
+  const rank = shape.length, reduced = dims.length ? dims : [...Array(rank).keys()];
+  const outShape = shape.filter((_, d) => !reduced.includes(d));
+  const src = viewInput ? 'x0' : 'x';
+  const nodes = [...(viewInput ? [{ name: 'x', op: 'aten.view.default', args: [{ ref: 'x0' }, shape], kwargs: {}, out: f32(shape) }] : []),
+    { name: 's', op: 'aten.sum.dim_IntList', args: [{ ref: 'x' }, dims, false], kwargs: {}, out: f32(outShape) }];
+  const ir = { inputs: [{ name: src, ...f32(viewInput ? [n] : shape) }], nodes, outputs: [{ ref: 's', role: 'loss' }] };
+  const lowered = lower(ir);
+  const env = new Map([[src, { ...f32(ir.inputs[0].shape), data: x }]]);
+  const device = await getDevice();
+  for (const node of lowered) env.set(node.name, await runNode(device, node, env, (r) => env.get(r)));
+  const N = outShape.reduce((a, b) => a * b, 1), R = n / N, got = env.get('s').data;
+  let err = got.length === N ? 0 : Infinity;
+  for (let j = 0; j < N && err < Infinity; j++) {
+    let want = 0, size = 0;
+    for (let r = 0; r < R; r++) { want += x[r * N + j]; size += Math.abs(x[r * N + j]); }
+    err = Math.max(err, Math.abs(got[j] - want) / (1 + size)); // f32 summation error scales with sum |x|
+  }
+  return { nodes: lowered.length, err };
+}

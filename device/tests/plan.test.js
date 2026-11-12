@@ -74,7 +74,9 @@ for (const name of readdirSync(new URL('../../fixtures/ir/', import.meta.url))) 
     const bytesOf = (v) => Math.max(4, 4 * metas.get(v).shape.reduce((a, b) => a * b, 1));
     // the nodes the runtime actually runs: transposes read in place and fused leaves change lifetimes
     // free views run no kernel and read their source's buffer (as the runtime does)
-    const nodes = lower(ir), viewOf = new Map(nodes.filter((n) => n.view).map((n) => [n.name, n.args[0].ref]));
+    const nodes = lower(ir);
+    for (const n of nodes) if (!n.outs && !metas.has(n.name)) metas.set(n.name, n.out); // made by lower.js, as the runtime does
+    const viewOf = new Map(nodes.filter((n) => n.view).map((n) => [n.name, n.args[0].ref]));
     const parts = nodes.filter((n) => !n.view).flatMap((n) => generateNode(n, (r) => metas.get(r))).filter((p) => p.numel > 0);
     const pinned = new Set([...ir.inputs.map((i) => i.name), ...ir.outputs.map((o) => o.ref)]);
     const plan = planBuffers(parts, bytesOf, pinned, viewOf);

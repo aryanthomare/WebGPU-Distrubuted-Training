@@ -9,6 +9,8 @@
 //  - nodes whose values nothing reads any more are dropped;
 //  - an mm or bmm with few output tiles and a long K (a weight gradient) runs as S partial matmuls over K chunks
 //    ({ ...node, name: `${name}_splitk`, split: S }, see kernels/matrix.js) and a sum over them that keeps the name;
+//  - a float32 sum with few outputs over long leading dims (a bias gradient, the loss) runs as a free view
+//    [S, R/S, ...kept], a sum into S partials and a sum of those that keeps the name;
 //  - an element-wise node with one reader, itself element-wise and of the same shape (or with one element), is
 //    computed inside that reader's kernel ({ fused: node } as the operand, see kernels/elementwise.js).
 import { ELEMENTWISE } from './kernels/elementwise.js';
@@ -66,6 +68,38 @@ function splitMatmuls(nodes, metaOf, rule) {
   });
 }
 
+const SPLIT_SUM = { maxOutputs: 4096, minReduce: 256, targetThreads: 16384, minChunk: 16 };
+
+/**
+ * Split sums (see the top of this file): a float32 sum over leading dims (keepdim false) with N <= maxOutputs kept
+ * elements and R >= minReduce reduced ones runs as a view [S, R/S, ...kept], a sum over dim 1 and a sum over dim 0,
+ * S the largest divisor of R with S <= min(ceil(targetThreads / N), floor(R / minChunk)), S >= 2.
+ * `metaOf(name)` gives a graph value's { dtype, shape }; `names` holds every value name in the graph.
+ */
+function splitSums(nodes, metaOf, names, rule, views) {
+  const product = (shape) => shape.reduce((a, b) => a * b, 1);
+  return nodes.flatMap((node) => {
+    if (node.op !== 'aten.sum.dim_IntList' || node.out.dtype !== 'float32') return [node];
+    const [x, dimsArg = [], keepdim = false] = node.args;
+    const shape = metaOf(x.ref).shape, rank = shape.length;
+    const dims = dimsArg.length ? dimsArg.map((d) => (d < 0 ? d + rank : d)) : [...Array(rank).keys()];
+    const k = dims.length;
+    if (keepdim || !k || [...dims].sort((a, b) => a - b).some((d, i) => d !== i)) return [node];
+    const R = product(shape.slice(0, k)), kept = shape.slice(k), N = product(kept);
+    if (N > rule.maxOutputs || R < rule.minReduce) return [node];
+    let S = Math.min(Math.ceil(rule.targetThreads / N), Math.floor(R / rule.minChunk));
+    while (S >= 2 && R % S) S--;
+    const view = `${node.name}_sumview`, parts = `${node.name}_sumparts`;
+    if (S < 2 || names.has(view) || names.has(parts)) return [node];
+    const dtype = node.out.dtype;
+    return [
+      { name: view, op: 'aten.view.default', args: [x, [S, R / S, ...kept]], kwargs: {}, out: { dtype, shape: [S, R / S, ...kept] }, ...(views && { view: true }) },
+      { name: parts, op: 'aten.sum.dim_IntList', args: [{ ref: view }, [1], false], kwargs: {}, out: { dtype, shape: [S, ...kept] } },
+      { name: node.name, op: 'aten.sum.dim_IntList', args: [{ ref: parts }, [0], false], kwargs: {}, out: node.out },
+    ];
+  });
+}
+
 /** Inline element-wise nodes into their single element-wise reader (see the top of this file). */
 function fuseElementwise(nodes, outputs) {
   const readers = new Map(); // value name -> how many times it is read
@@ -95,7 +129,7 @@ function fuseElementwise(nodes, outputs) {
 }
 
 /** @returns the nodes to run, in order (unchanged nodes are the graph's own objects) */
-export function lower(ir, { fuse = true, views = true, splitK = true } = {}) {
+export function lower(ir, { fuse = true, views = true, splitK = true, splitSum = true } = {}) {
   const outputs = new Set(ir.outputs.map((o) => o.ref));
   const metas = new Map(ir.inputs.map((i) => [i.name, i])); // value name -> { dtype, shape }, as on the wire
   for (const n of ir.nodes) for (const o of n.outs ?? [n.out && { name: n.name, ...n.out }]) if (o) metas.set(o.name, o);
@@ -138,6 +172,10 @@ export function lower(ir, { fuse = true, views = true, splitK = true } = {}) {
   }).reverse();
   if (splitK) {
     nodes = splitMatmuls(nodes, (r) => metas.get(r), { ...SPLIT_K, ...(splitK === true ? {} : splitK) });
+    for (const n of nodes) if (!metas.has(n.name)) metas.set(n.name, { name: n.name, ...n.out }); // the partial matmuls
+  }
+  if (splitSum) {
+    nodes = splitSums(nodes, (r) => metas.get(r), new Set(metas.keys()), { ...SPLIT_SUM, ...(splitSum === true ? {} : splitSum) }, views);
   }
   return fuse ? fuseElementwise(nodes, outputs) : nodes;
 }
