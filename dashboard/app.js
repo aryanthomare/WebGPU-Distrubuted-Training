@@ -218,10 +218,15 @@ function renderCharts() {
     color: deviceColor(i),
     points: rounds.filter((r) => r.perDevice[id]?.[key] != null).map((r) => [r.round, r.perDevice[id][key]]),
   }));
-  lineChart($('#chart-accuracy'), [{ name: 'accuracy', points: rounds.filter((r) => r.accuracy != null).map((r) => [r.round, r.accuracy]) }],
-    { yLabel: 'Test accuracy', yMin: 0, yMax: 1 });
-  lineChart($('#chart-loss'), [{ name: 'loss', points: rounds.filter((r) => r.loss != null).map((r) => [r.round, r.loss]) }],
-    { yLabel: 'Test loss', yMin: 0 });
+  const line = (name, key) => ({ name, points: rounds.filter((r) => r[key] != null).map((r) => [r.round, r[key]]) });
+  const markX = state.run.best?.round;
+  const val = rounds.some((r) => r.valLoss != null); // the run has a validation set: draw it next to the test set
+  $('#chart-accuracy').previousElementSibling.textContent = val ? 'Accuracy' : 'Test accuracy';
+  $('#chart-loss').previousElementSibling.textContent = val ? 'Loss' : 'Test loss';
+  lineChart($('#chart-accuracy'), val ? [line('test', 'accuracy'), line('validation', 'valAccuracy')] : [line('accuracy', 'accuracy')],
+    { yLabel: val ? 'Accuracy' : 'Test accuracy', yMin: 0, yMax: 1, markX });
+  lineChart($('#chart-loss'), val ? [line('test', 'loss'), line('validation', 'valLoss')] : [line('loss', 'loss')],
+    { yLabel: val ? 'Loss' : 'Test loss', yMin: 0, markX });
   lineChart($('#chart-round-time'), per('seconds'), { yLabel: 'Round time (s)', yMin: 0 });
   lineChart($('#chart-chunk'), per('steps'), { yLabel: 'Chunk size (steps)', yMin: 0 });
 }

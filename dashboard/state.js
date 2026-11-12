@@ -40,7 +40,8 @@ function feedText(state, e) {
 
 /** Build the state from a snapshot ({run, devices, history}); the history is replayed through applyEvent. */
 export function initialState(snapshot) {
-  const state = { run: { ...snapshot.run, epoch: null, startedT: null, endedT: null, accuracy: null, loss: null },
+  const state = { run: { ...snapshot.run, epoch: null, startedT: null, endedT: null, accuracy: null, loss: null,
+    valAccuracy: null, valLoss: null, best: null },
     devices: new Map(), rounds: [], feed: [], probes: {},
     // live map: the host's phase and the devices it still waits for in it; bytes down (host -> devices) and up
     host: { phase: 'idle', of: 0, waiting: new Set(), probed: new Set() },
@@ -53,6 +54,8 @@ export function initialState(snapshot) {
   }
   return state;
 }
+
+const newRound = (r) => ({ round: r, accuracy: null, loss: null, valAccuracy: null, valLoss: null, perDevice: {} });
 
 function settle(state, id) { // a device is back (or gone) from the host's current phase
   const h = state.host;
@@ -80,7 +83,7 @@ export function applyEvent(state, e) {
       break;
     case 'apply':
       state.run.round = e.round;
-      state.rounds.push({ round: e.round, accuracy: null, loss: null, perDevice: {} });
+      state.rounds.push(newRound(e.round));
       state.host.buffered = Math.max(0, (state.host.buffered ?? 0) - e.jobs.length);
       break;
     case 'run_resumed': // rounds after the checkpoint are redone: drop the crashed attempt's entries
@@ -93,7 +96,7 @@ export function applyEvent(state, e) {
       state.probes = {};
       state.host = { phase: 'probing', of: e.devices.length, waiting: new Set(e.devices), probed: new Set() };
       Object.assign(state.bytes, { roundDown: 0, roundUp: 0 });
-      state.rounds.push({ round: e.round, accuracy: null, loss: null, perDevice: {} });
+      state.rounds.push(newRound(e.round));
       break;
     case 'probe':
       state.probes[e.device] = { seconds: e.seconds, gpu_ms: e.gpu_ms ?? null };
@@ -146,10 +149,15 @@ export function applyEvent(state, e) {
     case 'left':
       device(state, e.device).connected = false;
       break;
-    case 'eval':
-      if (round && round.round === e.round) Object.assign(round, { accuracy: e.accuracy, loss: e.loss });
-      Object.assign(state.run, { accuracy: e.accuracy, loss: e.loss });
+    case 'eval': { // val_* only when the run has a validation set
+      const m = { accuracy: e.accuracy, loss: e.loss, valAccuracy: e.val_accuracy ?? null, valLoss: e.val_loss ?? null };
+      if (round && round.round === e.round) Object.assign(round, m);
+      Object.assign(state.run, m);
       if (state.run.mode !== 'async') state.host.phase = 'idle';
+      break;
+    }
+    case 'best': // round 0 (the weights before training) comes before any round exists
+      state.run.best = { round: e.round, loss: e.loss, valLoss: e.val_loss ?? null };
       break;
     case 'run_end':
       state.run.endedT = e.t;

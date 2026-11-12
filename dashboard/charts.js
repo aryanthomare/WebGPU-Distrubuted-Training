@@ -14,9 +14,9 @@ const fmt = (v) => (Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 10 ? v.to
 /**
  * Draw series into an <svg>, replacing what was there.
  * @param series [{name, points: [[x, y], ...], color?: CSS colour}] (x = round)
- * @param opts {yLabel, yMin?, yMax?}
+ * @param opts {yLabel, yMin?, yMax?, markX?: a round to mark with a dashed line (the best round)}
  */
-export function lineChart(svg, series, { yLabel, yMin, yMax } = {}) {
+export function lineChart(svg, series, { yLabel, yMin, yMax, markX } = {}) {
   svg.replaceChildren();
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   svg.setAttribute('role', 'img');
@@ -42,6 +42,11 @@ export function lineChart(svg, series, { yLabel, yMin, yMax } = {}) {
     el('text', { x: PAD.l, y: H - 4, class: 'chart-tick' }, `round ${x0}`),
     el('text', { x: W - PAD.r, y: H - 4, class: 'chart-tick', 'text-anchor': 'end' }, `${x1}`),
   );
+  if (markX != null && markX >= x0 && markX <= x1) {
+    const mark = el('line', { x1: sx(markX), y1: PAD.t, x2: sx(markX), y2: H - PAD.b, class: 'chart-mark' });
+    mark.append(el('title', {}, `best round ${markX}`));
+    svg.append(mark);
+  }
   series.forEach((s, i) => {
     if (!s.points.length) return;
     const color = s.color ?? `var(--series-${(i % 6) + 1})`;

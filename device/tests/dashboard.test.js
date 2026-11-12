@@ -301,3 +301,20 @@ test('the dashboard has a devices-needed control that sends min_devices', () => 
   assert.match(html, /<button id="set-min-devices" type="button">Set<\/button>/);
   assert.match(app, /type: 'min_devices', value/);
 });
+
+test('eval events carry validation metrics and best events mark the best round', () => {
+  const round1 = oneRound(1);
+  round1[round1.length - 1] = ev('eval', { round: 1, accuracy: 0.5, loss: 1, val_loss: 1.2, val_accuracy: 0.4 });
+  const h = [ev('run_start', { round: 0, devices: [] }), ev('best', { round: 0, loss: 2, accuracy: 0.1, val_loss: 2.1 }),
+    ...round1, ev('best', { round: 1, loss: 1, accuracy: 0.5, val_loss: 1.2 })];
+  const s = initialState({ run: RUN, devices: [], history: h });
+  assert.equal(s.rounds.at(-1).valLoss, 1.2);
+  assert.equal(s.rounds.at(-1).valAccuracy, 0.4);
+  assert.deepEqual(s.run.best, { round: 1, loss: 1, valLoss: 1.2 });
+});
+
+test('events from a host without validation leave the new fields empty', () => { // Review Focus 4
+  const s = initialState({ run: RUN, devices: [], history: history() });
+  assert.equal(s.rounds.at(-1).valLoss, null);
+  assert.equal(s.run.best, null);
+});
