@@ -24,8 +24,11 @@ the next plan.
 - Validation drives decisions (best round, `patience`, `target_loss`, `target_accuracy`) when it exists; otherwise the
   test set does, as today.
 - Works in sync and async mode.
-- Branch `accuracy-best-round` off `main`. Commit locally per task; do not push.
-- Tests: `.venv/bin/python -m pytest -q -p no:logging` (root); `node --test device/tests/dashboard.test.js`.
+- Branch `best-round` off `main` at 990d8d6 or later. Don't build on the old `accuracy-best-round` branch: it
+  predates the review fixes (b087d82) in `build_run`, the resume check, the async engine and `replay`. Commit
+  locally per task; do not push.
+- Tests: `.venv/bin/python -m pytest -q -p no:logging` (root; `python -m pytest ...` on Windows);
+  `node --test device/tests/dashboard.test.js`.
 
 ## Review Focus
 
@@ -214,8 +217,8 @@ def test_async_eval_events_carry_validation_metrics(tmp_path):
   - `Coordinator._note(self, metrics: dict) -> None`: when `self.best` is `None` (take it whatever the loss) or
     `better(decision(metrics)[0], decision(self.best)[0])`: sets `self.best = {"round": self.round, **metrics}`, calls
     `log.best`, logs `event("best", round=self.round, **metrics)`.
-  - Called after the evaluation at the start of `_run` (a fresh run records round 0; a resumed run compares with the
-    loaded best), after each round's evaluation (sync, before the periodic checkpoint), and after each evaluation in
+  - Called after the evaluation at the start of `_run`, once `run_start` is logged, so a `best` event never comes
+    before `run_start` (a fresh run records round 0; a resumed run compares with the loaded best), after each round's evaluation (sync, before the periodic checkpoint), and after each evaluation in
     async `_apply`, forced ones included.
   - `RunSummary` gains `best_round: int = 0` and `best_loss: float = float("nan")` (the **test** loss at the best
     round). `run_end` events gain `best_round` and `best_loss`. `serve.py` prints them after the final numbers.
@@ -269,7 +272,7 @@ def test_without_a_validation_set_the_test_loss_picks_the_best(tmp_path):
 
 
 def test_resume_keeps_the_best_so_far(tmp_path):
-    cfg = replace(BASE, val_fraction=0.2, checkpoint_every=2)
+    cfg = replace(BASE, val_fraction=0.2, checkpoint_every=2, timing_override=True)   # resumed == uninterrupted
     full = Coordinator(replace(cfg, max_rounds=6), devices(), tmp_path / "full").run()
     part = Coordinator(replace(cfg, max_rounds=4), devices(), tmp_path / "part").run()
     resumed = Coordinator(replace(cfg, max_rounds=6), devices(), tmp_path / "part", resume_from=part.run_dir).run()
@@ -277,7 +280,7 @@ def test_resume_keeps_the_best_so_far(tmp_path):
 
 
 def test_resume_from_a_checkpoint_older_than_the_best(tmp_path):                 # Review Focus 1
-    cfg = replace(BASE, val_fraction=0.2, checkpoint_every=2, max_rounds=3)
+    cfg = replace(BASE, val_fraction=0.2, checkpoint_every=2, max_rounds=3, timing_override=True)
     s = Coordinator(cfg, devices(), tmp_path / "c").run()
     for p in (s.run_dir / "checkpoints").glob("round-00003.*"):                 # as if it crashed after round 3's best
         p.unlink()
@@ -335,24 +338,32 @@ def test_patience_is_checked(tmp_path):
 ```
 
 ```python
-# test_engine.py: with lr 0 the weights never change, so no round beats round 0
-def test_patience_stops_after_rounds_without_improvement(tmp_path):
-    cfg = replace(BASE, val_fraction=0.2, lr=0.0, patience=2, max_rounds=10)
+# test_engine.py: a constant loss, so no round beats round 0. lr = 0 is not enough: FedAvg sums w * n_i / total,
+# which changes the last bits of the weights unless the devices trained equal sample counts.
+def flat(monkeypatch):
+    import host.coordinator.engine as engine
+    monkeypatch.setattr(engine, "evaluate", lambda *a: {"loss": 1.0, "accuracy": 0.5})
+
+
+def test_patience_stops_after_rounds_without_improvement(tmp_path, monkeypatch):
+    flat(monkeypatch)
+    cfg = replace(BASE, val_fraction=0.2, patience=2, max_rounds=10)
     s = Coordinator(cfg, devices(), tmp_path / "p").run()
     assert (s.stopped_by, s.rounds, s.best_round) == ("patience", 2, 0)
     off = Coordinator(replace(cfg, patience=0, max_rounds=4), devices(), tmp_path / "o").run()
     assert (off.stopped_by, off.rounds) == ("max_rounds", 4)
 
 
-def test_resume_may_change_patience(tmp_path):
-    cfg = replace(BASE, lr=0.0, checkpoint_every=1, max_rounds=2)
+def test_resume_may_change_patience(tmp_path, monkeypatch):
+    flat(monkeypatch)
+    cfg = replace(BASE, checkpoint_every=1, max_rounds=2)
     s = Coordinator(cfg, devices(), tmp_path / "r").run()
     r = Coordinator(replace(cfg, max_rounds=10, patience=3), devices(), tmp_path / "r", resume_from=s.run_dir).run()
     assert (r.stopped_by, r.rounds) == ("patience", 3)
 ```
 
 ```python
-# test_async.py
+# test_async.py: lr = 0 is exact here (async adds weighted deltas, and every delta is 0)
 def test_async_patience(tmp_path):
     c, s, ev = run(replace(A, val_fraction=0.2, lr=0.0, patience=2, max_rounds=20), [dev("a"), dev("b")], tmp_path)
     assert (s.stopped_by, s.rounds, s.best_round) == ("patience", 2, 0)
@@ -479,7 +490,8 @@ def test_compare_can_run_sync_only_and_reports_the_best_round(tmp_path):
 
 - [ ] **Step 5: Update both Baby GPT configs' `[data]` and `[rounds]`:** `test_fraction = 0.05`,
   `val_fraction = 0.05`, `patience = 15`, and remove `target_loss = 2.0` (the model passes 2.0 within a few rounds;
-  the stop is now patience). Fix the comments beside them.
+  the stop is now patience). Fix the comments beside them, and add one beside the commented `lr_schedule`: cosine
+  decays over `max_rounds`, so with `patience` stopping early it ends near the peak rate; leave it off.
 
 - [ ] **Step 6: Time one short run, then run the baseline.**
 
@@ -500,6 +512,10 @@ take over two hours in total, say so and ask before running.
   - `docs/assumptions.md`, Decided: validation and test sets (`val_fraction`); validation drives best round and
     stops; best weights kept; `patience`.
   - `docs/future.md`: remove "Patience / early stopping" (built).
+  - `docs/issues.md`, the item on evaluation and checkpoints on the event loop: best weights are written there too
+    (3.3 MB per improvement for Baby GPT, 43 MB for `nanogpt-char`, nearly every early round).
+  - Reading the baseline: a 5% validation set is noisy (about ±0.005-0.01 per round), so a plateau still gives an
+    occasional chance "best"; say so beside the stopping rounds.
   - `docs/plans.md` status checklist and `CLAUDE.md` "Training options": one line each.
 
 - [ ] **Step 8: Commit** `docs: validation split, best round and patience; Baby GPT baseline on 90 / 5 / 5`
