@@ -429,6 +429,9 @@ What the shapes show (`lower()` on the bench graphs):
 
 ## No-op expands and split sums (2026-11-11)
 
+> **Note (2026-11-11, later):** `reg8` in this section is the racing kernel: wrong results on the iPhone (and at
+> times on the Mac), so its iPhone times are not those of a correct kernel. See "reg8 race on the iPhone".
+
 Two lowering changes (`lower.js`), measured together:
 - an `expand` to the same shape reads its source instead of copying it;
 - a float32 sum with few outputs over long leading dims (bias gradients, the loss) runs as a free view

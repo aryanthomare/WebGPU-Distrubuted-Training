@@ -4,6 +4,7 @@ import json
 from dataclasses import replace
 
 import aiohttp
+import yarl
 
 from netclient import NetClient
 from test_engine import events
@@ -221,7 +222,8 @@ def test_m3_fixtures_are_served_for_phone_checks(tmp_path):  # bench jobs that r
                 out += [r.status, "nodes" in await r.json(content_type=None)]
             async with http.get(base + "fixtures/kernels/spiral_probe/env.wgts") as r:
                 out.append(r.status)
-            async with http.get(base + "fixtures/ir/../../host/serve.py") as r:
+            # encoded, so the client does not clean up the ".." itself and the request reaches the static route
+            async with http.get(yarl.URL(base + "fixtures/ir/%2e%2e/%2e%2e/host/serve.py", encoded=True)) as r:
                 out.append(r.status == 200)
         c.stop()
         await c.run_async()
