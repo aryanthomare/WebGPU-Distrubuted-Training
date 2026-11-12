@@ -17,6 +17,9 @@ Everything else follows decisions already in [docs/assumptions.md](../docs/assum
 6. **Constants and optimizer state (version 3):** two more input roles. `const` is a model buffer that never
    changes (a causal mask). `state` is optimizer state (Adam's averages, a step count) carried from one step to the
    next. State is **all zeros whenever weights are set** (the start of a round) and never leaves the device.
+7. **Dropout (version 4):** a `hyper` and a `state` input may be `int32` (the dropout `seed`, and a `dropout.step`
+   counter the graph adds 1 to each step), read by the op `wgdt.dropout_mask.default` (below). A graph has them only
+   when the model has dropout.
 
 ## What a graph is
 One training step for one batch: **params + batch + hyperparams in → new params + loss out**. The runtime runs it
@@ -38,7 +41,7 @@ A graph holds no tensor values. Weights and data arrive separately as tensor set
 ```
 | Field | Meaning |
 |---|---|
-| `format`, `version` | Always `"wgdt-ir"`; version 3 when the graph has a `const` or `state` input, else 2 |
+| `format`, `version` | Always `"wgdt-ir"`; version 4 when it has an `int32` `hyper` or `state` input (dropout), else 3 when it has a `const` or `state` input, else 2 |
 | `torch_version` | The torch version that traced it (pinned 2.13.0) |
 | `batch_size` | B. Every batch input's first dimension equals B |
 | `inputs` | The graph's inputs, in call order |
@@ -138,7 +141,8 @@ Names are unique (inputs, single-output nodes, and every non-null `outs` name); 
 value of an earlier node (a single-output node's name or one of its non-null `outs` names); a node has exactly one of
 `out` and `outs`; every dtype is allowed; every shape is concrete;
 `ops` equals the set of node ops; the outputs follow the rules above; batch inputs' first dimension equals `batch_size`;
-`const` and `state` inputs appear only in a version 3 graph; a `const` and a `param` never share a `state_dict` name.
+`const` and `state` inputs appear only in a version 3 or 4 graph; `int32` `hyper` and `state` inputs only in a version 4
+graph; a `const` and a `param` never share a `state_dict` name.
 
 ## Example
 The spiral MLP's step (from the tracing spike): 7 inputs (4 params, `x`, `y`, `lr`), 62 nodes, 21 ops, 5 outputs.
@@ -163,4 +167,23 @@ weights and losses after the probe and after the chunk, all produced by M3 (`pyt
 Version 2 added multi-output nodes (`outs`). Version 3 added the `const` and `state` roles; it changes nothing else,
 so a runtime that reads version 3 also reads version 2. Runtimes refuse a version they don't know, so an older device page
 asks for a reload rather than misreading the graph.
+Version 4 lets `hyper` and `state` inputs be `int32`, for dropout; a runtime that reads version 4 reads 2 and 3.
 A new op is **not** a version change: it's just a new name in `ops` that older runtimes report as unsupported.
+
+## Op `wgdt.dropout_mask.default` (version 4)
+The one op outside `aten`: a dropout mask, the same bits in M3 and on every device. Args, in order: `seed` (ref, int32
+scalar), `step` (ref, int32 scalar), the output shape (ints), `p` (float), `stream` (int: which dropout in the graph),
+`threshold` t = round(p × 256) with 0 < t < 256, and `scale` = float32(1 / (1 − t / 256)). Output: float32, the given shape.
+- `seed` and `step` are used as unsigned 32-bit words (their int32 bits).
+- Element e: Threefry2x32 with 20 rounds, key (seed, stream), counter (step, floor(e / 8)), gives words w0, w1. Its
+  byte b = e mod 8 is byte b of w0 for b < 4, else byte b − 4 of w1, least significant byte first. The element is
+  `scale` when that byte is >= t, else 0. So 8 elements share one Threefry call, and the rate that runs is t / 256.
+- Threefry2x32-20, all arithmetic mod 2^32: rotations R = [13, 15, 26, 6, 17, 29, 16, 24];
+  ks = [k0, k1, k0 ^ k1 ^ 0x1BD11BDA]; x0 = c0 + ks[0], x1 = c1 + ks[1]; for round i = 0..19:
+  x0 += x1, x1 = rotl(x1, R[i mod 8]) ^ x0, and after rounds 3, 7, 11, 15, 19 (j = (i + 1) / 4):
+  x0 += ks[j mod 3], x1 += ks[(j + 1) mod 3] + j.
+- Test vectors (Random123), key / counter → words: (0, 0) / (0, 0) → (0x6b200159, 0x99ba4efe);
+  (0xffffffff, 0xffffffff) / (0xffffffff, 0xffffffff) → (0x1cb996fc, 0xbb002be7);
+  (0x13198a2e, 0x03707344) / (0x243f6a88, 0x85a308d3) → (0xc4923a9c, 0x483df7a0).
+- The exporter writes `x * mask` for each dropout, so the gradient multiplies by the same mask. It refuses a mask of
+  2^32 elements or more.
