@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from host.experiments.config import load_config
+from host.experiments.config import RunConfig, load_config
 from host.experiments.runlog import RunLog, load_losses, load_samples
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -204,3 +204,15 @@ def test_load_optimizer_missing_is_empty(tmp_path):                             
     log.close()
     assert load_optimizer(log.dir, 2) == {}
     assert torch.equal(load_optimizer(log.dir, 3)["m/w"], torch.ones(2))
+
+
+def test_best_round_files(tmp_path):
+    log = RunLog(tmp_path, RunConfig(name="b"))
+    assert RunLog.read_best(log.dir) is None
+    log.best(3, {"w": torch.ones(2)}, {"loss": 0.5})
+    log.best(7, {"w": torch.zeros(2)}, {"loss": 0.4})
+    rnd, weights, info = RunLog.read_best(log.dir)
+    assert rnd == 7 and info == {"round": 7, "loss": 0.4} and weights["w"].tolist() == [0.0, 0.0]
+    assert sorted(p.name for p in (log.dir / "checkpoints").glob("best*")) == ["best-00007.wgts", "best.json"]
+    assert RunLog.read_latest_checkpoint(log.dir) is None  # best files are not periodic checkpoints
+    log.close()

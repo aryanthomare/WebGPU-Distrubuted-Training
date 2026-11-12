@@ -3,6 +3,7 @@ lists in samples.bin (int32) and losses.bin (float32), little-endian, appended i
 samples_at / losses_at = [offset, count] in elements. One background thread writes everything in order, so logging
 never waits for the disk; flush() and close() wait for it (docs/assumptions.md, "Compact run log")."""
 import json
+import os
 import queue
 import subprocess
 import threading
@@ -115,6 +116,33 @@ class RunLog:
         if optimizer:  # before the .json, which marks the checkpoint complete
             (self.dir / "checkpoints" / f"opt-round-{rnd:05d}.wgts").write_bytes(encode_tensor_set(optimizer))
         stem.with_suffix(".json").write_text(json.dumps(state) + "\n", encoding="utf-8")
+
+    def best(self, rnd: int, weights: dict[str, torch.Tensor], info: dict) -> None:
+        """The best round so far: weights as best-NNNNN.wgts, then best.json naming the round (each replaced whole),
+        then the older best weights go, so best.json always names weights that are on disk."""
+        self.flush()
+        ckpt = self.dir / "checkpoints"
+        name = f"best-{rnd:05d}.wgts"
+        for path, data in ((ckpt / name, encode_tensor_set(weights)),
+                           (ckpt / "best.json", (json.dumps({"round": rnd, **info}) + "\n").encode())):
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_bytes(data)
+            os.replace(tmp, path)
+        for old in ckpt.glob("best-*.wgts"):
+            if old.name != name:
+                old.unlink()
+
+    @staticmethod
+    def read_best(run_dir: Path) -> tuple[int, dict[str, torch.Tensor], dict] | None:
+        """(round, weights, info) of a run folder's best round; None for a run without one (made before it was kept)."""
+        ckpt = Path(run_dir) / "checkpoints"
+        if not (ckpt / "best.json").exists():
+            return None
+        info = json.loads((ckpt / "best.json").read_text(encoding="utf-8"))
+        weights = ckpt / f"best-{info['round']:05d}.wgts"
+        if not weights.exists():
+            return None
+        return info["round"], decode_tensor_set(weights.read_bytes()), info
 
     def latest_checkpoint(self) -> tuple[int, dict[str, torch.Tensor], dict] | None:
         return RunLog.read_latest_checkpoint(self.dir)

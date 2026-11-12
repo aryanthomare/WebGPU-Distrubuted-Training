@@ -123,7 +123,8 @@ async def _main(cfg: RunConfig, args) -> None:
         if s is None:
             print("run abandoned (force stop from the dashboard)", flush=True)
         else:
-            print(f"done: {s.rounds} rounds, accuracy {s.accuracy:.3f}, loss {s.loss:.4f}, stopped by {s.stopped_by}\n"
+            print(f"done: {s.rounds} rounds, accuracy {s.accuracy:.3f}, loss {s.loss:.4f}, stopped by {s.stopped_by}; "
+                  f"best round {s.best_round}, test loss {s.best_loss:.4f}\n"
                   f"run folder: {s.run_dir}", flush=True)
         if not args.once and not quit.is_set():
             print(f"start another from the dashboard: {state['dashboard']}, or Ctrl+C to quit", flush=True)

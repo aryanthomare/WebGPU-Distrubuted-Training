@@ -12,7 +12,7 @@ from host.coordinator.simclock import run_virtual
 from host.coordinator.verify import _round
 from host.encoding import decode_tensor_set
 from host.experiments.config import RunConfig, buffer_size, load_config
-from host.experiments.runlog import load_samples
+from host.experiments.runlog import RunLog, load_samples
 
 
 def _write(tmp_path, text):
@@ -432,3 +432,11 @@ def test_async_refuses_an_lr_schedule(tmp_path):                         # final
 def test_async_eval_events_carry_validation_metrics(tmp_path):
     c, s, ev = run(replace(A, val_fraction=0.2), [dev("a"), dev("b")], tmp_path)
     assert of(ev, "eval") and all("val_loss" in e for e in of(ev, "eval"))
+
+
+def test_async_stop_considers_the_forced_update_for_best(tmp_path):  # Review Focus 5
+    c, s, ev = run(replace(A, buffer=3, max_rounds=10, val_fraction=0.2), [dev("a"), dev("b", cls=Stopper)], tmp_path)
+    forced = of(ev, "eval")[-1]  # the evaluation after the forced apply
+    best = RunLog.read_best(s.run_dir)[2]
+    assert forced["round"] == 1 and best["val_loss"] <= forced["val_loss"] and s.best_round == best["round"]
+    assert (best["round"] == 1) == (forced["val_loss"] < of(ev, "best")[0]["val_loss"])

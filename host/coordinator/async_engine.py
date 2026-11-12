@@ -218,6 +218,7 @@ class AsyncCoordinator(Coordinator):
                 metrics = await self._evaluate()
                 self._metrics = metrics
                 self.log.event("eval", round=self.round, **metrics)
+                self._note(metrics)
                 kv = self.cfg.verify_every
                 if kv and self.round % kv == 0:
                     ids = sorted({d.device for d in done})
@@ -262,6 +263,7 @@ class AsyncCoordinator(Coordinator):
         self._metrics = await self._evaluate()
         self.log.event("run_start", round=self.round, devices=sorted(self.active), mode="async",
                        buffer=buffer_size(cfg))
+        self._note(self._metrics)
         if self.round >= cfg.max_rounds:
             self._end = "max_rounds"
         paused = False
@@ -310,6 +312,7 @@ class AsyncCoordinator(Coordinator):
             self._checkpoint()
         await asyncio.gather(*self._checks)  # every verify event lands in the log before run_end
         m = self._metrics
-        self.log.event("run_end", round=self.round, stopped_by=self._end, mode="async", buffer=buffer_size(cfg), **m)
+        self.log.event("run_end", round=self.round, stopped_by=self._end, mode="async", buffer=buffer_size(cfg), **m,
+                       **self._best_fields())
         self._set_state("done")
-        return RunSummary(self.round, m["accuracy"], m["loss"], self._end, self.log.dir)
+        return RunSummary(self.round, m["accuracy"], m["loss"], self._end, self.log.dir, **self._best_fields())

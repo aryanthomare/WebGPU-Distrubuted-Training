@@ -6,10 +6,10 @@ from dataclasses import replace
 import pytest
 import torch
 
-from host.coordinator.engine import Coordinator, build_run
+from host.coordinator.engine import Coordinator, better, build_run, decision
 from host.coordinator.sim import SimDevice
 from host.encoding import decode_tensor_set
-from host.experiments.runlog import load_samples
+from host.experiments.runlog import RunLog, load_samples
 from host.experiments.config import RunConfig
 from host.interp import run_chunk
 from host.models import MODELS
@@ -33,6 +33,7 @@ def test_runs_rounds_and_logs(tmp_path):
     s = Coordinator(BASE, devices(), tmp_path).run()
     assert s.rounds == 3 and s.stopped_by == "max_rounds"
     kinds = Counter(e["event"] for e in events(s))
+    assert 1 <= kinds.pop("best") <= 4  # round 0, then each round that improved
     assert kinds == {"run_start": 1, "round_start": 3, "eval": 3, "probe": 6, "job": 6, "result": 6,
                      "checkpoint": 2, "verify": 8, "run_end": 1}  # verify: 6 quick + 2 join
     assert (s.run_dir / "checkpoints" / "round-00002.wgts").exists()
@@ -466,3 +467,52 @@ def test_targets_read_the_validation_set(tmp_path, monkeypatch):
     monkeypatch.setattr(engine, "evaluate", fake)
     s = Coordinator(cfg, devices(), tmp_path / "t").run()
     assert s.stopped_by == "target_accuracy" and s.rounds == 1 and s.accuracy == 0.0
+
+
+def test_better_ignores_nan():
+    nan = float("nan")
+    assert better(0.5, None) and better(0.5, nan) and better(0.4, 0.5)
+    assert not better(nan, 0.5) and not better(nan, None) and not better(0.5, 0.5)
+
+
+def test_best_tracks_the_lowest_validation_loss(tmp_path):
+    cfg = replace(BASE, val_fraction=0.2, max_rounds=6, checkpoint_every=1)
+    s = Coordinator(cfg, devices(), tmp_path / "b").run()
+    ev = events(s)
+    losses = {e["round"]: e["val_loss"] for e in ev if e["event"] in ("eval", "best")}  # round 0 comes from `best`
+    lowest = min(losses, key=lambda r: (losses[r], r))
+    rnd, weights, info = RunLog.read_best(s.run_dir)
+    assert rnd == lowest == s.best_round and info["val_loss"] == losses[lowest] and s.best_loss == info["loss"]
+    if rnd:
+        assert all(torch.equal(weights[k], v) for k, v in checkpoint(s, rnd).items())
+    seen, running = [], float("inf")
+    for r in sorted(losses):
+        if losses[r] < running:
+            running = losses[r]
+            seen.append(r)
+    assert [e["round"] for e in ev if e["event"] == "best"] == seen
+    assert next(e for e in ev if e["event"] == "run_end")["best_round"] == rnd
+
+
+def test_without_a_validation_set_the_test_loss_picks_the_best(tmp_path):
+    s = Coordinator(BASE, devices(), tmp_path / "t").run()
+    assert RunLog.read_best(s.run_dir)[2]["loss"] == s.best_loss and "val_loss" not in RunLog.read_best(s.run_dir)[2]
+
+
+def test_resume_keeps_the_best_so_far(tmp_path):
+    cfg = replace(BASE, val_fraction=0.2, checkpoint_every=2, timing_override=True)  # resumed == uninterrupted
+    full = Coordinator(replace(cfg, max_rounds=6), devices(), tmp_path / "full").run()
+    part = Coordinator(replace(cfg, max_rounds=4), devices(), tmp_path / "part").run()
+    resumed = Coordinator(replace(cfg, max_rounds=6), devices(), tmp_path / "part", resume_from=part.run_dir).run()
+    assert RunLog.read_best(resumed.run_dir)[2] == RunLog.read_best(full.run_dir)[2]
+
+
+def test_resume_from_a_checkpoint_older_than_the_best(tmp_path):  # Review Focus 1
+    cfg = replace(BASE, val_fraction=0.2, checkpoint_every=2, max_rounds=3, timing_override=True)
+    s = Coordinator(cfg, devices(), tmp_path / "c").run()
+    for p in (s.run_dir / "checkpoints").glob("round-00003.*"):  # as if it crashed after round 3's best
+        p.unlink()
+    before = RunLog.read_best(s.run_dir)[2]
+    r = Coordinator(replace(cfg, max_rounds=5), devices(), tmp_path / "c", resume_from=s.run_dir).run()
+    after = RunLog.read_best(r.run_dir)[2]
+    assert r.rounds == 5 and decision(after)[0] <= decision(before)[0]

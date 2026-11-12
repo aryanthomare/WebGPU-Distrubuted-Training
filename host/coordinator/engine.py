@@ -29,6 +29,8 @@ class RunSummary:
     loss: float
     stopped_by: str  # "max_rounds" | "target_accuracy" | "target_loss" | "stop" | "no_devices"
     run_dir: Path
+    best_round: int = 0
+    best_loss: float = float("nan")  # test loss at the best round
 
 
 STOP_FIELDS = {"max_rounds", "target_accuracy", "target_loss"}  # may change on resume (e.g. to extend a run)
@@ -40,6 +42,13 @@ def decision(metrics: dict) -> tuple[float, float]:
     if "val_loss" in metrics:
         return metrics["val_loss"], metrics["val_accuracy"]
     return metrics["loss"], metrics["accuracy"]
+
+
+def better(loss: float, best: float | None) -> bool:
+    """Whether loss beats the best so far: a NaN (diverged) never does, and anything beats a NaN best."""
+    if loss != loss:
+        return False
+    return best is None or best != best or loss < best
 
 
 def _check_resume_config(cfg: RunConfig, run_dir: Path) -> None:
@@ -99,6 +108,7 @@ class Coordinator:
         self.active = set(self.devices)
         self.last_chunk: dict[str, tuple[int, float]] = {}  # device -> (rows, seconds) of its previous chunk
         self.round = 0
+        self.best: dict | None = None  # {"round", **metrics} of the best round so far (checkpoints/best.json)
         self.checkpoint_round: int | None = None  # round of the latest checkpoint (a dashboard's Continue needs one)
         self.wait_for_devices = wait_for_devices
         self.on_state = on_state
@@ -123,6 +133,8 @@ class Coordinator:
             self.pool = SamplePool.from_state(setup.train_idx, cfg.seed, state["pool"])
             self.last_chunk = {d: tuple(v) for d, v in state["last_chunk"].items()}
             self.strategy.load_state(load_optimizer(resume_from, self.round), state.get("server_steps", 0))
+            found_best = RunLog.read_best(resume_from)
+            self.best = found_best[2] if found_best else None
             self.log.event("run_resumed", round=self.round, devices=sorted(self.active))
 
     def _set_state(self, state: str) -> None:
@@ -162,6 +174,17 @@ class Coordinator:
 
     def _batch(self, idx: torch.Tensor) -> dict:
         return {"x": self.x[idx], "y": self.y[idx]}
+
+    def _note(self, metrics: dict) -> None:
+        """Keep this round's weights if its loss (validation when there is a validation set) is the best so far."""
+        if self.best is not None and not better(decision(metrics)[0], decision(self.best)[0]):
+            return
+        self.best = {"round": self.round, **metrics}
+        self.log.best(self.round, self.weights, metrics)
+        self.log.event("best", round=self.round, **metrics)
+
+    def _best_fields(self) -> dict:
+        return {"best_round": self.best["round"], "best_loss": self.best["loss"]}
 
     def _checkpoint(self) -> None:
         state = {"round": self.round, "pool": self._pool_state(), "active": sorted(self.active),
@@ -308,6 +331,7 @@ class Coordinator:
         self.weights = self.strategy.combine(self.weights, results)
         metrics = await self._evaluate()
         self.log.event("eval", round=r, **metrics)
+        self._note(metrics)
         if r % cfg.checkpoint_every == 0:
             self._checkpoint()
         return metrics
@@ -341,6 +365,7 @@ class Coordinator:
         cfg = self.cfg
         metrics = await self._evaluate()
         self.log.event("run_start", round=self.round, devices=sorted(self.active))
+        self._note(metrics)
         while True:
             if self.round >= cfg.max_rounds:
                 stopped_by = "max_rounds"
@@ -373,6 +398,7 @@ class Coordinator:
         if self.round % cfg.checkpoint_every != 0:  # the final checkpoint is always written
             self._checkpoint()
         await asyncio.gather(*self._checks)  # every verify event lands in the log before run_end
-        self.log.event("run_end", round=self.round, stopped_by=stopped_by, **metrics)
+        self.log.event("run_end", round=self.round, stopped_by=stopped_by, **metrics, **self._best_fields())
         self._set_state("done")
-        return RunSummary(self.round, metrics["accuracy"], metrics["loss"], stopped_by, self.log.dir)
+        return RunSummary(self.round, metrics["accuracy"], metrics["loss"], stopped_by, self.log.dir,
+                          **self._best_fields())
