@@ -39,7 +39,20 @@ def windows(text: str, block: int) -> tuple[torch.Tensor, torch.Tensor, list[str
     return x, y, chars
 
 
-def load_shakespeare(block: int, root: Path = DATA) -> tuple[torch.Tensor, torch.Tensor]:
+def windows_at(text: str, block: int, stride: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """(x, y, pos): overlapping windows, row i starting at character pos[i] = i * stride; y is x shifted by one."""
+    chars = sorted(set(text))
+    lookup = {c: i for i, c in enumerate(chars)}
+    ids = torch.tensor([lookup[c] for c in text], dtype=torch.int64)
+    pos = torch.arange(0, len(ids) - block, stride)  # pos + block + 1 <= len(text)
+    at = pos[:, None] + torch.arange(block)
+    return ids[at], ids[at + 1], pos
+
+
+def load_shakespeare(block: int, stride: int = 0, root: Path = DATA):
+    """(x, y) non-overlapping windows (stride 0), or (x, y, pos) windows every `stride` characters."""
+    if stride:
+        return windows_at(read_text(root), block, stride)
     x, y, _ = windows(read_text(root), block)
     return x, y
 

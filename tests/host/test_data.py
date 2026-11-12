@@ -1,6 +1,7 @@
 import torch
 
-from host.data import SamplePool, split_train_test
+from host.data import SamplePool, split_by_position, split_train_test
+from host.models.shakespeare import windows_at
 
 
 def test_split_is_disjoint_and_complete():
@@ -43,3 +44,21 @@ def test_state_round_trip():
     clone = SamplePool.from_state(idx, 3, pool.state())
     assert torch.equal(pool.take(50), clone.take(50))
     assert pool.epoch == clone.epoch
+
+
+def test_windows_at_overlap():
+    x, y, pos = windows_at("abcdefghij", 3, 2)
+    assert pos.tolist() == [0, 2, 4, 6]
+    chars = sorted(set("abcdefghij"))
+    assert [chars[i] for i in x[1]] == list("cde") and [chars[i] for i in y[1]] == list("def")
+
+
+def test_split_by_position_keeps_test_text_out_of_training():
+    pos = torch.arange(0, 1000, 8)
+    train, test = split_by_position(pos, 64, 0.1)  # L = 992 + 65 = 1057, cut = 951
+    assert (pos[train] + 65 <= 951).all() and len(train) > 0
+    assert (pos[test] >= 951).all() and len(test) > 0
+    assert (torch.diff(pos[test]) >= 64).all()          # non-overlapping test windows
+    assert set(train.tolist()).isdisjoint(test.tolist())
+    train0, test0 = split_by_position(pos, 64, 0.0)
+    assert len(test0) == 0 and len(train0) == len(pos)

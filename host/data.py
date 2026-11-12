@@ -8,6 +8,19 @@ def split_train_test(n: int, test_fraction: float, seed: int) -> tuple[torch.Ten
     return perm[n_test:], perm[:n_test]
 
 
+def split_by_position(pos: torch.Tensor, block: int, test_fraction: float) -> tuple[torch.Tensor, torch.Tensor]:
+    """Text windows starting at characters `pos`: train = windows wholly before the cut at 1 - test_fraction of the
+    text, test = non-overlapping windows after it, so no test character is ever trained on."""
+    cut = round((int(pos[-1]) + block + 1) * (1 - test_fraction))
+    train = torch.nonzero(pos + block + 1 <= cut).flatten()
+    test, last = [], None
+    for i in torch.nonzero(pos >= cut).flatten().tolist():
+        if last is None or pos[i] >= last + block:
+            test.append(i)
+            last = int(pos[i])
+    return train, torch.tensor(test, dtype=torch.int64)
+
+
 class SamplePool:
     """Serves training indices without repeats within an epoch; given-back indices are served first."""
 
