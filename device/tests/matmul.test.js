@@ -81,6 +81,15 @@ test('node.matmul picks the kernel (tiled when unset); an unknown kernel is refu
   assert.throws(() => generateNode(mm({ matmul: 'fast' }), (r) => metas.get(r)), /unknown matmul kernel "fast"/);
 });
 
+test('reg8 writes workgroup memory only as whole vec4s (a lane write raced on the iPhone)', () => {
+  for (const node of [mm({ matmul: 'reg8' }), mm({ matmul: 'reg8', split: 3, out: f32([3, 70, 65]) })]) {
+    const { code } = generateNode(node, (r) => metas.get(r))[0];
+    assert.doesNotMatch(code, /\bt[ab]\[[^\]\n]*\]\[[^\]\n]*\]\s*=/); // ta[i][lane] = ...
+    assert.match(code, /\bta\[idx\] = v;/);
+    assert.match(code, /\btb\[idx\] = v;/);
+  }
+});
+
 test('split: S partial results over K chunks, one workgroup layer per (batch, split)', () => {
   const g = generateNode(mm({ split: 3, out: f32([3, 70, 65]) }), (r) => metas.get(r))[0];
   assert.deepEqual(g.workgroups, [2, 2, 3]);

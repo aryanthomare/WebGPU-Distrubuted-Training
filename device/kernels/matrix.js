@@ -60,7 +60,8 @@ ${store(`m0 + lid.y * ${PER}u + j`, `n0 + lid.x * ${PER}u + c`, 'acc[j][c]')}
 
 /**
  * reg8: 8x8 threads, each 8x8 outputs in 16 vec4 accumulators (acc<row>_<half>), the inner block unrolled. Workgroup
- * memory is [k in block][64 rows or columns] as vec4, so one read gives a thread 4 rows of `a` or 4 columns of `b`.
+ * memory is [k in block][64 rows or columns] as vec4, so one read gives a thread 4 rows of `a` or 4 columns of `b`;
+ * each thread loads 4 of those vec4s per piece and writes them whole.
  */
 function reg8Code({ head, M, N, prologue, ia, ib, aAt, bAt, store }) {
   const W = TILE / 4; // vec4s per k row of a piece
@@ -83,20 +84,21 @@ fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: ve
   let n0 = wid.x * ${TILE}u;
 ${acc.map((a) => `  var ${a} = vec4f(0.0);`).join('\n')}
   for (var k0 = kBegin; k0 < kEnd; k0 += ${KBLOCK}u) {
-    for (var s = 0u; s < ${KBLOCK}u; s++) { // thread li loads row (column) li of each piece; past an edge, zero
+    // Each piece is ${KBLOCK * W} vec4s; thread li writes entries li + 64p whole. A lane write to a shared vector may
+    // touch the whole vector (WGSL): WebKit's compiler does, and four threads raced (iPhone, 2026-11-11).
+    for (var p = 0u; p < 4u; p++) {
+      let idx = li + p * 64u;
+      let k = k0 + idx / ${W}u; // entry idx: k in block idx / ${W}, rows (columns) 4 * (idx % ${W}) + 0..3
+      let w4 = (idx % ${W}u) * 4u;
       {
-        let m = m0 + li;
-        let k = k0 + s;
-        var v = 0.0;
-        if (m < ${M}u && k < kEnd) { v = in${ia}[${aAt}]; }
-        ta[s * ${W}u + li / 4u][li % 4u] = v;
+        var v = vec4f(0.0);
+        for (var c = 0u; c < 4u; c++) { let m = m0 + w4 + c; if (m < ${M}u && k < kEnd) { v[c] = in${ia}[${aAt}]; } }
+        ta[idx] = v;
       }
       {
-        let n = n0 + li;
-        let k = k0 + s;
-        var v = 0.0;
-        if (n < ${N}u && k < kEnd) { v = in${ib}[${bAt}]; }
-        tb[s * ${W}u + li / 4u][li % 4u] = v;
+        var v = vec4f(0.0);
+        for (var c = 0u; c < 4u; c++) { let n = n0 + w4 + c; if (n < ${N}u && k < kEnd) { v[c] = in${ib}[${bAt}]; } }
+        tb[idx] = v;
       }
     }
     workgroupBarrier();
