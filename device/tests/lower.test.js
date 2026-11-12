@@ -11,6 +11,12 @@ const isRef = (a) => a !== null && typeof a === 'object' && 'ref' in a;
 const MATMUL = ['aten.mm.default', 'aten.addmm.default'];
 const valuesOf = (n) => (n.outs ? n.outs.filter(Boolean).map((o) => o.name) : [n.name]);
 
+test('gpt_tiny_dropout: each dropout mask runs as its own kernel (the forward multiply and the gradient read it)', () => {
+  assert.ok('wgdt.dropout_mask.default' in ELEMENTWISE);
+  const masks = lower(load('gpt_tiny_dropout')).filter((n) => n.op === 'wgdt.dropout_mask.default');
+  assert.equal(masks.length, 7);
+});
+
 test('bench_mlp: matmuls read transposed operands in place, and the transposes are gone', () => {
   const ir = load('bench_mlp');
   const nodes = lower(ir, { fuse: false });

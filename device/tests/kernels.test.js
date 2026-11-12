@@ -3,7 +3,7 @@ import { after, test } from 'node:test';
 
 import { KERNELS } from '../kernels/index.js';
 import { closeBrowser, evaluate, inPage } from './browser.js';
-import { compareTensors } from './compare.js';
+import { compareTensors, dropMaskRef, threefryRef } from './compare.js';
 
 after(closeBrowser);
 
@@ -24,6 +24,20 @@ const ELEMENTWISE = ['aten.tanh.default', 'aten.exp.default', 'aten.neg.default'
 
 test('real nodes: elementwise', async () => {
   assert.equal(await testOps(ELEMENTWISE), 35);
+});
+
+test('real nodes: dropout masks equal M3 bit for bit', async () => {
+  assert.equal(await testOps(['wgdt.dropout_mask.default'], 'gpt_tiny_dropout'), 7); // a negative seed in the fixture
+});
+
+test('dropout mask: a negative seed and a step past 2^31 match the JS reference', async () => {
+  assert.deepEqual(threefryRef(0, 0, 0, 0), [0x6b200159, 0x99ba4efe]); // Random123's vectors check the reference
+  assert.deepEqual(threefryRef(0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff), [0x1cb996fc, 0xbb002be7]);
+  assert.deepEqual(threefryRef(0x13198a2e, 0x03707344, 0x243f6a88, 0x85a308d3), [0xc4923a9c, 0x483df7a0]);
+  const scale = Math.fround(256 / 179); // p = 0.3: t = 77
+  const got = await inPage('runSynthetic', 'wgdt.dropout_mask.default', [ref('seed'), ref('step'), [64], 0.3, 2, 77, scale],
+    { dtype: 'float32', shape: [64] }, { seed: t('int32', [], [-1]), step: t('int32', [], [-2147483643]) });
+  assert.deepEqual(got.data, dropMaskRef(-1, -2147483643, 64, 2, 77, scale));
 });
 
 test('tanh and exp at extreme values', async () => {

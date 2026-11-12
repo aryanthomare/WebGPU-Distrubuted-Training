@@ -29,13 +29,14 @@ def make_kernel_cases(out_dir: Path, fix: Path = FIX) -> None:
     torch.set_num_threads(1)
     out_dir.mkdir(parents=True, exist_ok=True)
     ir = json.loads((fix / "graph.json").read_text())
-    lr = json.loads((fix / "expected.json").read_text())["lr"]
+    expected = json.loads((fix / "expected.json").read_text())
+    lr = expected["lr"]
     weights = decode_tensor_set((fix / "weights.wgts").read_bytes())
     if (fix / "consts.wgts").exists():  # model buffers a version 3 graph reads
         weights |= decode_tensor_set((fix / "consts.wgts").read_bytes())
     probe = decode_tensor_set((fix / "probe.wgts").read_bytes())
     record: dict[str, torch.Tensor] = {}
-    run_step(ir, weights, probe, {"lr": lr}, record=record)
+    run_step(ir, weights, probe, {"lr": lr, **({"seed": expected["seed"]} if "seed" in expected else {})}, record=record)
     (out_dir / "env.wgts").write_bytes(encode_tensor_set(record))
 
 

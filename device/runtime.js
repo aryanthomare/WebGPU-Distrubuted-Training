@@ -29,8 +29,8 @@ const numelOf = (shape) => shape.reduce((a, b) => a * b, 1);
  */
 export async function loadGraph(device, ir, options = {}) {
   if (ir.format !== 'wgdt-ir') throw new Error(`graph format ${JSON.stringify(ir.format)} is not "wgdt-ir"`);
-  if (ir.version !== 2 && ir.version !== 3) {
-    throw new Error(`graph version ${ir.version} is not supported (this runtime reads versions 2 and 3)`);
+  if (![2, 3, 4].includes(ir.version)) { // 4: dropout (int32 hyper and state inputs, spec/ir.md)
+    throw new Error(`graph version ${ir.version} is not supported (this runtime reads versions 2, 3 and 4)`);
   }
   const missing = ir.ops.filter((op) => !(op in KERNELS));
   if (missing.length) throw new Error(`unsupported ops: ${missing.join(', ')}`);

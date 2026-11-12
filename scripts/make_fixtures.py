@@ -28,7 +28,9 @@ ADAMW = {"name": "adamw", "beta1": 0.9, "beta2": 0.99, "eps": 1e-8, "weight_deca
 MUON = {**ADAMW, "name": "muon", "momentum": 0.95, "ns_steps": 5, "muon_weight_decay": 0.1}
 # name -> (model, optimizer, lr): token models, batch 4, 16 tokens per row
 TOKEN_FIXTURES = {"gpt_tiny": (lambda: gpt(**TINY_GPT), None, 0.1), "gpt_tiny_adamw": (lambda: gpt(**TINY_GPT), ADAMW, 1e-3),
-                  "gpt_tiny_muon": (lambda: gpt(**TINY_GPT), MUON, 1e-3), "transformer_zoo": (transformer_zoo, None, 0.1)}
+                  "gpt_tiny_muon": (lambda: gpt(**TINY_GPT), MUON, 1e-3), "transformer_zoo": (transformer_zoo, None, 0.1),
+                  "gpt_tiny_dropout": (lambda: gpt(**TINY_GPT, dropout=0.2), ADAMW, 1e-3)}
+DROPOUT_SEED = -123456789  # negative: the device must use its int32 bits as an unsigned word (spec/ir.md)
 
 
 def make_spiral_fixtures(out_dir: Path) -> None:
@@ -97,8 +99,10 @@ def make_token_fixtures(out_dir: Path, model_fn, optimizer: dict | None, lr: flo
     x, y = torch.randint(0, 65, (6 * b, block), generator=g), torch.randint(0, 65, (6 * b, block), generator=g)
     res = export(model_fn(), lm_loss, x[:b], y[:b], optimizer=optimizer)
     probe, chunk, state = {"x": x[:b], "y": y[:b]}, {"x": x[b:], "y": y[b:]}, {}
-    after_probe, probe_losses = run_chunk(res.ir, {**res.weights, **res.consts}, probe, {"lr": lr}, state=state)
-    after_chunk, chunk_losses = run_chunk(res.ir, {**after_probe, **res.consts}, chunk, {"lr": lr}, state=state)
+    seeded = any(i["role"] == "hyper" and i["hyper_name"] == "seed" for i in res.ir["inputs"])
+    hyper = {"lr": lr, **({"seed": DROPOUT_SEED} if seeded else {})}
+    after_probe, probe_losses = run_chunk(res.ir, {**res.weights, **res.consts}, probe, hyper, state=state)
+    after_chunk, chunk_losses = run_chunk(res.ir, {**after_probe, **res.consts}, chunk, hyper, state=state)
     files = {
         "graph.json": (json.dumps(res.ir, indent=1, allow_nan=False) + "\n").encode(),
         "weights.wgts": encode_tensor_set(res.weights),
@@ -107,7 +111,7 @@ def make_token_fixtures(out_dir: Path, model_fn, optimizer: dict | None, lr: flo
         "chunk.wgts": encode_tensor_set(chunk),
         "after_probe.wgts": encode_tensor_set(after_probe),
         "after_chunk.wgts": encode_tensor_set(after_chunk),
-        "expected.json": (json.dumps({"lr": lr, "probe_loss": probe_losses[0], "chunk_losses": chunk_losses},
+        "expected.json": (json.dumps({**hyper, "probe_loss": probe_losses[0], "chunk_losses": chunk_losses},
                                      indent=1, allow_nan=False) + "\n").encode(),
     }
     for name, data in files.items():

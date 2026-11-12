@@ -27,6 +27,31 @@ const LOG1P = `fn log1p_(x: f32) -> f32 {
   }
   return log(1.0 + x);
 }`;
+// Dropout masks (spec/ir.md, op wgdt.dropout_mask.default): Threefry2x32-20, 8 masks per call, one byte each.
+// Arrays are var (function memory), never dynamically indexed let values, to stay on the plainest WGSL path.
+const THREEFRY = `fn threefry_(k0: u32, k1: u32, c0: u32, c1: u32) -> vec2u {
+  var ks = array<u32, 3>(k0, k1, k0 ^ k1 ^ 0x1BD11BDAu);
+  var rot = array<u32, 8>(13u, 15u, 26u, 6u, 17u, 29u, 16u, 24u);
+  var x0 = c0 + ks[0];
+  var x1 = c1 + ks[1];
+  for (var r = 0u; r < 20u; r++) {
+    x0 += x1;
+    let s = rot[r % 8u];
+    x1 = ((x1 << s) | (x1 >> (32u - s))) ^ x0;
+    if (r % 4u == 3u) {
+      let j = (r + 1u) / 4u;
+      x0 += ks[j % 3u];
+      x1 += ks[(j + 1u) % 3u] + j;
+    }
+  }
+  return vec2u(x0, x1);
+}
+fn dropmask_(seed: u32, stream: u32, step: u32, e: u32, t: u32, scale: f32) -> f32 {
+  let w = threefry_(seed, stream, step, e / 8u);
+  let b = e % 8u;
+  let byte = (select(w.y, w.x, b < 4u) >> ((b % 4u) * 8u)) & 0xffu;
+  return select(0.0, scale, byte >= t);
+}`;
 const cmp = (sym) => ({ castTo: (node, metaOf) => firstRefType(node, metaOf), expr: ([a, b]) => `select(0u, 1u, (${a}) ${sym} (${b}))` });
 // clamp-style bounds through select, so a NaN input stays NaN (WGSL min/max may drop it)
 const lower = (x, lo) => `select(${x}, ${lo}, (${x}) < (${lo}))`;
@@ -137,6 +162,16 @@ const SPECS = {
   },
   'aten.full_like.default': { kwargs: ['dtype'], operands: (node) => [node.args[1]], expr: ([v]) => v },
   'aten.scalar_tensor.default': { kwargs: ['dtype'], operands: (node) => [node.args[0]], expr: ([v]) => v },
+  // args: seed, step (int32 scalars, used as their u32 bits: WGSL's u32(i32) keeps the bits), shape, p, stream, t, scale
+  'wgdt.dropout_mask.default': {
+    operands: (node) => node.args.slice(0, 2),
+    castTo: () => 'u32',
+    helpers: [THREEFRY],
+    expr: ([seed, step], node) => {
+      const [, , , , stream, t, scale] = node.args;
+      return `dropmask_(${seed}, ${stream >>> 0}u, ${step}, i, ${t}u, ${literal(scale, 'f32')})`;
+    },
+  },
 };
 
 function generate(node, metaOf) {
