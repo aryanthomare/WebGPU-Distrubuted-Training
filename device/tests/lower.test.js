@@ -17,6 +17,15 @@ test('gpt_tiny_dropout: each dropout mask runs as its own kernel (the forward mu
   assert.equal(masks.length, 7);
 });
 
+test('the dropout mask WGSL declares no name of a WGSL built-in (WebKit compiles the iPhone shaders)', () => {
+  const node = { name: 'm', op: 'wgdt.dropout_mask.default', kwargs: {}, out: { dtype: 'float32', shape: [16] },
+    args: [{ ref: 'seed' }, { ref: 'step' }, [16], 0.2, 0, 51, 1.25] };
+  const { code } = ELEMENTWISE[node.op](node, () => ({ dtype: 'int32', shape: [] }));
+  for (const builtin of ['step', 'select', 'min', 'max', 'sign', 'round']) {
+    assert.doesNotMatch(code, new RegExp(String.raw`\b(let|var|fn)\s+${builtin}\b|[(,]\s*${builtin}\s*:`), builtin);
+  }
+});
+
 test('bench_mlp: matmuls read transposed operands in place, and the transposes are gone', () => {
   const ir = load('bench_mlp');
   const nodes = lower(ir, { fuse: false });

@@ -46,8 +46,8 @@ const THREEFRY = `fn threefry_(k0: u32, k1: u32, c0: u32, c1: u32) -> vec2u {
   }
   return vec2u(x0, x1);
 }
-fn dropmask_(seed: u32, stream: u32, step: u32, e: u32, t: u32, scale: f32) -> f32 {
-  let w = threefry_(seed, stream, step, e / 8u);
+fn dropmask_(seed: u32, stream: u32, ctr: u32, e: u32, t: u32, scale: f32) -> f32 { // ctr: the step counter (no built-in's name)
+  let w = threefry_(seed, stream, ctr, e / 8u);
   let b = e % 8u;
   let byte = (select(w.y, w.x, b < 4u) >> ((b % 4u) * 8u)) & 0xffu;
   return select(0.0, scale, byte >= t);
