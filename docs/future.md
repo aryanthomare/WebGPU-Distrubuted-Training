@@ -38,16 +38,15 @@ The proof of concept and MNIST CNN are small enough that float32 is fine.
 Could start as float16 *transfer only* (encode weights as float16 on the wire, compute in float32), which avoids
 the device-feature and accuracy problems.
 
-## Random ops and non-parameter state (dropout, batchnorm)
-**Idea:** support layers that aren't a pure function of params + batch.
-- **Random ops (dropout):** pass a seed as an extra graph input; kernels generate random numbers from it.
-  Per-device, per-step seeds keep runs reproducible (and replayable in M3).
+## Non-parameter state (batchnorm)
+**Idea:** support layers that aren't a pure function of params + batch. (Dropout, the random half of this idea, was
+built 2026-11-12: `[train] dropout`, docs/benchmarks.md "Dropout".)
 - **Buffers (batchnorm running stats):** a new input/output role next to params; decide whether they're
   averaged across devices like weights or kept per device.
 
 **Why it's parked:** neither the spiral MLP nor a basic MNIST CNN needs them; the exporter refuses them for now.
 
-**Brings it back:** a model that needs dropout or batchnorm (likely the "more ops" sub-project).
+**Brings it back:** a model that needs batchnorm (likely the "more ops" sub-project).
 
 ## In-place ops removed at export (functionalization)
 Built 2026-11-10 with transformers: the exporter re-traces a step that has in-place ops through

@@ -590,3 +590,53 @@ Overlapping windows delay the overfitting (~15 epochs instead of ~10 rounds) but
 ~1.50 on unseen text (accuracy 55%), near nanoGPT's 1.47 for its 10.7M-weight model with dropout. Lower needs
 regularisation (dropout), stopping at the best round, or a bigger model.
 Host memory at stride 8: ~140k windows, ~140 MB for x and y.
+
+## Baseline on the 90 / 5 / 5 split (2026-11-12)
+
+Baby GPT (`configs/nanogpt-baby-lan.toml`: batch 12, AdamW lr 1e-3, `window_stride = 8`, validation and test 5% each,
+`patience = 15`), simulated with `host.experiments.compare --modes sync --devices rtx5080,m4,iphone --target-seconds 2
+--max-rounds 100` (runs/compare/baseline-{0,1,2}):
+
+| Seed | Best round | Validation loss | Test loss there | Final test loss |
+|---|---|---|---|---|
+| 0 | 90 | 1.4655 | 1.6059 | 1.6024 |
+| 1 | 97 | 1.4718 | 1.6055 | 1.5985 |
+| 2 | 98 | 1.4579 | 1.6056 | 1.6096 |
+
+Best test loss 1.6057 ± 0.0002 across seeds. None stopped on patience: 100 simulated rounds are ~4 epochs, before
+Baby GPT overfits (on the LAN it overfits after ~15 epochs), so the simulated baseline measures the early phase only.
+The test set (the last 5% of the play) reads ~0.14 higher than the validation set (the 5% before it).
+
+## Dropout (2026-11-12)
+
+`[train] dropout` (nanoGPT's four places; masks from Threefry2x32-20, 8 per call, the same bits in M3 and on every
+GPU; docs/superpowers/plans/2026-11-12-dropout.md). Checked bit for bit against M3 on the RTX 5080 and the Mac M4
+(`gpt_tiny_dropout` fixture, both matmul kernels); the iPhone check is pending (the phone was off the network).
+
+Step time, Baby GPT b12, 200 steps, two runs each (`python -m scripts.make_bench nanogpt-baby 12 0.1`):
+
+| Device | dropout 0 | dropout 0.1 | Cost |
+|---|---|---|---|
+| RTX 5080 | 1.59, 1.63 ms | 1.75, 1.74 ms | +8% |
+| Mac M4 | 6.96, 6.89 ms | 7.46, 7.48 ms | +8% |
+
+M3 (the simulator and host checks) takes ~24 ms more per Baby GPT step for its masks, about 1.7x a step's time.
+
+LAN sweep, Windows + Mac (the iPhone was off the network; it trains ~4% of a round's steps), the baseline config
+above with `dropout` set, one run each, stopped by `patience` (runs 20261112-190428, -191147, -192139):
+
+| Dropout | Rounds (epochs) | Best round | Validation loss | Test loss there | Checks |
+|---|---|---|---|---|---|
+| 0 | 59 (19) | 44 | **1.4316** | **1.5521** | 124, all passed |
+| 0.1 | 60 (19) | 45 | 1.4338 | 1.5646 | 128, all passed |
+| 0.2 | 56 (17) | 41 | 1.4761 | 1.6007 | 119, one failed (below) |
+
+Validation loss by round: dropout 0 1.504 (round 10), 1.449 (20), 1.445 (30), 1.447 (40); dropout 0.1 1.508, 1.464,
+1.463, 1.447, 1.439 (50); dropout 0.2 1.550, 1.511, 1.494, 1.484.
+
+**Dropout does not help Baby GPT here.** 0.1 matches the baseline's best validation loss a few rounds later, and its
+test loss is 0.012 worse; 0.2 learns more slowly and ends 0.05 worse. The baseline's validation loss is flat from
+round ~20 to its stop rather than rising, so on this split the limit is the model's size more than overfitting. The
+next thing to try is the bigger model (spec, Success): `nanogpt-char` waits for the network project (80 MB a job).
+The failed check was Windows' full check at round 40 of the dropout 0.2 run (2,760 AdamW steps, error 0.34): the
+long-job check failure in docs/issues.md, not dropout's (every quick check and every Mac check passed).
