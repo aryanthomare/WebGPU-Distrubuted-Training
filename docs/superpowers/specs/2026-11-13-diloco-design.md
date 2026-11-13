@@ -36,8 +36,10 @@ replayed exactly like `momentum`'s.
 **Variants with any setting changed.** `scripts/lan_series.py` variants are `mode[:buffer]` followed by optional
 comma-separated `key=value` overrides of `RunConfig` fields, e.g.
 `sync,strategy=fedopt,server_optimizer=nesterov,target_seconds=15`. A value that reads as a TOML number or boolean
-(`15`, `0.7`, `true`) is one; anything else is a string, so names need no quotes. An unknown key
-or a value the config checks refuse is an error before any run starts (the same checks as a config file). The
+(`15`, `0.7`, `true`) is one; anything else is a string, so names need no quotes. Each value must match the
+field's declared type (`server_lr: float | None` takes a number; `target_seconds=fast` and `server_lr=yes` are
+refused). An unknown key, a value of the wrong type or a value the config checks refuse is an error before any run
+starts (the same checks as a config file). The
 variant's name in the series table is the spec as given. `host.experiments.compare` takes the same overrides
 (`--set key=value`, repeatable), so a variant can be tried in simulation.
 
@@ -49,7 +51,9 @@ reported as failed, and the series continues with the next run.
 
 ## Experiment
 LAN: Windows (RTX 5080), Mac (M4), iPhone; sync; `configs/nanogpt-baby-lan.toml` (validation and test 5% each,
-patience off in the series). 5 minutes of training per run, each variant twice, alternating order:
+patience off in the series). 8 minutes of training per run, each variant twice, alternating order (revised
+2026-11-13 from 5 minutes: the last 3-device run first reached validation 1.45 at 245 s and was back at 1.466 at
+300 s, so 5 minutes could leave the baseline at the threshold by luck):
 
 | | Outer optimizer | Round length | Isolates |
 |---|---|---|---|
