@@ -125,7 +125,7 @@ def test_round_trip_is_close_and_scaled_back():
     x = np.random.default_rng(1).normal(0, 1e-4, 10_000).astype(np.float32)
     s = scale_exp(x)
     back = f16_values(f16_bits(x, s), s)
-    assert np.all(np.abs(back - x) <= np.abs(x) * 2**-11 + 1e-30)
+    assert np.all(np.abs(back - x) <= np.abs(x) * 2**-11 + 2.0 ** (-25 - s))  # half float16's subnormal step
 
 
 def test_start_weights_and_sim_change():
@@ -236,8 +236,17 @@ def test_resume_refuses_a_changed_weights_setting(tmp_path):  # Review Focus 4
 
 
 def test_weights_too_big_for_float16_are_refused(tmp_path, monkeypatch):
-    # make build_run's weights contain a 7e4 (monkeypatch the model init or the returned RunSetup); constructing the
-    # Coordinator with weights="float16" raises ValueError matching "float16"
+    import host.coordinator.engine as engine
+    real = engine.build_run
+
+    def big(cfg):
+        setup = real(cfg)
+        k = next(iter(setup.weights))
+        setup.weights[k] = setup.weights[k].clone().fill_(7e4)
+        return setup
+    monkeypatch.setattr(engine, "build_run", big)
+    with pytest.raises(ValueError, match="float16"):
+        Coordinator(F16, devices(), tmp_path)
 ```
 
 ```python
@@ -293,8 +302,9 @@ Fill in the two outlined test bodies following the neighbouring tests named in t
 
 - [ ] **Step 1: Write the failing tests**
   - `test_float16_run_over_the_network`: a float16 run with two `netclient` devices (as the existing network-run test
-    does): finishes `max_rounds`, every check passes, the `sent` events' `bytes` for `probe` weights are about half
-    those of the same run with `weights="float32"` (ratio < 0.55).
+    does): finishes `max_rounds`, every check passes, and the `sent` events' `bytes` for `probe` weights are fewer
+    than in the same run with `weights="float32"` (the size ratio is Task 5's measurement: the spiral model's tensors
+    are so small that the 256-byte alignment dominates).
   - `test_protocol_3_page_is_refused` (Review Focus 2): a `hello` with `protocol: 3` gets
     `{"accepted": false, "reason": "protocol_version"}`.
   - `test_diverged_device_is_dropped_and_the_run_continues` (Review Focus 3): one `netclient` with `diverge` in
