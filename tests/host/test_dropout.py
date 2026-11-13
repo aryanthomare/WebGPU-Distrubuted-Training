@@ -74,4 +74,4 @@ def test_cost():  # one Baby GPT b12 step: embeddings, 4 attention-weight masks,
         runs.append((time.perf_counter() - t) * 1000)
     ms = min(runs)
     print(f"Baby GPT b12 step masks: {ms:.1f} ms")
-    assert ms < 30
+    assert ms < 60  # ~11-24 ms alone; a slow mask (a Python loop per element) would take seconds

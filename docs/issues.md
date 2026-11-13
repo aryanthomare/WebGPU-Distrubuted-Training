@@ -41,6 +41,9 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   1e-6 relative tolerance is tighter than float noise there?), and (2) `log_softmax` of a row filled with float32 min
   gives 0, not -log(4) (softmax per row on Metal). Open: is (2) a real Metal bug in `reduce.js`'s row kernel? A fully
   masked row doesn't occur in causal attention, but Hugging Face-style masks can make one.
+  Also in pytest on the Mac (2026-11-13, on `main` too): `test_kernel_cases.py::test_mnist_env_fixture_matches_record`
+  recomputes the full-size MNIST probe on the CPU and compares it with the PC's recording at atol 1e-6; ARM PyTorch
+  rounds the 784x128 matmuls differently (probably float noise, not checked node by node).
 - **Matmuls leave fast GPUs idle at small batches** (2026-11-11): split-K now covers weight gradients
   (docs/benchmarks.md, "Split-K"). Open: forward shapes with 24 tiles (768x128 outputs) still run at ~2.5 TFLOP/s on the
   RTX (smaller tiles?); on the Mac the kernel itself tops out at ~1.45 TFLOP/s; a parallel `sum` for bias gradients
