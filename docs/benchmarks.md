@@ -610,8 +610,9 @@ The test set (the last 5% of the play) reads ~0.14 higher than the validation se
 ## Dropout (2026-11-12)
 
 `[train] dropout` (nanoGPT's four places; masks from Threefry2x32-20, 8 per call, the same bits in M3 and on every
-GPU; docs/superpowers/plans/2026-11-12-dropout.md). Checked bit for bit against M3 on the RTX 5080 and the Mac M4
-(`gpt_tiny_dropout` fixture, both matmul kernels); the iPhone check is pending (the phone was off the network).
+GPU; docs/superpowers/plans/2026-11-12-dropout.md). Checked bit for bit against M3 on the RTX 5080, the Mac M4 and the
+iPhone (`gpt_tiny_dropout` fixture, both matmul kernels; on the phone through bench `call` jobs: the 7 masks exact,
+probe + chunk in parts matching M3 with reg8 and tiled).
 
 Step time, Baby GPT b12, 200 steps, two runs each (`python -m scripts.make_bench nanogpt-baby 12 0.1`):
 
@@ -619,6 +620,7 @@ Step time, Baby GPT b12, 200 steps, two runs each (`python -m scripts.make_bench
 |---|---|---|---|
 | RTX 5080 | 1.59, 1.63 ms | 1.75, 1.74 ms | +8% |
 | Mac M4 | 6.96, 6.89 ms | 7.46, 7.48 ms | +8% |
+| iPhone (reg8) | 26.64, 27.73 ms | 29.13, 29.24 ms | +7% |
 
 M3 (the simulator and host checks) takes ~24 ms more per Baby GPT step for its masks, about 1.7x a step's time.
 
