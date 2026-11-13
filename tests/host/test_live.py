@@ -47,16 +47,16 @@ class SlowProbe(SimDevice):
     """Answers its probe only once the other device's probe has been logged (or after 2 s)."""
     seen = None
 
-    async def probe(self, rnd, ir, weights, batch, hyper):
+    async def probe(self, rnd, ir, weights, batch, hyper, **kw):
         for _ in range(200):
             if any(e["event"] == "probe" and e["device"] != self.device_id and e["round"] == rnd for e in self.seen):
                 break
             await asyncio.sleep(0.01)
         else:
             self.saw_other_first = False
-            return await super().probe(rnd, ir, weights, batch, hyper)
+            return await super().probe(rnd, ir, weights, batch, hyper, **kw)
         self.saw_other_first = True
-        return await super().probe(rnd, ir, weights, batch, hyper)
+        return await super().probe(rnd, ir, weights, batch, hyper, **kw)
 
 
 def test_each_probe_is_logged_when_its_device_answers(tmp_path):

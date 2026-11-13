@@ -50,6 +50,17 @@ def test_full_check_matches_and_catches(setup):
     assert full_check(setup.ir, setup.weights, probe, chunk, HYPER, bad) == pytest.approx(1e-2 / move, rel=1e-3)
 
 
+def test_full_check_of_a_float16_change(setup):
+    from host.transfer import sim_change, start_weights
+    start = start_weights(setup.weights)
+    probe, chunk = _batch(setup, 0, 8), _batch(setup, 8, 24)
+    w, _ = run_chunk(setup.ir, start, probe, HYPER)
+    trained, _ = run_chunk(setup.ir, w, chunk, HYPER)
+    sent = {k: start[k] + c for k, c in sim_change(trained, start).items()}  # what the host makes of the upload
+    assert full_check(setup.ir, start, probe, chunk, HYPER, sent, True) == 0.0  # M3's change rounded the same way
+    assert 0 < full_check(setup.ir, start, probe, chunk, HYPER, sent) < 1e-3  # float16's rounding alone
+
+
 def test_round_err_edge_cases():
     from host.coordinator.verify import round_err
     w = {"a": torch.ones(3)}
@@ -127,10 +138,10 @@ def test_every_result_gets_a_quick_check(tmp_path):
 class JoinTrigger(SimDevice):                            # in round 1, device "c" joins (it trains from round 2)
     coordinator = None
 
-    async def train(self, rnd, chunk, hyper):
+    async def train(self, rnd, chunk, hyper, **kw):
         if rnd == 1:
             self.coordinator.join(SimDevice("c", .05, 1e-3))
-        return await super().train(rnd, chunk, hyper)
+        return await super().train(rnd, chunk, hyper, **kw)
 
 
 def test_join_check_once_per_device(tmp_path):
@@ -159,8 +170,8 @@ def test_periodic_rotates(tmp_path):
 class RecordingDevice(SimDevice):                        # keeps what it sent; `bad` corrupts its GPU results
     bad = False
 
-    async def train(self, rnd, chunk, hyper):
-        r = await super().train(rnd, chunk, hyper)
+    async def train(self, rnd, chunk, hyper, **kw):
+        r = await super().train(rnd, chunk, hyper, **kw)
         if self.bad:
             r.losses[0] += 1e-2
             name = next(iter(r.weights))

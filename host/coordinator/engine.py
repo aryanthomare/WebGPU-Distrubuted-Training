@@ -17,10 +17,11 @@ from host.coordinator.sizing import chunk_rows, first_round, fit_timing
 from host.coordinator.strategy import Result, make_strategy
 from host.coordinator.verify import full_check, quick_check, verdict
 from host.data import SamplePool, split_by_position, split_train_test
-from host.experiments.config import RunConfig, _check_held_out, buffer_size, lr_at, optimizer_spec
+from host.experiments.config import RunConfig, _check_held_out, _check_weights, buffer_size, lr_at, optimizer_spec
 from host.experiments.runlog import RunLog, load_optimizer
 from host.exporter import export
 from host.models import MODELS
+from host.transfer import start_weights
 
 
 @dataclass
@@ -77,6 +78,7 @@ class RunSetup:
 
 def build_run(cfg: RunConfig) -> RunSetup:
     _check_held_out(cfg)  # also for configs built in code, which skip load_config
+    _check_weights(cfg)
     model_fn, loss_fn, data_fn = MODELS[cfg.model]
     model = model_fn(cfg.seed, cfg.dropout) if cfg.dropout else model_fn(cfg.seed)
     if cfg.window_stride:  # overlapping text windows: split by position so no test text is trained on
@@ -108,6 +110,9 @@ class Coordinator:
         setup = build_run(cfg)
         self.model, self.loss_fn, self.x, self.y = setup.model, setup.loss_fn, setup.x, setup.y
         self.ir, self.weights, self.consts = setup.ir, setup.weights, setup.consts
+        self.half = cfg.weights == "float16"  # devices get float16 weights and send back their change
+        if self.half:
+            start_weights(self.weights)  # weights float16 can't hold are refused now, not in round 1
         self.test_x, self.test_y = self.x[setup.test_idx], self.y[setup.test_idx]
         self.val_x, self.val_y = (self.x[setup.val_idx], self.y[setup.val_idx]) if len(setup.val_idx) else (None, None)
         self.pool = SamplePool(setup.train_idx, cfg.seed)
@@ -179,6 +184,15 @@ class Coordinator:
         if self.devices.get(did) is device:
             self.active.discard(did)
             self.log.event("left", device=did, round=self.round)
+
+    def _start(self) -> dict:
+        """The weights devices get now (also what verification replays): float16 runs round the params through
+        float16; consts are sent as they are."""
+        return {**(start_weights(self.weights) if self.half else self.weights), **self.consts}
+
+    def _moved(self, t) -> dict:
+        """A device's result as full weights: the master plus its change in float16 runs, else its weights."""
+        return t.weights if t.change is None else {k: self.weights[k] + t.change[k] for k in self.weights}
 
     def _batch(self, idx: torch.Tensor) -> dict:
         return {"x": self.x[idx], "y": self.y[idx]}
@@ -260,19 +274,19 @@ class Coordinator:
         """Off the event loop (a full replay can take longer than a round); the event is logged on the loop."""
         hyper = self.hyper_for(r, did, lr_at(self.cfg, r))  # the round's lr and seed, as the device trained with
         try:
-            error = await offload(
-                self._verifier, full_check, self.ir, start, self._batch(probe), self._batch(chunk), hyper, final)
+            error = await offload(self._verifier, full_check, self.ir, start, self._batch(probe), self._batch(chunk),
+                                  hyper, final, self.half)
         except Exception:  # a failed check is a failed verification, never the end of the run
             error = float("nan")
         self._log_verify(r, did, level, 1 + len(chunk) // self.cfg.batch_size, error)
 
-    def _schedule_full_checks(self, r: int, start: dict, results: list, probe_idx: dict, chunk_idx: dict) -> None:
-        """Join check for each device's first round; every verify_every rounds, one more device in rotation."""
-        levels = {res.device_id: "join" for res in results if res.device_id not in self._checked}
-        k, ids = self.cfg.verify_every, sorted(res.device_id for res in results)
+    def _schedule_full_checks(self, r: int, start: dict, final: dict, probe_idx: dict, chunk_idx: dict) -> None:
+        """Join check for each device's first round; every verify_every rounds, one more device in rotation.
+        final: device -> the weights it trained to (start + change in float16 runs)."""
+        levels = {did: "join" for did in final if did not in self._checked}
+        k, ids = self.cfg.verify_every, sorted(final)
         if k and ids and r % k == 0:
             levels.setdefault(ids[(r // k) % len(ids)], "periodic")
-        final = {res.device_id: res.weights for res in results}
         for did, level in sorted(levels.items()):
             self._checked.add(did)
             task = asyncio.create_task(self._full_check(r, did, level, start, probe_idx[did], chunk_idx[did],
@@ -292,7 +306,7 @@ class Coordinator:
         r = self.round
         lr = lr_at(cfg, r)
         hyper = {did: self.hyper_for(r, did, lr) for did in self.active}  # per device: its own dropout seed
-        start = {**self.weights, **self.consts}  # what devices get this round (also what verification replays)
+        start = self._start()  # what devices get this round (also what verification replays)
         deadline = cfg.deadline_factor * cfg.target_seconds
         self._set_state("running")
         ids = sorted(self.active)
@@ -303,8 +317,8 @@ class Coordinator:
         probe_idx = {did: self.pool.take(b) for did in ids}
 
         async def probe_one(did):  # each probe is logged as its device answers (the dashboard's live map)
-            p = await self._phase(lambda d=devs[did], i=probe_idx[did]: d.probe(r, self.ir, start,
-                                                                              self._batch(i), hyper[did]), deadline)
+            p = await self._phase(lambda d=devs[did], i=probe_idx[did]: d.probe(
+                r, self.ir, start, self._batch(i), hyper[did], half=self.half), deadline)
             if not isinstance(p, str):
                 self.log.event("probe", device=did, samples=probe_idx[did], loss=p.loss, seconds=p.seconds,
                                gpu_ms=p.gpu_ms, **({"matmul": p.matmul} if p.matmul else {}),
@@ -332,8 +346,9 @@ class Coordinator:
         # train every surviving device at once
         tids = list(probes)
         outs = await asyncio.gather(*(self._phase(
-            lambda d=devs[did], i=chunk_idx[did], h=hyper[did]: d.train(r, self._batch(i), h), deadline) for did in tids))
-        results = []
+            lambda d=devs[did], i=chunk_idx[did], h=hyper[did]: d.train(r, self._batch(i), h, change=self.half),
+            deadline) for did in tids))
+        results, final = [], {}
         for did, t in zip(tids, outs):
             served = torch.cat([probe_idx[did], chunk_idx[did]])
             if isinstance(t, str):
@@ -345,7 +360,8 @@ class Coordinator:
             self.log.event("result", device=did, samples_trained=t.samples, losses=t.losses, seconds=t.seconds,
                            gpu_ms=t.gpu_ms)
             self.last_chunk[did] = (len(chunk_idx[did]), t.seconds)
-            results.append(Result(did, t.weights, t.samples, t.losses))
+            results.append(Result(did, self._moved(t), t.samples, t.losses))
+            final[did] = t.weights
             try:  # 2 M3 steps off the event loop (seconds for a big GPT); a failed check never ends the run
                 error = await offload(
                     None, quick_check, self.ir, start, self._batch(probe_idx[did]), self._batch(chunk_idx[did][:b]),
@@ -354,7 +370,7 @@ class Coordinator:
                 error = float("nan")
             self._log_verify(r, did, "quick", 2, error)
 
-        self._schedule_full_checks(r, start, results, probe_idx, chunk_idx)
+        self._schedule_full_checks(r, start, final, probe_idx, chunk_idx)
 
         self.weights = self.strategy.combine(self.weights, results)
         metrics = await self._evaluate()

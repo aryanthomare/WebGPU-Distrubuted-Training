@@ -92,7 +92,8 @@ class NetDevice:
         finally:
             self._fut = self._expect = None
 
-    async def probe(self, rnd: int, ir: dict, weights: dict, batch: dict, hyper: dict) -> ProbeResult:
+    async def probe(self, rnd: int, ir: dict, weights: dict, batch: dict, hyper: dict,
+                    half: bool = False) -> ProbeResult:
         self._uploads.clear()
         self._probed = rnd  # a prefetch for this job that lands from now on is not sent
         w = encode_tensor_set(weights, shuffle=True)
@@ -123,7 +124,7 @@ class NetDevice:
             raise DeviceDropped(f"{self.device_id}: probe_result has no valid loss")
         return ProbeResult(loss=float(reply["loss"]), seconds=seconds, gpu_ms=_gpu_ms(reply), matmul=_matmul(reply))
 
-    async def train(self, rnd: int, chunk: dict, hyper: dict) -> TrainResult:
+    async def train(self, rnd: int, chunk: dict, hyper: dict, change: bool = False) -> TrainResult:
         pre = self._pre if self._pre and self._pre["round"] == rnd else None
         if pre:  # encoded when it was prefetched; the device already has the first part
             cids, sizes = pre["parts"]

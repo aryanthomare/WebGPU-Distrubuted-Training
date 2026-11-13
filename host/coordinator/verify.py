@@ -6,6 +6,7 @@ import math
 import torch
 
 from host.interp import run_chunk
+from host.transfer import sim_change
 
 
 def rel_err(got: dict[str, torch.Tensor], ref: dict[str, torch.Tensor]) -> float:
@@ -41,9 +42,12 @@ def quick_check(ir: dict, weights: dict, probe_batch: dict, first_batch: dict, h
 
 
 def full_check(ir: dict, weights: dict, probe_batch: dict, chunk_batch: dict, hyper: dict,
-               final_weights: dict) -> float:
-    """The device's whole round (probe + every chunk step), compared on the final weights."""
+               final_weights: dict, change: bool = False) -> float:
+    """The device's whole round (probe + every chunk step), compared on the final weights. change (float16 runs):
+    final_weights is start + the device's decoded change, so M3's change goes through the same scale and rounding."""
     ref, _, _ = _round(ir, weights, probe_batch, chunk_batch, hyper)
+    if change:
+        ref = {k: weights[k] + c for k, c in sim_change(ref, weights).items()}
     return round_err(final_weights, ref, weights)
 
 

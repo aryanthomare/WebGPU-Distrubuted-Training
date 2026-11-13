@@ -32,9 +32,10 @@ class _Done:
     start: dict  # the start version's params + consts
     probe: torch.Tensor
     chunk: torch.Tensor
-    weights: dict
+    weights: dict  # what the device trained to (start + change in float16 runs)
     samples: int
     losses: list
+    change: dict | None = None  # float16 runs: the job's change, as the host decoded it
 
 
 class AsyncCoordinator(Coordinator):
@@ -69,7 +70,7 @@ class AsyncCoordinator(Coordinator):
 
     def _hold(self, v: int) -> dict:
         if v not in self.versions:
-            self.versions[v] = {**self.weights, **self.consts}
+            self.versions[v] = self._start()
         self._holds[v] = self._holds.get(v, 0) + 1
         return self.versions[v]
 
@@ -162,7 +163,8 @@ class AsyncCoordinator(Coordinator):
             else:
                 probe_idx, chunk_idx = self.pool.take(b), None
                 self._inflight[j] = probe_idx
-            p = await self._phase(lambda: dev.probe(j, self.ir, start, self._batch(probe_idx), hyper), deadline)
+            p = await self._phase(lambda: dev.probe(j, self.ir, start, self._batch(probe_idx), hyper,
+                                                     half=self.half), deadline)
             if isinstance(p, str) or p.seconds > deadline:
                 return self._drop_job(j, did, dev, p if isinstance(p, str) else "deadline", "probe")
             self.log.event("probe", job=j, device=did, samples=probe_idx, loss=p.loss, seconds=p.seconds,
@@ -174,7 +176,7 @@ class AsyncCoordinator(Coordinator):
             rows = len(chunk_idx)
             self.log.event("job", job=j, device=did, samples=chunk_idx, steps=rows // b)
             self._reserve_next(did, dev, p, deadline)
-            t = await self._phase(lambda: dev.train(j, self._batch(chunk_idx), hyper), deadline)
+            t = await self._phase(lambda: dev.train(j, self._batch(chunk_idx), hyper, change=self.half), deadline)
             if isinstance(t, str):
                 return self._drop_job(j, did, dev, t, "train")
             if p.seconds + t.seconds > deadline:
@@ -190,7 +192,7 @@ class AsyncCoordinator(Coordinator):
             except Exception:
                 error = float("nan")
             self._log_verify(j, did, "quick", 2, error)
-            d = _Done(j, did, v, start, probe_idx, chunk_idx, t.weights, t.samples, t.losses)
+            d = _Done(j, did, v, start, probe_idx, chunk_idx, t.weights, t.samples, t.losses, t.change)
             if did not in self._checked:
                 self._checked.add(did)
                 self._full(d, "join")
@@ -237,8 +239,8 @@ class AsyncCoordinator(Coordinator):
         for d in done:
             s = self.round - d.version
             w = staleness_weight(s)
-            results.append(Result(d.device, {k: g[k] + w * (d.weights[k] - d.start[k]) for k in g}, d.samples,
-                                  d.losses))
+            moved = {k: g[k] + w * (d.weights[k] - d.start[k] if d.change is None else d.change[k]) for k in g}
+            results.append(Result(d.device, moved, d.samples, d.losses))
             jobs.append({"job": d.job, "device": d.device, "version": d.version, "staleness": s, "weight": w})
             del self._inflight[d.job]
         self.weights = self.strategy.combine(g, results)
