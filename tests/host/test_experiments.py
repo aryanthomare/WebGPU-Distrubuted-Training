@@ -31,6 +31,14 @@ def test_fedopt_config_loads(tmp_path):
     assert (cfg.strategy, cfg.server_optimizer, cfg.server_lr) == ("fedopt", "adam", 0.03)
 
 
+def test_nesterov_config_takes_diloco_defaults(tmp_path):
+    from host.coordinator.strategy import FedOpt, make_strategy
+    p = tmp_path / "c.toml"
+    p.write_text('name = "x"\n[train]\nstrategy = "fedopt"\nserver_optimizer = "nesterov"\n')
+    s = make_strategy(load_config(p))
+    assert isinstance(s, FedOpt) and (s.lr, s.momentum) == (0.7, 0.9)
+
+
 def test_bad_fedopt_config_is_refused(tmp_path):
     p = tmp_path / "c.toml"
     p.write_text('name = "x"\n[train]\nstrategy = "fedopt"\nserver_optimizer = "sgd"\nserver_tau = 1e-3\n')

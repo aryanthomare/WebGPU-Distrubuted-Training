@@ -37,6 +37,7 @@ class FedAvg:
 OPTIMIZERS = {
     "sgd": {"lr": 1.0},
     "momentum": {"lr": 1.0, "momentum": 0.9},
+    "nesterov": {"lr": 0.7, "momentum": 0.9},  # DiLoCo's outer step (Douillard et al. 2023)
     "adam": {"lr": 0.01, "beta1": 0.9, "beta2": 0.99, "tau": 1e-3},
     "yogi": {"lr": 0.01, "beta1": 0.9, "beta2": 0.99, "tau": 1e-3},
 }
@@ -44,7 +45,8 @@ OPTIMIZERS = {
 
 class FedOpt:
     """FedAvg's average as a pseudo-gradient: delta = avg - global, then a server optimizer step on the global
-    weights. A round with no results takes no step."""
+    weights. A round with no results takes no step. Optimizers: sgd (w += lr*d), momentum (FedAvgM: m = mu*m + d,
+    w += lr*m), nesterov (m = mu*m + d, w += lr*(mu*m + d)), adam and yogi (Reddi et al.)."""
 
     name = "fedopt"
 
@@ -69,7 +71,7 @@ class FedOpt:
             m = self.m.get(k, torch.zeros_like(w))
             if not adaptive:
                 self.m[k] = m = self.momentum * m + d
-                out[k] = w + self.lr * m
+                out[k] = w + self.lr * (self.momentum * m + d if self.optimizer == "nesterov" else m)
                 continue
             v = self.v.get(k, torch.full_like(w, self.tau ** 2))
             self.m[k] = m = self.beta1 * m + (1 - self.beta1) * d
