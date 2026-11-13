@@ -123,7 +123,8 @@ def test_window_stride_is_checked(tmp_path):
 def test_async_baby_gpt_config_is_the_sync_one_in_async_mode():          # final review I4
     from dataclasses import asdict
     sync, asyn = (asdict(load_config(ROOT / "configs" / f)) for f in ("nanogpt-baby-lan.toml", "nanogpt-baby-lan-async.toml"))
-    assert {k for k in sync if sync[k] != asyn[k]} == {"name", "mode", "buffer"}
+    # target_seconds: sync rounds became 15 s on the LAN series (2026-11-13); async jobs weren't measured, so stay 5 s
+    assert {k for k in sync if sync[k] != asyn[k]} == {"name", "mode", "buffer", "target_seconds"}
 
 
 def test_val_fraction_is_checked(tmp_path):

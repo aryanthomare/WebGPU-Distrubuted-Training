@@ -225,3 +225,7 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   (best test loss 1.552 without, 1.565 at 0.1, 1.601 at 0.2; docs/benchmarks.md "Dropout").
 - [x] Validation set, best round and patience (2026-11-12, accuracy plan 1): `[data] val_fraction`,
   `checkpoints/best.json`, `[rounds] patience`, validation line and best-round marker on the dashboard.
+- [x] DiLoCo outer optimizer and round length (2026-11-13): `server_optimizer = "nesterov"`, `key=value` overrides
+  (`compare --set`, `lan_series` variants), `lan_series` on validation loss with failed runs as rows. On the LAN, 15 s
+  rounds reached validation 1.45 ~25% sooner than 5 s (Baby GPT's config now 15 s); Nesterov never reached it
+  (docs/benchmarks.md "DiLoCo outer optimizer and round length").

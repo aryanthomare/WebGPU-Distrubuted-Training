@@ -22,11 +22,11 @@ beta2 = 0.99
 weight_decay = 0.1
 
 [rounds]
-target_seconds = 5.0
+target_seconds = 15.0   # 15 s rounds reach validation 1.45 ~25% sooner than 5 s, half the bytes (docs/benchmarks.md, DiLoCo)
 deadline_factor = 3.0
 min_devices = 2
 max_rounds = 200
-patience = 15           # stop after 15 rounds without a better validation loss (it overfits after ~40 rounds)
+patience = 15           # stop after 15 rounds without a better validation loss (best round ~16-32 on the LAN)
 checkpoint_every = 10
 verify_every = 10
 verify_tolerance = 1e-4 # quick checks: max |gpu - ref| / (1 + |ref|) on the 2 checked losses

@@ -81,11 +81,13 @@ When an assumption gets confirmed or overturned, move or edit it here.
   `Δ = avg − global`, and applies a server optimizer step to the global weights:
   - `sgd`: `w += lr·Δ` (with `lr = 1` exactly FedAvg). Default lr 1.0.
   - `momentum` (FedAvgM): `m = β·m + Δ; w += lr·m`. Defaults lr 1.0, β 0.9.
+  - `nesterov` (DiLoCo's outer step, Douillard et al. 2023; added 2026-11-13): `m = β·m + Δ; w += lr·(β·m + Δ)`.
+    Defaults lr 0.7, β 0.9. State and checkpoints as `momentum`'s.
   - `adam` (FedAdam): `m = β1·m + (1−β1)·Δ; v = β2·v + (1−β2)·Δ²; w += lr·m / (√v + τ)` (no bias correction).
   - `yogi` (FedYogi): as `adam`, but `v = v − (1−β2)·Δ²·sign(v − Δ²)`.
   - Defaults for `adam`/`yogi`: lr 0.01, β1 0.9, β2 0.99, τ 1e-3. State starts at `m = 0`, `v = τ²` (as in the
     paper's algorithm).
-  - Config `[train]`: `strategy = "fedopt"` with `server_optimizer` (`sgd`, `momentum`, `adam`, `yogi`),
+  - Config `[train]`: `strategy = "fedopt"` with `server_optimizer` (`sgd`, `momentum`, `nesterov`, `adam`, `yogi`),
     `server_lr`, `server_momentum`, `server_beta1`, `server_beta2`, `server_tau`. Unset keys take the defaults above
     for the chosen optimizer. `strategy = "fedavg"` is unchanged and stays the default.
   - A round with no results takes no step: weights and optimizer state stay as they are.
@@ -100,6 +102,17 @@ When an assumption gets confirmed or overturned, move or edit it here.
     in 3 rounds with IID chunks, so no gain is expected there.
   - Built 2026-11-08. Config refuses `fedopt` without `server_optimizer`, any `server_*` key the chosen optimizer
     doesn't use, and `server_*` keys under `fedavg` (a typo can't silently do nothing).
+- **Baby GPT's rounds are 15 s, and it keeps `fedavg` (LAN series 2026-11-13, spec
+  docs/superpowers/specs/2026-11-13-diloco-design.md; docs/benchmarks.md, "DiLoCo outer optimizer and round length"):**
+  `fedavg` with 15 s rounds reached validation 1.45 before `fedavg` with 5 s rounds in both runs of each (75, 76 s
+  against 92, 104 s), with the lowest validation loss and about half the bytes per minute, so
+  `configs/nanogpt-baby-lan.toml` sets `target_seconds = 15`. `nesterov` (0.7, 0.9) never reached 1.45 at 5, 15 or
+  30 s rounds; it stays available but isn't used. The series was cut short by the user once this was clear (B, D, E
+  ran once).
+- **Variants and `compare` take `key=value` overrides of any config setting (2026-11-13):** a TOML number or boolean
+  is one, anything else a string; each must match the field's declared type, and the config file's checks run before
+  any run starts. `lan_series` refuses overrides of what the series fixes (mode, buffer, name, min_devices, targets,
+  patience, max_rounds, port) and `lr_schedule = "cosine"` (it would decay over the series' 100000 max_rounds).
 - **Reproducibility = record and replay.** Every run logs exactly what happened: which samples went to which
   device each round, chunk sizes, dropoffs, plus seed, torch version and device info. A replay mode re-runs
   that schedule in Python with M3 (no browsers) and should reach the same final weights within GPU rounding.

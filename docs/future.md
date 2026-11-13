@@ -246,3 +246,12 @@ that round's probe, so it needs its own design. Async mode has it.
 and the exported graph would need a variant that outputs gradients instead of applying the optimizer.
 
 **Brings it back:** implementing synchronous gradient averaging from the list above.
+
+## Nesterov outer step with a gentler step, on a bigger model
+**Idea:** DiLoCo's Nesterov outer optimizer (`server_optimizer = "nesterov"`, built) with a smaller outer lr
+(0.1-0.3) or momentum (~0.5).
+**Why it's parked:** at DiLoCo's 0.7 / 0.9 it never reached validation 1.45 on Baby GPT over the LAN (2026-11-13,
+docs/benchmarks.md): the ~7x step overshoots when one device (the RTX) dominates the average and each round is
+already 2,500+ AdamW steps; Baby GPT reaches its floor within ~10 rounds, so there is little to speed up.
+**Brings it back:** a bigger model and dataset (more rounds before the floor) or more equal devices, closer to
+DiLoCo's 8 equal workers.

@@ -645,3 +645,39 @@ round ~20 to its stop rather than rising, so on this split the limit is the mode
 next thing to try is the bigger model (spec, Success): `nanogpt-char` waits for the network project (80 MB a job).
 The failed check was Windows' full check at round 40 of the dropout 0.2 run (2,760 AdamW steps, error 0.34): the
 long-job check failure in docs/issues.md, not dropout's (every quick check and every Mac check passed).
+
+## DiLoCo outer optimizer and round length (2026-11-13)
+
+Spec: docs/superpowers/specs/2026-11-13-diloco-design.md. `fedopt` gained `server_optimizer = "nesterov"` (DiLoCo's
+outer step: `m = 0.9·m + Δ; w += 0.7·(0.9·m + Δ)`), and `scripts/lan_series.py` variants take `key=value` overrides.
+LAN, sync, Windows (RTX 5080) + Mac (M4) + iPhone, `configs/nanogpt-baby-lan.toml` (dropout 0, validation and test 5%
+each, patience off), 8 minutes of training per run. Validation loss read at fixed times from the first round:
+
+| Variant | Run | 60 s | 120 s | 240 s | 360 s | 480 s | t(≤1.50) | t(≤1.45) | Best val (round) | Test there | Rounds | MB down + up | Checks |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| A fedavg, 5 s | 20261113-144331 | 1.463 | 1.438 | 1.429 | 1.422 | 1.427 | 45 s | **92 s** | 1.420 (32) | 1.553 | 72 | 765 + 696 | 224/226 |
+| A fedavg, 5 s | 20261113-153025 | 1.480 | 1.449 | 1.436 | 1.430 | 1.435 | 44 s | **104 s** | 1.426 (62) | 1.564 | 70 | 739 + 676 | 220/220 |
+| C fedavg, 15 s † | 20261113-150257 | 1.462 | 1.447 | 1.435 | 1.406 | 1.418 | 40 s | **75 s** | **1.404** (24) | 1.559 | 29 | 445 + 277 | 88/91 |
+| C fedavg, 15 s ‡ | 20261113-153923 | 1.462 | 1.435 | 1.427 | - | - | 42 s | **76 s** | 1.418 (16) | 1.563 | 18 | 290 + 184 | 60/61 |
+| B nesterov, 5 s † | 20261113-145451 | 1.560 | 1.504 | 1.508 | 1.495 | 1.497 | 143 s | never | 1.473 (61) | 1.617 | 67 | 707 + 644 | 207/209 |
+| D nesterov, 15 s | 20261113-151250 | 2.067 | 1.591 | 1.488 | 1.505 | 1.499 | 224 s | never | 1.482 (25) | 1.624 | 30 | 464 + 290 | 95/96 |
+| E nesterov, 30 s | 20261113-152209 | 1.767 | 2.348 | 1.641 | 1.525 | 1.489 | 361 s | never | 1.489 (12) | 1.630 | 16 | 354 + 155 | 50/52 |
+
+† The iPhone left partway (B at round 32 of 67, C at round 9 of 29); the run went on with Windows + Mac.
+‡ Stopped after 5 minutes (the user ended the series once the answer was clear).
+The series was cut short (the user's call): B, D and E ran once instead of twice, since each had a run that never
+reached 1.45 and so could not win; A and C ran twice. The few failed checks are full checks of long jobs, the known
+issue in docs/issues.md.
+
+**Longer rounds win; Nesterov loses.** Both C runs reached validation 1.45 before both A runs (75 and 76 s against 92
+and 104 s, about 25% sooner), and C reached the lowest validation loss (1.404), with fewer than half the rounds and
+about half the bytes per minute (1.2 MB/s against 3.0). By the spec's rule C wins: `target_seconds = 15` is now Baby
+GPT's config. No Nesterov run reached 1.45, and E's validation loss rose from 1.77 to 2.35 between 1 and 2 minutes.
+Likely why: at lr 0.7 and momentum 0.9 the steady-state step is ~7x the round's change. DiLoCo's average over 8 equal
+workers cancels noise, but here the RTX trains most of each round's samples, so the average is close to one device's
+update, and each round (2,500+ AdamW steps on the RTX) already goes most of the way; scaling it overshoots. A gentler
+outer step is parked in docs/future.md.
+
+RTX alone for comparison (the same day, dropout 0.1, against the 3-device dropout 0.1 run 20261112-203305): validation
+1.45 at 379 s against 245 s with three devices, best 1.448 against 1.436 (runs 20261113-132742). The extra devices pay
+off after the first minute.
