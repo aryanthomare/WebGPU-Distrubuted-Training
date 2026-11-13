@@ -636,6 +636,9 @@ above with `dropout` set, one run each, stopped by `patience` (runs 20261112-190
 Validation loss by round: dropout 0 1.504 (round 10), 1.449 (20), 1.445 (30), 1.447 (40); dropout 0.1 1.508, 1.464,
 1.463, 1.447, 1.439 (50); dropout 0.2 1.550, 1.511, 1.494, 1.484.
 
+With the iPhone back, dropout 0.1 on Windows + Mac + iPhone (run 20261112-203305): 64 rounds, best round 49,
+validation 1.4364, test 1.5566; all 200 checks passed on every device (the iPhone on reg8; one drop and rejoin).
+
 **Dropout does not help Baby GPT here.** 0.1 matches the baseline's best validation loss a few rounds later, and its
 test loss is 0.012 worse; 0.2 learns more slowly and ends 0.05 worse. The baseline's validation loss is flat from
 round ~20 to its stop rather than rising, so on this split the limit is the model's size more than overfitting. The
