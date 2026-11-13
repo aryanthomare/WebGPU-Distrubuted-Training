@@ -13,8 +13,8 @@ lr = 0.1
 strategy = "fedavg"
 
 [rounds]
-target_seconds = 2.0
-deadline_factor = 3.0   # deadline = deadline_factor * target_seconds
+target_seconds = 0.25  # short jobs: the replay at the end of each e2e test reruns every step on the CPU
+deadline_factor = 24.0  # deadline 6 s, so the first probe (shaders compiling, ~1.4 s) fits
 min_devices = 2
 max_rounds = 5         # versions (updates applied) in async mode
 mode = "async"

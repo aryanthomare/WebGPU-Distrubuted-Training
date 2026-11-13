@@ -39,8 +39,9 @@ Run: `python -m host.serve configs/spiral-lan.toml`, then open the printed join 
 the printed dashboard URL to watch, restart (New run / Continue) or stop. The host stays up between runs
 (`--once` exits after one); Ctrl+C quits
 (or `node device/join.js <url>` for a headless client). Compare a run with M3: `python -m host.experiments.replay <run dir>`.
-Tests: `python -m pytest -q -p no:logging` at the root; `npm test` in `device/` (headless Chrome; includes an
-end-to-end run that needs the host's Python environment).
+Tests: `python -m pytest -q -p no:logging` at the root (12 in parallel, pytest-xdist: `pip install -e ".[dev]"`;
+`-n 0` for one at a time); `npm test` in `device/` (headless Chrome: kernels, runtime, agent; ~40 s), and before a
+merge `npm run test:all` (adds `device/e2e/`: the real host with Chrome clients, which needs the host's Python environment).
 Benchmark: `python -m scripts.make_bench bench_mlp 16384`, then `npm run bench` in `device/` (prints time by op); on a
 phone, start the host and open `/device/bench/agent.html` once, then queue jobs from this PC
 (`curl -sk -X POST https://localhost:8443/bench/queue -d '[{"graph": "nanogpt-baby_b12.json", "steps": 200, "device": "iphone"}]'`;

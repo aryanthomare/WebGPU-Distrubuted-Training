@@ -15,8 +15,8 @@ beta2 = 0.99
 weight_decay = 0.1
 
 [rounds]
-target_seconds = 2.0
-deadline_factor = 3.0
+target_seconds = 0.25  # short jobs: the replay at the end of each e2e test reruns every step on the CPU
+deadline_factor = 24.0  # deadline 6 s, so the first probe (shaders compiling, ~1.4 s) fits
 min_devices = 2
 max_rounds = 3
 checkpoint_every = 1     # every round, so each round can be checked against M3 alone

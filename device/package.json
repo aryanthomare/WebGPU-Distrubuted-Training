@@ -6,6 +6,8 @@
   "type": "module",
   "scripts": {
     "test": "node --test --test-timeout=600000 tests/",
+    "test:e2e": "node --test --test-timeout=600000 e2e/",
+    "test:all": "node --test --test-timeout=600000 tests/ e2e/",
     "bench": "node bench.js"
   },
   "devDependencies": {
