@@ -4,7 +4,8 @@ import struct
 import pytest
 import torch
 
-from host.encoding import EncodingError, content_id, decode_tensor_set, encode_tensor_set
+from host.encoding import EncodingError, content_id, decode_tensor_set, encode_change, encode_tensor_set
+from host.transfer import start_weights
 
 
 def probe():
@@ -87,7 +88,7 @@ def _bad_offset(h):
 
 @pytest.mark.parametrize("corrupt, message", [
     (lambda d: _rebuild(d, magic=b"XXXX"), "magic"),
-    (lambda d: _rebuild(d, version=2), "version"),
+    (lambda d: _rebuild(d, version=3), "version"),  # 1 and 2 are known (float16 is version 2)
     (lambda d: _rebuild(d, hlen=10**6), "header"),
     (lambda d: d[:12] + b"{not json" + d[21:], "header"),
     (lambda d: _rebuild(d, _dup), "duplicate"),
@@ -164,3 +165,126 @@ def test_bad_shuffle_is_refused():
         decode_tensor_set(_patch_header(data, lambda ts: ts[0].update(shuffle=2)))
     with pytest.raises(EncodingError, match="shuffle"):
         decode_tensor_set(_patch_header(data, lambda ts: ts[1].update(shuffle=4)))
+
+
+# ---- float16 wire dtype, version 2 (spec/encoding.md) ----
+
+def test_half_sends_representable_floats_as_float16_and_keeps_others():  # Review Focus 1
+    mask = torch.tensor([0.0, float("-inf")])
+    w = start_weights({"w": torch.randn(5)})["w"]
+    data = encode_tensor_set({"w": w, "mask": mask, "i": torch.tensor([3])}, half=True)
+    header = json.loads(data[12:12 + struct.unpack_from("<I", data, 8)[0]])
+    wire = {e["name"]: e["wire_dtype"] for e in header["tensors"]}
+    assert wire == {"w": "float16", "mask": "float32", "i": "int32"}
+    out = decode_tensor_set(data)
+    assert torch.equal(out["w"], w) and torch.equal(out["mask"], mask)
+
+
+def test_float32_sets_keep_version_1_and_their_bytes():
+    t = {"w": torch.randn(7)}
+    assert encode_tensor_set(t, half=False) == encode_tensor_set(t)
+    assert struct.unpack_from("<I", encode_tensor_set(t), 4)[0] == 1
+    # half=True with nothing representable is still a version 1 file with the same bytes
+    assert encode_tensor_set(t, half=True) == encode_tensor_set(t)
+    assert encode_tensor_set(t, shuffle=True, half=True) == encode_tensor_set(t, shuffle=True)
+
+
+def test_half_shuffles_the_float32_tensors_it_keeps():
+    w = start_weights({"w": torch.randn(5)})["w"]
+    odd = torch.tensor([0.1, 0.2, 0.3])
+    data = encode_tensor_set({"w": w, "odd": odd}, shuffle=True, half=True)
+    header, _ = _header(data)
+    assert {e["name"]: (e["wire_dtype"], e.get("shuffle")) for e in header["tensors"]} == {
+        "w": ("float16", None), "odd": ("float32", 4)}
+    assert struct.unpack_from("<I", data, 4)[0] == 2
+    out = decode_tensor_set(data)
+    assert torch.equal(out["w"], w) and torch.equal(out["odd"], odd)
+
+
+def test_float16_layout():
+    w = torch.tensor([1.0, -2.0, 0.5])  # odd count: 6 bytes
+    data = encode_tensor_set({"w": w, "v": torch.tensor([4.0])}, half=True)
+    header, hlen = _header(data)
+    assert header["tensors"][0] == {"dtype": "float32", "name": "w", "nbytes": 6, "offset": 0, "shape": [3],
+                                    "wire_dtype": "float16"}
+    assert header["tensors"][1]["offset"] == 256 and "scale_exp" not in header["tensors"][0]
+    start = (12 + hlen + 255) // 256 * 256
+    assert data[start:start + 6] == struct.pack("<3H", 0x3C00, 0xC000, 0x3800)
+
+
+def test_change_sets_round_trip_with_their_scale():
+    c = {"a": torch.randn(3) * 1e-5, "zero": torch.zeros(4), "odd": torch.randn(1)}
+    out = decode_tensor_set(encode_change(c))
+    for k in c:
+        assert torch.allclose(out[k], c[k], rtol=2**-11, atol=0)
+
+
+def test_change_header_carries_scale_exp_always():
+    data = encode_change({"a": torch.tensor([1.0, -3.0]), "zero": torch.zeros(2), "e": torch.zeros(0, 3)})
+    header, _ = _header(data)
+    assert struct.unpack_from("<I", data, 4)[0] == 2
+    by = {e["name"]: e for e in header["tensors"]}
+    assert all(e["wire_dtype"] == "float16" and e["dtype"] == "float32" for e in by.values())
+    assert by["a"]["scale_exp"] == 13 and by["zero"]["scale_exp"] == 0 and by["e"]["scale_exp"] == 0
+    assert by["e"]["nbytes"] == 0 and list(by["e"]["shape"]) == [0, 3]
+
+
+def test_change_matches_sim_change_exactly():
+    from host.transfer import sim_change
+    start = start_weights({"w": torch.randn(4, 3), "b": torch.randn(3)})
+    trained = {k: v + torch.randn(v.shape) * 1e-3 for k, v in start.items()}
+    got = decode_tensor_set(encode_change({k: trained[k] - start[k] for k in start}))
+    want = sim_change(trained, start)
+    assert all(torch.equal(got[k], want[k]) for k in start)
+
+
+def test_change_refuses_what_it_cannot_encode():
+    with pytest.raises(EncodingError, match="nan"):
+        encode_change({"nan": torch.tensor([float("nan")])})
+    with pytest.raises(EncodingError, match="ids"):
+        encode_change({"ids": torch.tensor([1])})
+
+
+def _rewrite(data, fn):
+    """A copy of `data` with `fn` applied to the header entries (the edit must keep the data offset)."""
+    return _patch_header(data, fn)
+
+
+@pytest.mark.parametrize("edit", ["scale_on_float32", "shuffle_on_float16", "scale_not_int", "scale_bool",
+                                  "scale_too_big", "float16_in_version_1", "float16_for_int"])
+def test_bad_float16_headers_are_refused(edit):
+    f32 = encode_tensor_set({"w": torch.randn(4)})
+    f16 = encode_change({"w": torch.randn(4)})
+    cases = {
+        "scale_on_float32": (f32, lambda ts: ts[0].update(scale_exp=0), "scale_exp"),
+        "shuffle_on_float16": (f16, lambda ts: ts[0].update(shuffle=4), "shuffle"),
+        "scale_not_int": (f16, lambda ts: ts[0].update(scale_exp=1.5), "scale_exp"),
+        "scale_bool": (f16, lambda ts: ts[0].update(scale_exp=True), "scale_exp"),
+        "scale_too_big": (f16, lambda ts: ts[0].update(scale_exp=10**6), "scale_exp"),
+        "float16_for_int": (encode_tensor_set({"i": torch.tensor([1])}), lambda ts: ts[0].update(wire_dtype="float16"),
+                            "dtype"),
+    }
+    if edit == "float16_in_version_1":
+        data = bytearray(f16)
+        struct.pack_into("<I", data, 4, 1)
+        with pytest.raises(EncodingError, match="version"):
+            decode_tensor_set(bytes(data))
+        return
+    data, fn, message = cases[edit]
+    with pytest.raises(EncodingError, match=message):
+        decode_tensor_set(_rewrite(data, fn))
+
+
+def test_truncated_float16_data_is_refused():
+    data = encode_change({"w": torch.randn(9)})
+    with pytest.raises(EncodingError, match="past the end"):
+        decode_tensor_set(data[:-20])
+
+
+def test_non_finite_float16_bits_are_refused():
+    data = bytearray(encode_change({"w": torch.ones(2)}))
+    _, hlen = _header(bytes(data))
+    start = (12 + hlen + 255) // 256 * 256
+    struct.pack_into("<H", data, start, 0x7C00)
+    with pytest.raises(EncodingError, match="float16"):
+        decode_tensor_set(bytes(data))

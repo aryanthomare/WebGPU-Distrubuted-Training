@@ -1,6 +1,6 @@
 # Tensor encoding spec
 
-**Status:** draft v0. **Implemented by:** host (Python: M2, M3, M7, M10, M11) and device (JS: M5, M8, M10).
+**Status:** draft v0 (version 2 added for float16 transfers). **Implemented by:** host (Python: M2, M3, M7, M10, M11) and device (JS: M5, M8, M10).
 Used by: [ir.md](ir.md) (dtype names), [protocol.md](protocol.md) (every bulk object that holds tensors).
 
 ## New choices this draft makes (review these)
@@ -30,14 +30,16 @@ Each tensor has a **logical dtype** (what PyTorch and the IR see) and a **wire d
 | `int64` | `int32` | 4 | encoder **fails** if any value is outside [−2³¹, 2³¹−1] |
 | `bool` | `uint32` | 4 | `false` → 0, `true` → 1; decoder treats any non-zero as `true` |
 | `uint8` | `uint8` | 1 | **reserved** for MNIST images; not used in the proof of concept |
+| `float32` | `float16` | 2 | **version 2.** Rounded as in "Float16" below; decoded exactly, then scaled by `2^-scale_exp` |
 
-Any other dtype (float16, float64, complex…) is an encoder error. Decoders restore the logical dtype, so M3 gets
-`int64` back as `int64`.
+Any other dtype (float64, complex…) is an encoder error, and so is a float16 *logical* dtype: float16 exists only on
+the wire, for tensors whose logical dtype is `float32`. Decoders restore the logical dtype, so M3 gets `int64` back as
+`int64`.
 
 ## File layout
 ```
 offset 0   magic        4 bytes   ASCII "WGTS"
-offset 4   version      u32 LE    1
+offset 4   version      u32 LE    1, or 2 when any tensor has wire dtype float16
 offset 8   header_len   u32 LE    length of the header JSON in bytes
 offset 12  header       header_len bytes, UTF-8 JSON
            padding      zero bytes up to the next multiple of 256
@@ -55,6 +57,44 @@ The header:
 - `nbytes` = product of `shape` × the wire dtype's size. A scalar has `shape: []` and one element.
   A tensor with a zero dimension has `nbytes: 0`.
 - Data is **row-major (C order), packed, little-endian**.
+
+## Float16 (version 2)
+A `float32` tensor may be stored as wire `float16` (2 bytes per value, little-endian, same row-major packing; an
+odd element count leaves the last 2 bytes of its word unused, and the next tensor still starts on a 256-byte
+boundary). Its header entry reads `"dtype":"float32","wire_dtype":"float16","nbytes":2*numel` and may carry an
+integer `"scale_exp": s` (default 0; |s| <= 255). The decoded value is `float16 value * 2^-s`, a `float32`.
+`scale_exp` on any other wire dtype, and `shuffle` on a float16 tensor, are decode errors.
+
+**Rounding (float32 x, scale s -> float16 bits).** Let `y = x * 2^s` (exact: a power of two only moves the exponent).
+- Round to nearest, ties to even, to float16's spacing at that magnitude: 2^(k-10) for 2^k <= |y| < 2^(k+1) with
+  k >= -14, and 2^-24 below 2^-14. Results below float16's smallest normal 2^-14 are kept as **subnormals**, never
+  flushed to zero; a tiny value rounds to the nearest multiple of 2^-24, which may be zero (sign kept: `-0` is
+  `0x8000`). A carry out of the mantissa moves to the next power of two (`2 - 2^-12` -> `2.0`; the largest
+  subnormal's neighbour up is the smallest normal 2^-14).
+- A result that rounds to more than 65,504 (the largest finite float16, `0x7BFF`) is an **encoder error**, and so are
+  NaN and infinity. Float16 infinity and NaN patterns are a decode error.
+- Decoding is exact: float16 -> float64 is exact, and the product with `2^-s` is exact except below float32's normal
+  range, where it rounds to the nearest float32.
+- The host implements this with integer operations on the float32 bit patterns (`host/transfer.py`); the device with
+  `u32` operations in WGSL (`pack2x16float` is not used: its rounding isn't the same on every GPU). Both must give
+  the bits of the vectors below.
+
+**Scale.** For a tensor of changes, `s` is the integer with `2^14 <= max|x| * 2^s < 2^15` (so overflow is impossible);
+`s = 0` for an all-zero or empty tensor. Weights sent down as float16 are exactly representable, use `s = 0`, and
+omit `scale_exp`. Changes sent up always carry `scale_exp`, zero included.
+
+**Versions.** An encoder writes version 2 if and only if some tensor is wire float16, and version 1 otherwise (so a
+file with no float16 tensor has the same bytes as before). A decoder accepts 1 and 2; wire float16 or `scale_exp` in a
+version 1 file is a decode error.
+
+## Float16 test vectors
+`fixtures/transfer/f16_vectors.json`, written by `python -m scripts.make_f16_vectors`:
+`{"cases":[{"x":[float32 bit patterns as integers],"s":int,"bits":[uint16]}],"scale":[{"x":[...],"s":int}]}`.
+For each case, `bits[i]` is the float16 bits of `x[i] * 2^s`; for each `scale` entry, `s` is the scale of the tensor
+`x`. The cases cover ties to even in both directions, rounding up into the next power of two, 65,504, the smallest
+subnormal 2^-24 and values just below it, 0 and -0, a negative of every value, `s` = 20, -3 and 163 (a float32
+subnormal); the scales cover an all-zero tensor, a maximum of exactly 2^14, just below 2^15, exactly 2^15 and a
+subnormal maximum. Host and device must reproduce every entry.
 
 ## Byte shuffle (lossless, optional per tensor)
 Float weights barely compress as they are: the bytes of neighbouring values look unrelated. Grouping the bytes by
@@ -87,6 +127,8 @@ A decoder must reject the file, with an error naming the problem, if any of thes
 - `header_len` runs past the end of the file, or the header isn't valid UTF-8 JSON of the shape above.
 - A name appears twice, a dtype/wire-dtype pair isn't in the table above, or `nbytes` doesn't match the shape.
 - An `offset` isn't a multiple of 256, or a tensor's data runs past the end of the file.
+- `scale_exp` is present on a tensor whose wire dtype isn't float16, or isn't an integer with |s| <= 255; `shuffle` is
+  present on a float16 tensor; a float16 tensor is in a version 1 file; a float16 value is infinity or NaN.
 
 ## Examples
 A probe batch for the spiral MLP (B = 8): `x` is `float32 [8,2]` (64 bytes at offset 0), `y` is logical `int64`,
@@ -100,4 +142,5 @@ a corrupted file for each decoder check.
 
 ## Versioning
 `version` changes whenever the layout or the dtype table changes. Adding `uint8` for MNIST is **version 1**
-(it's already reserved). float16 would be version 2.
+(it's already reserved). Version 2 adds wire dtype `float16` and `scale_exp`; sets without a float16 tensor stay
+version 1.
