@@ -32,7 +32,8 @@ from host.serve import lan_ip
 
 AT = (30, 60, 90, 120, 150, 180)  # seconds of training at which the loss is read (main: every 30 s of the run)
 LOSSES = (1.60, 1.50, 1.47, 1.45, 1.44)  # time to reach each
-SERIES_FIXED = {"mode", "buffer", "name", "min_devices", "target_loss", "target_accuracy", "patience", "max_rounds"}
+SERIES_FIXED = {"mode", "buffer", "name", "min_devices", "target_loss", "target_accuracy", "patience", "max_rounds",
+                "port"}  # port: the server binds the first run's, once
 
 
 def variants(base: RunConfig, specs: list[str], devices: int) -> list[tuple[str, RunConfig]]:
@@ -48,7 +49,11 @@ def variants(base: RunConfig, specs: list[str], devices: int) -> list[tuple[str,
             "".join(f"-{key}-{value}" for key, _, value in (pair.partition("=") for pair in pairs))
         cfg = replace(base, name=name, mode=mode, buffer=int(k) if k else base.buffer, min_devices=devices,
                       target_loss=0.0, target_accuracy=0.0, patience=0, max_rounds=100_000)
-        out.append((spec, with_overrides(cfg, pairs)))  # checked like a config file, before any run starts
+        cfg = with_overrides(cfg, pairs)  # checked like a config file, before any run starts
+        if cfg.lr_schedule == "cosine":
+            raise ValueError(f"variant {spec!r}: lr_schedule cosine decays over max_rounds, which the series sets to "
+                             f"{cfg.max_rounds}, so it would stay at the peak lr")
+        out.append((spec, cfg))
     return out
 
 

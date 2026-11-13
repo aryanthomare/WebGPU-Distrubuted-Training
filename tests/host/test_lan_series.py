@@ -69,10 +69,17 @@ def test_variants_take_overrides_and_keep_their_spec_as_label():
     assert v.name == "g-sync-strategy-fedopt-server_optimizer-nesterov-target_seconds-15"
 
 
-@pytest.mark.parametrize("key", ["patience", "max_rounds", "mode"])
+@pytest.mark.parametrize("key", ["patience", "max_rounds", "mode", "port"])  # port: bound once, by the first run
 def test_variants_refuse_overrides_of_what_the_series_fixes(key):  # Review Focus 2
     with pytest.raises(ValueError, match=key):
         variants(RunConfig(name="g"), [f"sync,{key}=5"], devices=3)
+
+
+@pytest.mark.parametrize("base, spec", [(RunConfig(name="g"), "sync,lr_schedule=cosine"),
+                                        (RunConfig(name="g", lr_schedule="cosine"), "sync")])
+def test_variants_refuse_cosine(base, spec):  # it decays over max_rounds, which the series sets to 100000
+    with pytest.raises(ValueError, match="lr_schedule"):
+        variants(base, [spec], devices=3)
 
 
 def test_a_failed_run_is_a_row_and_the_series_goes_on(tmp_path):  # Review Focus 3
