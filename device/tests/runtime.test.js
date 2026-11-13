@@ -61,7 +61,7 @@ test('a param passed through unchanged stays frozen; a param pointing at another
 });
 
 test('loadGraph checks format and version', async () => {
-  assert.match(await inPage('graphHeaderError', { version: 4 }), /version/);
+  assert.match(await inPage('graphHeaderError', { version: 5 }), /version/);
   assert.match(await inPage('graphHeaderError', { format: 'other' }), /format/);
 });
 
@@ -133,7 +133,7 @@ for (const fixture of ['bench_mlp', 'cnn_zoo', 'gpt_tiny_adamw', 'transformer_zo
 
 // matmul kernel chosen per device when a graph loads, from timed steps (autotune.js): any choice still matches M3;
 // the auto runs also show the timing steps leave nothing behind (setWeights, then the probe matches M3)
-for (const fixture of ['bench_mlp', 'cnn_zoo', 'gpt_tiny_adamw', 'transformer_zoo']) {
+for (const fixture of ['bench_mlp', 'cnn_zoo', 'gpt_tiny_adamw', 'transformer_zoo', 'gpt_tiny_dropout']) {
   for (const matmul of ['reg8', 'auto']) {
     test(`${fixture}, matmul ${matmul}: probe then chunk in parts match M3`, async () => {
       const r = await inPage('runtimeScenario', 'probe+parts', fixture, { matmul });

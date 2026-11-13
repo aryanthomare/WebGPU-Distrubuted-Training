@@ -89,6 +89,8 @@ The host times `probe` sent → `probe_result` received. Together with the previ
 ```json
 {"type": "job", "round": 12, "chunk_ids": ["f9…", "0b…"], "steps": 40, "hyper": {"lr": 0.1}}
 ```
+`hyper` has one value per `hyper` input of the graph. A graph with dropout (version 4) also has an integer `seed`, in
+the int32 range and the same in the round's probe and job, e.g. `{"lr": 0.001, "seed": -1834712207}`.
 `steps` = chunk rows ÷ B. The chunk comes in **parts**, in order: each part is a tensor set of whole batches, at most
 2 MiB uncompressed (a single batch if one batch is bigger), so a small chunk is one part. The device runs `steps` steps
 over the parts in order, **continuing from its probe weights**, and fetches the next part while it trains the current

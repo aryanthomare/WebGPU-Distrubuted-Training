@@ -51,7 +51,12 @@ def test_nested_names_link_by_state_dict():                            # Review 
     assert list(res.weights) == list(dict(net.named_parameters()))
 
 
-@pytest.mark.parametrize("layer, word", [(nn.Dropout(0.5), "random"), (nn.BatchNorm1d(16), "in-place")])
+class _Noise(nn.Module):  # a random op other than dropout (dropout is traced as masks: graph version 4)
+    def forward(self, x):
+        return x + torch.rand_like(x)
+
+
+@pytest.mark.parametrize("layer, word", [(_Noise(), "random"), (nn.BatchNorm1d(16), "in-place")])
 def test_refused_layers(layer, word):
     model = nn.Sequential(nn.Linear(2, 16), layer, nn.Linear(16, 3)).train()
     with pytest.raises(ExportError, match=word):

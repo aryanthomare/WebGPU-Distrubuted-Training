@@ -445,3 +445,12 @@ def test_async_stop_considers_the_forced_update_for_best(tmp_path):  # Review Fo
 def test_async_patience(tmp_path):  # lr = 0 is exact here (async adds weighted deltas, and every delta is 0)
     c, s, ev = run(replace(A, val_fraction=0.2, lr=0.0, patience=2, max_rounds=20), [dev("a"), dev("b")], tmp_path)
     assert (s.stopped_by, s.rounds, s.best_round) == ("patience", 2, 0)
+
+
+def test_async_dropout_replays(tmp_path):
+    from host.experiments.replay import replay_async
+    cfg = replace(A, model="gpt-tiny", optimizer="adamw", lr=1e-3, dropout=0.2, test_fraction=0.1, verify_every=1)
+    c, s, ev = run(cfg, [dev("a"), dev("b")], tmp_path)
+    assert all(e["ok"] for e in of(ev, "verify")) and all("seed" in e for e in of(ev, "probe"))
+    replayed = replay_async(s.run_dir)
+    assert all(torch.equal(replayed[k], c.weights[k]) for k in c.weights)

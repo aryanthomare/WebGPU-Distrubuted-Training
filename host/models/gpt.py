@@ -1,5 +1,5 @@
 """GPT-style transformers over token rows (N, block): the architecture of Andrej Karpathy's nanoGPT (MIT licence,
-github.com/karpathy/nanoGPT) with dropout 0, and a "zoo" model used only for fixtures, which in one graph uses every
+github.com/karpathy/nanoGPT) with optional dropout, and a "zoo" model used only for fixtures, which in one graph uses every
 transformer building block the device kernels support (docs/assumptions.md, "Transformers")."""
 import math
 
@@ -8,11 +8,17 @@ import torch.nn.functional as F
 from torch import nn
 
 
+def _drop(p: float) -> nn.Module:
+    """nanoGPT's dropout; none at all when p is 0, so the traced graph is exactly the dropout-free one."""
+    return nn.Dropout(p) if p else nn.Identity()
+
+
 class _Attention(nn.Module):
-    def __init__(self, width: int, heads: int, block: int, bias: bool, flash: bool):
+    def __init__(self, width: int, heads: int, block: int, bias: bool, flash: bool, dropout: float = 0.0):
         super().__init__()
         self.c_attn, self.c_proj = nn.Linear(width, 3 * width, bias=bias), nn.Linear(width, width, bias=bias)
-        self.heads, self.flash = heads, flash
+        self.heads, self.flash, self.dropout = heads, flash, dropout
+        self.attn_dropout, self.resid_dropout = _drop(dropout), _drop(dropout)
         if not flash:  # nanoGPT's fallback path: an explicit causal mask kept as a buffer
             self.register_buffer("mask", torch.tril(torch.ones(block, block)).view(1, 1, block, block))
 
@@ -21,31 +27,33 @@ class _Attention(nn.Module):
         q, k, v = self.c_attn(x).split(C, dim=2)
         q, k, v = (t.view(B, T, self.heads, C // self.heads).transpose(1, 2) for t in (q, k, v))  # (B, heads, T, C/heads)
         if self.flash:
-            y = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+            y = F.scaled_dot_product_attention(q, k, v, dropout_p=self.dropout if self.training else 0.0, is_causal=True)
         else:
             att = (q @ k.transpose(-2, -1)) * (1.0 / math.sqrt(k.size(-1)))
             att = att.masked_fill(self.mask[:, :, :T, :T] == 0, float("-inf"))
-            y = F.softmax(att, dim=-1) @ v
-        return self.c_proj(y.transpose(1, 2).contiguous().view(B, T, C))
+            y = self.attn_dropout(F.softmax(att, dim=-1)) @ v
+        return self.resid_dropout(self.c_proj(y.transpose(1, 2).contiguous().view(B, T, C)))
 
 
 class _Block(nn.Module):
-    def __init__(self, width: int, heads: int, block: int, bias: bool = True, flash: bool = False, act: nn.Module | None = None):
+    def __init__(self, width: int, heads: int, block: int, bias: bool = True, flash: bool = False, act: nn.Module | None = None,
+                 dropout: float = 0.0):
         super().__init__()
-        self.ln_1, self.attn = nn.LayerNorm(width, bias=bias), _Attention(width, heads, block, bias, flash)
+        self.ln_1, self.attn = nn.LayerNorm(width, bias=bias), _Attention(width, heads, block, bias, flash, dropout)
         self.ln_2, self.fc, self.proj = nn.LayerNorm(width, bias=bias), nn.Linear(width, 4 * width, bias=bias), nn.Linear(4 * width, width, bias=bias)
-        self.act = act or nn.GELU()
+        self.act, self.mlp_dropout = act or nn.GELU(), _drop(dropout)
 
     def forward(self, x):
         x = x + self.attn(self.ln_1(x))
-        return x + self.proj(self.act(self.fc(self.ln_2(x))))
+        return x + self.mlp_dropout(self.proj(self.act(self.fc(self.ln_2(x)))))
 
 
 class _GPT(nn.Module):
-    def __init__(self, vocab: int, block: int, layers: int, heads: int, width: int, bias: bool, flash: bool):
+    def __init__(self, vocab: int, block: int, layers: int, heads: int, width: int, bias: bool, flash: bool,
+                 dropout: float = 0.0):
         super().__init__()
-        self.wte, self.wpe = nn.Embedding(vocab, width), nn.Embedding(block, width)
-        self.h = nn.ModuleList(_Block(width, heads, block, bias, flash) for _ in range(layers))
+        self.wte, self.wpe, self.drop = nn.Embedding(vocab, width), nn.Embedding(block, width), _drop(dropout)
+        self.h = nn.ModuleList(_Block(width, heads, block, bias, flash, dropout=dropout) for _ in range(layers))
         self.ln_f, self.head = nn.LayerNorm(width, bias=bias), nn.Linear(width, vocab, bias=False)
         self.wte.weight = self.head.weight  # weight tying: the token embedding is the output layer's matrix
         self.apply(self._init)
@@ -62,17 +70,18 @@ class _GPT(nn.Module):
 
     def forward(self, idx):
         pos = torch.arange(0, idx.size(1), dtype=torch.long, device=idx.device)
-        x = self.wte(idx) + self.wpe(pos)
+        x = self.drop(self.wte(idx) + self.wpe(pos))
         for block in self.h:
             x = block(x)
         return self.head(self.ln_f(x))
 
 
 def gpt(seed: int = 0, vocab: int = 65, block: int = 64, layers: int = 4, heads: int = 4, width: int = 128,
-        bias: bool = True, flash: bool = False) -> nn.Module:
-    """Input (B, block) int64 token ids, output (B, block, vocab) logits. The defaults are nanoGPT's "baby GPT"."""
+        bias: bool = True, flash: bool = False, dropout: float = 0.0) -> nn.Module:
+    """Input (B, block) int64 token ids, output (B, block, vocab) logits. The defaults are nanoGPT's "baby GPT".
+    dropout: nanoGPT's, after the embeddings, on the attention weights and on each block's two outputs."""
     torch.manual_seed(seed)
-    return _GPT(vocab, block, layers, heads, width, bias, flash)
+    return _GPT(vocab, block, layers, heads, width, bias, flash, dropout)
 
 
 def lm_loss(logits: torch.Tensor, y: torch.Tensor) -> torch.Tensor:

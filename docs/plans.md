@@ -220,5 +220,8 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   LeNet-5 too quick to separate; prefetch covered all but first jobs (docs/benchmarks.md, "LAN: sync vs async").
 - [x] A longer LAN comparison (2026-11-11): six 3-minute Baby GPT runs (`scripts/lan_series.py`): sync ahead for the
   first minute (1.25x to loss 1.5), the modes indistinguishable after ~2 minutes (docs/benchmarks.md, "LAN series").
+- [x] Dropout (2026-11-12, accuracy plan 2): `[train] dropout`, graph version 4 (`wgdt.dropout_mask`, Threefry,
+  8 masks per call), bit-exact against M3 on the RTX and the Mac; +8% per step. It doesn't help Baby GPT on the LAN
+  (best test loss 1.552 without, 1.565 at 0.1, 1.601 at 0.2; docs/benchmarks.md "Dropout").
 - [x] Validation set, best round and patience (2026-11-12, accuracy plan 1): `[data] val_fraction`,
   `checkpoints/best.json`, `[rounds] patience`, validation line and best-round marker on the dashboard.

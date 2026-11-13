@@ -97,6 +97,9 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   amplifies float differences) to stand in for them. Open: a rare GPU error (e.g. a race in the chunk-part pipeline)
   or AdamW sensitivity on that chunk? Saving a failed check's inputs and the first step where the device's losses
   leave M3's would tell.
+  Recurring (2026-11-12): run 20261112-001450, all 3 Windows full checks failed (2,820-2,860 steps, errors 0.06-0.41);
+  run 20261112-192139 (dropout 0.2), 1 of 3 (2,760 steps, 0.34). Every failure is a Windows job of ~1,500 or more
+  AdamW steps; the Mac's 600-800-step jobs always pass.
 
 - **The iPhone trained on wrong matmuls while it ran `reg8`** (2026-11-11, closed): every live check of the phone
   failed (errors 0.067-1.06) from the robust matmul choice on, because reg8 raced on WebKit. Fixed in

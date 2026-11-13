@@ -115,3 +115,13 @@ def test_patience_is_checked(tmp_path):
         p.write_text(f"[rounds]\npatience = {bad}\n")
         with pytest.raises(ValueError, match="patience"):
             load_config(p)
+
+
+def test_dropout_config_checked(tmp_path):
+    p = tmp_path / "c.toml"
+    for model, rate in [("spiral", 0.1), ("gpt-tiny", 0.001), ("gpt-tiny", 1.0)]:
+        p.write_text(f'model = "{model}"\n[train]\ndropout = {rate}\n')
+        with pytest.raises(ValueError, match="dropout"):
+            load_config(p)
+    p.write_text('model = "gpt-tiny"\n[train]\ndropout = 0.1\n')
+    assert load_config(p).dropout == 0.1

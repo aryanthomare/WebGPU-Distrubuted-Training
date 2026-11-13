@@ -13,11 +13,11 @@ MODELS = {
     "lenet5": (lenet5, spiral_loss, load_mnist),
     # nanoGPT's "baby GPT" (README) and shakespeare_char config on tiny-Shakespeare characters: dropout 0, and no biases
     # (nanoGPT's train.py default; attention's key bias has a zero gradient that Adam would turn into float noise)
-    "nanogpt-baby": (lambda seed: gpt(seed, block=64, layers=4, heads=4, width=128, bias=False), lm_loss,
+    "nanogpt-baby": (lambda seed, dropout=0.0: gpt(seed, block=64, layers=4, heads=4, width=128, bias=False, dropout=dropout), lm_loss,
                      lambda stride=0: load_shakespeare(64, stride)),
-    "nanogpt-char": (lambda seed: gpt(seed, block=256, layers=6, heads=6, width=384, bias=False), lm_loss,
+    "nanogpt-char": (lambda seed, dropout=0.0: gpt(seed, block=256, layers=6, heads=6, width=384, bias=False, dropout=dropout), lm_loss,
                      lambda stride=0: load_shakespeare(256, stride)),
-    "gpt-tiny": (lambda seed: gpt(seed, block=16, layers=2, heads=2, width=32, bias=False), lm_loss,  # tests
+    "gpt-tiny": (lambda seed, dropout=0.0: gpt(seed, block=16, layers=2, heads=2, width=32, bias=False, dropout=dropout), lm_loss,  # tests
                  lambda stride=0: load_shakespeare(16, stride)),
 }
 TEXT_BLOCKS = {"nanogpt-baby": 64, "nanogpt-char": 256, "gpt-tiny": 16}  # window length of each text model

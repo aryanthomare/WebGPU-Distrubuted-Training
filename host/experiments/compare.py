@@ -81,7 +81,9 @@ def compare_modes(cfg: RunConfig, profile: list[DeviceSpec] | str, runs_root: Pa
     return rows
 
 
-if __name__ == "__main__":
+def parse_args(argv: list[str] | None = None) -> tuple[RunConfig, list[DeviceSpec], tuple[str, ...], Path]:
+    """The CLI's config (with its overrides, checked again), device profile, modes and runs folder."""
+    from host.experiments.config import _check_dropout
     p = argparse.ArgumentParser(prog="python -m host.experiments.compare", description=__doc__.splitlines()[0])
     p.add_argument("config", type=Path)
     p.add_argument("--profile", choices=sorted(PROFILES), default="lan")
@@ -91,17 +93,24 @@ if __name__ == "__main__":
     p.add_argument("--devices", help="only these devices from the profile, e.g. rtx5080,m4,iphone")
     p.add_argument("--seed", type=int, help="override the config's seed")
     p.add_argument("--max-rounds", type=int, help="override the config's max_rounds")
-    a = p.parse_args()
+    p.add_argument("--dropout", type=float, help="override the config's [train] dropout (nanoGPT models)")
+    a = p.parse_args(argv)
     cfg = load_config(a.config)
     modes = tuple(m.strip() for m in a.modes.split(","))
     if not modes or set(modes) - {"sync", "async"}:
         p.error(f"--modes takes sync and/or async, not {a.modes!r}")
     profile = pick_devices(PROFILES[a.profile], a.devices) if a.devices else PROFILES[a.profile]
-    overrides = {"target_seconds": a.target_seconds, "seed": a.seed, "max_rounds": a.max_rounds}
+    overrides = {"target_seconds": a.target_seconds, "seed": a.seed, "max_rounds": a.max_rounds, "dropout": a.dropout}
     cfg = replace(cfg, **{k: v for k, v in overrides.items() if v is not None})
+    _check_dropout(cfg)
+    return cfg, profile, modes, a.runs
+
+
+if __name__ == "__main__":
+    cfg, profile, modes, runs = parse_args()
     print(f"{'mode':<6} {'buffer':>6} {'seconds':>9} {'reached':>8} {'rows':>9} {'versions':>9} {'loss':>7} {'acc':>6} "
           f"{'stopped by':>15} {'best':>5} {'best loss':>9}")
-    for r in compare_modes(cfg, profile, a.runs, modes=modes):
+    for r in compare_modes(cfg, profile, runs, modes=modes):
         print(f"{r['mode']:<6} {r['buffer'] or '':>6} {r['seconds']:>9.1f} {str(r['reached']):>8} {r['rows']:>9} "
               f"{r['versions']:>9} {r['loss']:>7.4f} {r['accuracy']:>6.3f} {r['stopped_by']:>15} {r['best_round']:>5} "
               f"{r['best_loss']:>9.4f}", flush=True)

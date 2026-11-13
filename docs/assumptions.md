@@ -4,6 +4,11 @@
 When an assumption gets confirmed or overturned, move or edit it here.
 
 ## Decided
+- Dropout (approved 2026-11-12, docs/superpowers/specs/2026-11-12-accuracy-design.md Part 2): `[train] dropout` for
+  the nanoGPT models, traced as `x * mask` with the op `wgdt.dropout_mask.default` (graph version 4). Masks come
+  from Threefry2x32-20 with **8 masks per call** (one byte each; the rate that runs is round(p * 256) / 256), keyed by
+  a per-job `seed` hyper and a `dropout.step` state; M3 is the reference. The flash path
+  (`scaled_dot_product_attention` with `dropout_p`) stays refused: every config uses the non-flash path.
 - Validation set, best round and patience (approved 2026-11-12, docs/superpowers/specs/2026-11-12-accuracy-design.md):
   `[data] val_fraction` holds out a validation set next to the test set (text with `window_stride`: train, then
   validation, then test along the text; otherwise a random slice with the run's seed). Validation picks the best round

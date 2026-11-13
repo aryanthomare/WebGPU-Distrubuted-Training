@@ -8,7 +8,11 @@ V3_ROLES = ("const", "state")  # graph version 3
 
 
 def resolve_op(op: str):
-    """'aten.<op>.<overload>' -> the torch OpOverload. Raises ValueError if it doesn't exist."""
+    """'aten.<op>.<overload>' -> the torch OpOverload. Raises ValueError if it doesn't exist. The one op outside
+    `aten` is the dropout mask (graph version 4)."""
+    if op == "wgdt.dropout_mask.default":
+        import host.dropout  # noqa: F401  (registers torch.ops.wgdt.dropout_mask)
+        return torch.ops.wgdt.dropout_mask.default
     try:
         ns, name, overload = op.split(".")
         if ns != "aten":
@@ -48,7 +52,7 @@ def validate_ir(ir: dict) -> None:
     p: list[str] = []
     if ir.get("format") != "wgdt-ir":
         p.append(f"format {ir.get('format')!r} is not 'wgdt-ir'")
-    if ir.get("version") not in (2, 3):
+    if ir.get("version") not in (2, 3, 4):
         p.append(f"unknown version {ir.get('version')!r}")
 
     defined: dict[str, dict] = {}
@@ -61,6 +65,8 @@ def validate_ir(ir: dict) -> None:
         else:
             if role in V3_ROLES and ir.get("version") == 2:
                 p.append(f"input {name}: role {role!r} needs graph version 3")
+            if role in ("hyper", "state") and inp.get("dtype") == "int32" and ir.get("version") != 4:
+                p.append(f"input {name}: int32 {role} needs graph version 4")  # dropout's seed and step
             link = inp.get(LINK_FIELDS[role])
             if not isinstance(link, str):
                 p.append(f"input {name}: role {role} needs a string {LINK_FIELDS[role]}")

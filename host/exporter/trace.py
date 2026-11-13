@@ -11,6 +11,8 @@ from torch._decomp import core_aten_decompositions
 from torch.func import functional_call, grad_and_value
 from torch.fx.experimental.proxy_tensor import make_fx
 
+from host import dropout as masks  # registers torch.ops.wgdt.dropout_mask
+
 ADAMW_DEFAULTS = {"beta1": 0.9, "beta2": 0.999, "eps": 1e-8, "weight_decay": 0.01}
 MUON_DEFAULTS = {"momentum": 0.95, "ns_steps": 5, "muon_weight_decay": 0.1}
 NS_COEFFICIENTS = (3.4445, -4.775, 2.0315)  # torch.optim.Muon's defaults
@@ -27,6 +29,7 @@ class Trace:
     params: list[str]   # state_dict names, in placeholder order
     consts: dict[str, torch.Tensor]  # buffer name -> value, in placeholder order
     state: list[str]    # optimizer state names, in placeholder order (and in output order)
+    hypers: list[str]   # hyper names, in placeholder order: lr, plus seed when the model has dropout
 
 
 def _attention(query, key, value, attn_mask=None, dropout_p=0.0, is_causal=False, scale=None, enable_gqa=False):
@@ -45,6 +48,32 @@ def _attention(query, key, value, attn_mask=None, dropout_p=0.0, is_causal=False
     if attn_mask is not None:
         bias = bias.masked_fill(attn_mask.logical_not(), float("-inf")) if attn_mask.dtype == torch.bool else bias + attn_mask
     return torch.softmax(query @ key.transpose(-2, -1) * scale + bias, dim=-1) @ value
+
+
+@contextmanager
+def _dropout_masks(seed: torch.Tensor, step: torch.Tensor):
+    """While tracing, F.dropout(x) becomes x * dropout_mask(seed, step, ...), one stream per call in forward order
+    (spec/ir.md, op wgdt.dropout_mask.default). `streams` is reset before each forward pass."""
+    original = F.dropout
+    streams = [0]
+
+    def dropout(x, p=0.5, training=True, inplace=False):
+        if not training or p == 0:
+            return x
+        try:
+            t = masks.threshold(p)
+        except ValueError as e:
+            raise UnsupportedModel(str(e)) from None
+        if x.numel() >= 2**32:
+            raise UnsupportedModel(f"dropout on a tensor of {x.numel()} elements (the limit is 2^32)")
+        stream, streams[0] = streams[0], streams[0] + 1
+        return x * torch.ops.wgdt.dropout_mask.default(seed, step, list(x.shape), float(p), stream, t, masks.scale_of(t))
+
+    F.dropout = dropout
+    try:
+        yield streams
+    finally:
+        F.dropout = original
 
 
 @contextmanager
@@ -113,6 +142,7 @@ def trace_step(model: nn.Module, loss_fn: Callable[[torch.Tensor, torch.Tensor],
     params = {name: p.detach() for name, p in model.named_parameters()}
     consts = {name: b.detach() for name, b in model.named_buffers()}
     by_muon = muon_params(model, {id(p): name for name, p in model.named_parameters()}) if kind == "muon" else set()
+    dropout = any(isinstance(m, nn.Dropout) and m.p > 0 for m in model.modules())
     state = {}
     if kind != "sgd":
         state["adamw.t"] = torch.zeros((), dtype=torch.float32)
@@ -122,14 +152,21 @@ def trace_step(model: nn.Module, loss_fn: Callable[[torch.Tensor, torch.Tensor],
             else:
                 state[f"adamw.m.{name}"], state[f"adamw.v.{name}"] = torch.zeros_like(p), torch.zeros_like(p)
 
-    def step(params, consts, state, x, y, lr):
+    if dropout:  # graph version 4: the seed is a hyper, the step counter a state (spec/ir.md)
+        state["dropout.step"] = torch.zeros((), dtype=torch.int32)
+
+    def core(params, consts, state, x, y, lr, seed):
         def loss_of(p):
+            if dropout:
+                streams[0] = 0
             return loss_fn(functional_call(model, {**p, **consts}, (x,)), y)
 
-        grads, loss = grad_and_value(loss_of)(params)
+        with _dropout_masks(seed, state.get("dropout.step")) if dropout else contextmanager(lambda: (yield [0]))() as streams:
+            grads, loss = grad_and_value(loss_of)(params)
+        counter = {"dropout.step": state["dropout.step"] + 1} if dropout else {}
         if kind == "sgd":
-            return {k: params[k] - lr * grads[k] for k in params}, {}, loss
-        new, after = {}, {"adamw.t": state["adamw.t"] + 1}
+            return {k: params[k] - lr * grads[k] for k in params}, counter, loss
+        new, after = {}, {"adamw.t": state["adamw.t"] + 1, **counter}
         for k, p in params.items():
             if k in by_muon:
                 new[k], after[f"muon.m.{k}"] = _muon(p, grads[k], lr, state[f"muon.m.{k}"], o)
@@ -138,11 +175,19 @@ def trace_step(model: nn.Module, loss_fn: Callable[[torch.Tensor, torch.Tensor],
                     p, grads[k], lr, after["adamw.t"], state[f"adamw.m.{k}"], state[f"adamw.v.{k}"], o, decay=p.dim() >= 2)
         return new, {k: after[k] for k in state}, loss  # state outputs in the inputs' order
 
+    def step(params, consts, state, x, y, lr):  # make_fx traces exactly these positional inputs
+        return core(params, consts, state, x, y, lr, None)
+
+    def step_dropout(params, consts, state, x, y, lr, seed):
+        return core(params, consts, state, x, y, lr, seed)
+
     lr = torch.tensor(0.1, dtype=torch.float32)
+    hypers = (lr, torch.tensor(0, dtype=torch.int32)) if dropout else (lr,)
+    step = step_dropout if dropout else step
     fn = torch.func.functionalize(step, remove="mutations_and_views") if functionalize else step
     with _plain_attention():
         gm = make_fx(fn, decomposition_table=core_aten_decompositions(), tracing_mode=tracing_mode)(
-            params, consts, state, example_x, example_y, lr)
+            params, consts, state, example_x, example_y, *hypers)
     if functionalize:
         gm.graph.eliminate_dead_code()
-    return Trace(gm, list(params), consts, list(state))
+    return Trace(gm, list(params), consts, list(state), ["lr", "seed"] if dropout else ["lr"])

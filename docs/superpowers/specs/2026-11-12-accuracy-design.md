@@ -58,10 +58,14 @@ At 0 the exported graph is identical to today's.
 becomes `x * mask`, with `mask` from the new op. The gradient is a multiply by the same mask: nothing new.
 
 **Op `dropout_mask`.**
-- Inputs: `seed` (int32) and `step` (int32). Attributes: `p`, `stream` (the index of this dropout layer in the graph),
-  the output shape, and `scale` = 1 / (1 − p) as a float32.
-- Per element: Threefry2x32 (20 rounds) with key (seed, stream) and counter (step, element index); take the first
-  output word `w`. The element is `scale` when `w >= floor(p × 2^32)`, else 0.
+- Inputs: `seed` (int32) and `step` (int32), each reinterpreted bit for bit as an unsigned 32-bit word (a negative
+  seed gives the same bits in M3 and WGSL). Attributes: `p`, `stream` (the index of this dropout layer in the graph),
+  the output shape, `threshold` t = round(p × 256), and `scale` = 1 / (1 − t / 256) as a float32. The rate that
+  runs is t / 256 (p = 0.1 runs at 26 / 256 = 0.1016); `scale` uses it, so the expected value is kept exactly.
+- 8 masks per Threefry call (changed 2026-11-12: one word per element cost M3 68-126 ms per Baby GPT step, against
+  ~26 ms for the whole step). Element e: Threefry2x32 (20 rounds) with key (seed, stream) and counter
+  (step, floor(e / 8)) gives words w0, w1. Byte b = e mod 8 is byte b of w0 for b < 4, else byte b − 4 of w1, least
+  significant byte first. The element is `scale` when that byte >= t, else 0.
 - 32-bit add, rotate and xor only, so M3 and WGSL give the same bits.
 - Element-wise, so the device's fusion should fold it into the multiply that reads it (checked by kernel counts).
 
@@ -82,10 +86,11 @@ placement still come from the PyTorch model, and everything else stays checked a
 **Evaluation.** The host evaluates with the model in eval mode (dropout off).
 
 **Failures.** A device page that doesn't know version 4 refuses the graph, as for any unknown version. The exporter
-refuses a dropped tensor with 2^32 elements or more.
+refuses a dropped tensor with 2^32 elements or more, and a `p` whose threshold t is 0 or 256 (p below 1/512 or
+above 1 − 1/512).
 
 **Tests.**
-- Threefry's published vectors in M3 and in the GPU kernel.
+- Threefry's published vectors in M3 and in the GPU kernel, and the byte order (element e against words w0, w1).
 - Mask statistics in Python: fraction dropped; no correlation across neighbours, steps or streams.
 - The exported step against PyTorch: exact at `p = 0`; at `p > 0` with PyTorch's dropout patched to use our mask.
 - Fixtures: a small GPT with dropout through the GPU runtime against M3, on the RTX, the Mac and the iPhone.

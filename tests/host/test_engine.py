@@ -555,3 +555,29 @@ def test_build_run_checks_the_held_out_fractions():  # a config built in code sk
     for bad in ({"val_fraction": -0.1}, {"val_fraction": 0.5, "test_fraction": 0.5}):
         with pytest.raises(ValueError, match="val_fraction"):
             build_run(replace(BASE, **bad))
+
+
+DROP = RunConfig(name="d", model="gpt-tiny", optimizer="adamw", lr=1e-3, dropout=0.2, max_rounds=3, verify_every=1,
+                 target_seconds=0.3, min_devices=2, test_fraction=0.1)
+
+
+def test_dropout_run_checks_and_replays(tmp_path):                         # Review Focus 3
+    from host.experiments.replay import replay
+    c = Coordinator(DROP, devices(), tmp_path)
+    s = c.run()
+    ev = events(s)
+    checks = [e for e in ev if e["event"] == "verify"]
+    assert {e["level"] for e in checks} >= {"quick", "join", "periodic"} and all(e["ok"] for e in checks)
+    seeds = [(e["device"], e["seed"]) for e in ev if e["event"] == "probe"]
+    assert len(seeds) == 6 and len({sd for _, sd in seeds}) == 6
+    replayed = replay(s.run_dir)
+    assert all(torch.equal(replayed[k], c.weights[k]) for k in c.weights)
+
+
+def test_evaluation_has_dropout_off(tmp_path):                             # Review Focus 5
+    from host.coordinator.evaluate import evaluate
+    setup = build_run(DROP)
+    assert not setup.model.training
+    x, y = setup.x[setup.test_idx[:16]], setup.y[setup.test_idx[:16]]
+    first, second = (evaluate(setup.model, setup.loss_fn, setup.weights, x, y) for _ in range(2))
+    assert first == second
