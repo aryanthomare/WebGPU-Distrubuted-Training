@@ -288,3 +288,20 @@ def test_non_finite_float16_bits_are_refused():
     struct.pack_into("<H", data, start, 0x7C00)
     with pytest.raises(EncodingError, match="float16"):
         decode_tensor_set(bytes(data))
+
+
+def test_float16_decode_never_yields_infinity():  # fix round 1, finding 1
+    import warnings
+    data = encode_change({"w": torch.tensor([1.0, -2.0])})
+    bad = _patch_header(data, lambda ts: ts[0].update(scale_exp=-200))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # no numpy cast RuntimeWarning either
+        with pytest.raises(EncodingError, match="float32"):
+            decode_tensor_set(bad)
+
+
+def test_change_that_cannot_round_trip_is_refused():  # fix round 1, finding 2
+    with pytest.raises(EncodingError, match="float32"):
+        encode_change({"c": torch.tensor([3.4028235e38, 1.0])})
+    big = torch.tensor([3.0e38, -1.0])  # largest scale that still round-trips
+    assert torch.isfinite(decode_tensor_set(encode_change({"c": big}))["c"]).all()

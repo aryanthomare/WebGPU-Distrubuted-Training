@@ -105,6 +105,17 @@ def test_f16_values_refuses_non_finite_bits():
         f16_values(np.array([0x7C00], np.uint16))
 
 
+def test_f16_values_refuses_a_result_beyond_float32():
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(ValueError, match="float32"):
+            f16_values(np.array([0x7800], np.uint16), -113)  # 2^15 * 2^113 = 2^128
+        with pytest.raises(ValueError, match="float32"):
+            sim_change({"c": torch.tensor([3.4028235e38, 1.0])}, {"c": torch.zeros(2)})
+    assert np.isfinite(f16_values(np.array([0x7BFF], np.uint16), -112)).all()  # 65504 * 2^112 < 2^128
+
+
 def test_representable():
     assert representable(torch.tensor([0.0, -0.0, 1.5, 65504.0, 2.0**-24]))
     assert not representable(torch.tensor([0.1]))

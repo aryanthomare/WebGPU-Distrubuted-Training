@@ -49,14 +49,18 @@ def f16_bits(x: np.ndarray, s: int = 0) -> np.ndarray:
 
 def f16_values(bits: np.ndarray, s: int = 0) -> np.ndarray:
     """float16 bits -> float32 of value * 2^-s (float16 -> float64 is exact; the final rounding only matters below
-    float32's normal range). Infinity and NaN patterns raise ValueError."""
+    float32's normal range). Infinity and NaN patterns, and a result beyond float32's range, raise ValueError."""
     b = np.asarray(bits, dtype=np.uint16).astype(np.int64)
     exp, frac = (b >> 10) & 31, b & 1023
     if np.any(exp == 31):
         raise ValueError("float16 infinity or NaN")
     mag = np.ldexp(np.where(exp > 0, frac | 1024, frac).astype(np.float64), np.maximum(exp, 1) - 25)
     value = np.where(b >> 15 == 1, -mag, mag)
-    return np.ldexp(value, -s).astype(np.float32)
+    with np.errstate(over="ignore"):
+        out = np.ldexp(value, -s).astype(np.float32)
+    if not np.all(np.isfinite(out)):
+        raise ValueError(f"float16 value * 2^{-s} is beyond float32's range")
+    return out
 
 
 def scale_exp(x: np.ndarray) -> int:

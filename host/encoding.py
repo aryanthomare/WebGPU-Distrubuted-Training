@@ -75,7 +75,9 @@ def _f16_wire(name: str, t: torch.Tensor, s: int | None) -> tuple[int, bytes]:
     x = t.detach().cpu().contiguous().numpy()
     try:
         s = scale_exp(x) if s is None else s
-        return s, f16_bits(x, s).astype("<u2").tobytes()
+        bits = f16_bits(x, s)
+        f16_values(bits, s)  # refuse a tensor whose scaled value would decode beyond float32 (max|x| near 3.4e38)
+        return s, bits.astype("<u2").tobytes()
     except ValueError as e:
         raise EncodingError(f"tensor {name!r}: {e}") from None
 

@@ -73,6 +73,9 @@ integer `"scale_exp": s` (default 0; |s| <= 255). The decoded value is `float16 
   subnormal's neighbour up is the smallest normal 2^-14).
 - A result that rounds to more than 65,504 (the largest finite float16, `0x7BFF`) is an **encoder error**, and so are
   NaN and infinity. Float16 infinity and NaN patterns are a decode error.
+- An encoder also refuses a tensor whose decoded value would not be a finite float32 (a maximum near float32's own
+  maximum, where rounding up to 2^15 and unscaling overflows); a decoder rejects a file whose value times `2^-s` is
+  beyond float32's range (for example a hand-edited `scale_exp` of -200).
 - Decoding is exact: float16 -> float64 is exact, and the product with `2^-s` is exact except below float32's normal
   range, where it rounds to the nearest float32.
 - The host implements this with integer operations on the float32 bit patterns (`host/transfer.py`); the device with
