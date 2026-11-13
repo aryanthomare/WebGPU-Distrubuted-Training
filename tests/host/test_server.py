@@ -4,10 +4,11 @@ import math
 from dataclasses import replace
 
 import aiohttp
+import pytest
 import torch
 
 from host.coordinator.engine import Coordinator
-from host.encoding import encode_tensor_set
+from host.encoding import encode_change, encode_tensor_set
 from host.experiments.runlog import load_samples
 from netclient import NetClient
 from test_engine import _round_of, events
@@ -270,7 +271,23 @@ def test_protocol_2_is_refused(tmp_path):
         return reply
 
     reply = asyncio.run(main())
-    assert (reply["accepted"], reply["reason"], reply["protocol"]) == (False, "protocol_version", 3)
+    assert (reply["accepted"], reply["reason"], reply["protocol"]) == (False, "protocol_version", 4)
+
+
+def test_protocol_3_page_is_refused(tmp_path):     # Review Focus 2: a page cached from before float16 transfers
+    async def main():
+        c, server, base = await start(CFG, tmp_path)
+        async with aiohttp.ClientSession() as http:
+            async with http.ws_connect(base + "ws") as ws:
+                await ws.send_json(NetClient(base, "dev-x").hello() | {"protocol": 3})
+                reply = await ws.receive_json()
+        c.stop()
+        await c.run_async()
+        await server.close()
+        return reply
+
+    reply = asyncio.run(main())
+    assert (reply["accepted"], reply["reason"], reply["protocol"]) == (False, "protocol_version", 4)
 
 
 ASYNC = replace(NET, mode="async", buffer=2, max_rounds=6, min_devices=2, checkpoint_every=1)
@@ -394,3 +411,67 @@ def test_matmul_field_checks():                         # the host's trust bound
                 {**ok, "tiled_ms": 10 ** 400}, {**ok, "extra": 1}):
         assert _matmul({"matmul": bad}) is None, bad
     assert _matmul({}) is None
+
+
+# ---- protocol 4: float16 downloads, change uploads, non_finite (spec/protocol.md) ----
+F16 = replace(CFG, weights="float16")
+
+
+def test_diverged_device_is_dropped_and_the_run_continues(tmp_path):    # Review Focus 3
+    c, s = asyncio.run(run_with(F16, tmp_path, [NetClient("", "dev-a"), NetClient("", "dev-b", diverge=2)]))
+    ev = events(s)
+    errs = [e for e in ev if e["event"] == "device_error"]
+    assert [(e["device"], e["code"], e["round"]) for e in errs] == [("dev-b", "non_finite", 2)]
+    assert [(e["device"], e["phase"]) for e in by_round(ev, "dropped", 2)] == [("dev-b", "train")]
+    smp = lambda e: load_samples(s.run_dir, e)
+    returned = smp(next(e for e in by_round(ev, "probe", 2) if e["device"] == "dev-b")) + \
+        smp(next(e for e in by_round(ev, "job", 2) if e["device"] == "dev-b"))
+    served = [i for kind in ("probe", "job") for e in by_round(ev, kind, 3) for i in smp(e)]
+    assert set(returned) <= set(served)              # back in the pool: round 3 hands them out again
+    assert s.rounds == 3 and s.stopped_by == "max_rounds"
+
+
+class _Upload(NetClient):
+    """A float16 run's device that uploads something other than a change for the job in round 2."""
+    kind = None
+
+    async def on_job(self, msg):
+        if msg["round"] != 2:
+            return await super().on_job(msg)
+        assert msg["result_kind"] == "change"
+        own = {k: torch.zeros_like(v) for k, v in self.weights.items()}
+        if self.kind == "full":
+            body = encode_tensor_set(self.weights)               # float32: a full weights set, not a change
+        elif self.kind == "extra":
+            body = encode_change({**own, "bogus": torch.zeros(2)})
+        elif self.kind == "missing":
+            body = encode_change({k: v for k, v in list(own.items())[1:]})
+        else:                                                    # "shape"
+            k = next(iter(own))
+            body = encode_change({**own, k: torch.zeros(own[k].numel() + 1)})
+        status, resp = await self.post_upload(2, body)
+        if status == 200:
+            await self.ws.send_json({"type": "result", "round": 2, "weights_id": resp["id"], "samples": 1,
+                                     "losses": [0.0] * msg["steps"], "gpu_ms": 0})
+
+
+@pytest.mark.parametrize("kind", ["full", "extra", "missing", "shape"])
+def test_a_bad_change_upload_drops_the_device_not_the_run(tmp_path, kind):
+    bad = _Upload("", "dev-b")
+    bad.kind = kind
+    c, s = asyncio.run(run_with(F16, tmp_path, [NetClient("", "dev-a"), bad]))
+    ev = events(s)
+    assert [e["device"] for e in by_round(ev, "dropped", 2)] == ["dev-b"]
+    assert s.rounds == 3 and s.stopped_by == "max_rounds"
+
+
+def test_float32_run_sends_no_result_kind(tmp_path):
+    seen = []
+
+    class Watch(NetClient):
+        async def on_job(self, msg):
+            seen.append(msg.get("result_kind"))
+            await super().on_job(msg)
+
+    asyncio.run(run_with(CFG, tmp_path, [Watch("", "dev-a")]))
+    assert seen and set(seen) == {None}

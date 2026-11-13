@@ -196,3 +196,30 @@ def test_served_weights_are_shuffled_and_decode_identically(tmp_path):
         got = decode_tensor_set(raw)
         assert all(torch.equal(got[k], start_weights[k]) for k in start_weights)
     assert compare(s.run_dir)["max_rel_err"] == 0.0  # training through shuffled, compressed downloads is exact
+
+
+def _probe_weight_bytes(ev):
+    return [e["parts"]["weights"] for e in ev if e["event"] == "sent" and e["what"] == "probe"
+            and "weights" in e["parts"]]
+
+
+def test_float16_run_over_the_network(tmp_path):   # docs/superpowers/specs/2026-11-13-float16-transfer-design.md
+    async def one(cfg, path):
+        c, server, base = await start(cfg, path)
+        clients = [asyncio.create_task(NetClient(base, d).run()) for d in ("dev-a", "dev-b")]
+        s = await c.run_async()
+        await asyncio.wait_for(asyncio.gather(*clients), 10)
+        await server.close()
+        return c, s
+
+    c, s = asyncio.run(one(replace(NET, weights="float16"), tmp_path / "f16"))
+    assert s.rounds == 3 and s.stopped_by == "max_rounds"
+    ev = events(s)
+    assert not any(e["event"] == "dropped" for e in ev)
+    assert sum(e["event"] == "result" for e in ev) == 6
+    assert all(v["ok"] for v in (e for e in ev if e["event"] == "verify"))
+    replayed = replay(s.run_dir)
+    assert all(torch.equal(replayed[k], c.weights[k]) for k in c.weights)
+    _, s32 = asyncio.run(one(NET, tmp_path / "f32"))
+    f16, f32 = _probe_weight_bytes(ev), _probe_weight_bytes(events(s32))
+    assert f16 and f32 and sum(f16) < sum(f32)

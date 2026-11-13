@@ -197,5 +197,12 @@ def decode_tensor_set(data: bytes) -> dict[str, torch.Tensor]:
     return out
 
 
+def all_float16(data: bytes) -> bool:
+    """True when every tensor of a set that `decode_tensor_set` accepted travels as wire float16 (a change set)."""
+    hlen = _PREFIX.unpack_from(data, 0)[2]
+    entries = json.loads(data[_PREFIX.size:_PREFIX.size + hlen].decode("utf-8"))["tensors"]
+    return all(e["wire_dtype"] == "float16" for e in entries)
+
+
 def content_id(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
