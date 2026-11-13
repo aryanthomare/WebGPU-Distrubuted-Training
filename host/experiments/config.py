@@ -1,7 +1,8 @@
 """Run configs (TOML). Unknown keys are refused so a typo can't silently fall back to a default."""
 import math
 import tomllib
-from dataclasses import dataclass, fields
+import typing
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 
 
@@ -177,17 +178,55 @@ def load_config(path: Path) -> RunConfig:
             raise ValueError(f"{path}: unknown key {key}")
     assert set(values) <= {f.name for f in fields(RunConfig)}
     cfg = RunConfig(**values)
-    if cfg.model not in MODELS:
-        raise ValueError(f"{path}: unknown model {cfg.model!r} (known: {', '.join(MODELS)})")
     try:
-        make_strategy(cfg)
-        optimizer_spec(cfg)
-        _check_mode(cfg)
-        _check_lr(cfg)
-        _check_stride(cfg)
-        _check_dropout(cfg)
-        _check_held_out(cfg)
-        _check_patience(cfg)
+        check_config(cfg)
     except ValueError as e:
         raise ValueError(f"{path}: {e}") from e
+    return cfg
+
+
+def check_config(cfg: RunConfig) -> None:
+    """The checks a config file gets, for a config built any way; raises ValueError."""
+    from host.coordinator.strategy import make_strategy
+    from host.models import MODELS
+
+    if cfg.model not in MODELS:
+        raise ValueError(f"unknown model {cfg.model!r} (known: {', '.join(MODELS)})")
+    make_strategy(cfg)
+    optimizer_spec(cfg)
+    _check_mode(cfg)
+    _check_lr(cfg)
+    _check_stride(cfg)
+    _check_dropout(cfg)
+    _check_held_out(cfg)
+    _check_patience(cfg)
+
+
+def with_overrides(cfg: RunConfig, pairs: list[str]) -> RunConfig:
+    """cfg with `key=value` pairs applied, then checked like a config file. A value that reads as a TOML number or
+    boolean is one, anything else a string; each must match its field's declared type."""
+    types = {f.name: f.type for f in fields(RunConfig)}
+    changes = {}
+    for pair in pairs:
+        key, eq, text = pair.partition("=")
+        if not eq:
+            raise ValueError(f"override {pair!r}: expected key=value")
+        if key not in types:
+            raise ValueError(f"override {pair!r}: {key} is not a config setting")
+        try:
+            value = tomllib.loads(f"v = {text}")["v"]
+        except tomllib.TOMLDecodeError:
+            value = text
+        if not isinstance(value, (int, float, bool)):
+            value = text
+        allowed = [t for t in typing.get_args(types[key]) or (types[key],) if t is not type(None)]
+        ok = any(type(value) is t or (t is float and type(value) is int) for t in allowed)  # bool is not a number
+        if not ok:
+            raise ValueError(f"override {pair!r}: {key} takes {' or '.join(t.__name__ for t in allowed)}")
+        changes[key] = value
+    cfg = replace(cfg, **changes)
+    try:
+        check_config(cfg)
+    except ValueError as e:
+        raise ValueError(f"with {' '.join(pairs)}: {e}" if pairs else str(e)) from e
     return cfg

@@ -13,7 +13,7 @@ from pathlib import Path
 from host.coordinator.async_engine import make_coordinator
 from host.coordinator.sim import SimDevice
 from host.coordinator.simclock import run_virtual
-from host.experiments.config import RunConfig, load_config
+from host.experiments.config import RunConfig, load_config, with_overrides
 
 # RTX 5080 seconds per training sample at each LAN config's batch size (docs/benchmarks.md)
 MODEL_SECONDS = {"lenet5": 1.70e-3 / 32, "nanogpt-baby": 4.59e-3 / 12}
@@ -83,7 +83,6 @@ def compare_modes(cfg: RunConfig, profile: list[DeviceSpec] | str, runs_root: Pa
 
 def parse_args(argv: list[str] | None = None) -> tuple[RunConfig, list[DeviceSpec], tuple[str, ...], Path]:
     """The CLI's config (with its overrides, checked again), device profile, modes and runs folder."""
-    from host.experiments.config import _check_dropout
     p = argparse.ArgumentParser(prog="python -m host.experiments.compare", description=__doc__.splitlines()[0])
     p.add_argument("config", type=Path)
     p.add_argument("--profile", choices=sorted(PROFILES), default="lan")
@@ -94,6 +93,8 @@ def parse_args(argv: list[str] | None = None) -> tuple[RunConfig, list[DeviceSpe
     p.add_argument("--seed", type=int, help="override the config's seed")
     p.add_argument("--max-rounds", type=int, help="override the config's max_rounds")
     p.add_argument("--dropout", type=float, help="override the config's [train] dropout (nanoGPT models)")
+    p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                   help="override any config setting, e.g. --set server_optimizer=nesterov (repeatable)")
     a = p.parse_args(argv)
     cfg = load_config(a.config)
     modes = tuple(m.strip() for m in a.modes.split(","))
@@ -102,7 +103,7 @@ def parse_args(argv: list[str] | None = None) -> tuple[RunConfig, list[DeviceSpe
     profile = pick_devices(PROFILES[a.profile], a.devices) if a.devices else PROFILES[a.profile]
     overrides = {"target_seconds": a.target_seconds, "seed": a.seed, "max_rounds": a.max_rounds, "dropout": a.dropout}
     cfg = replace(cfg, **{k: v for k, v in overrides.items() if v is not None})
-    _check_dropout(cfg)
+    cfg = with_overrides(cfg, a.set)  # also runs every config check
     return cfg, profile, modes, a.runs
 
 
