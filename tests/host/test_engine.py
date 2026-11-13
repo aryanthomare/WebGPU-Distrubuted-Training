@@ -234,7 +234,8 @@ def test_waits_for_devices_then_runs(tmp_path):
         c = Coordinator(replace(BASE, max_rounds=1), [], tmp_path, wait_for_devices=True,
                         on_state=lambda st, r: states.append(st))
         task = asyncio.create_task(c.run_async())
-        await asyncio.sleep(0.05)
+        while "waiting" not in states:  # setup can take longer than any fixed sleep when the tests run in parallel
+            await asyncio.sleep(0.01)
         c.join(SimDevice("a", .05, 1e-3))
         await asyncio.sleep(0.05)
         assert c.round == 0

@@ -5,6 +5,9 @@ description = "Host side of federated training on browser GPUs: exporter, refere
 requires-python = ">=3.14"
 dependencies = ["torch==2.13.0", "numpy", "aiohttp", "cryptography", "segno"]  # numpy: torch doesn't pull it in; the encoder needs it
 
+[project.optional-dependencies]
+dev = ["pytest", "pytest-xdist"]  # pip install -e ".[dev]"
+
 [build-system]
 requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
@@ -14,3 +17,4 @@ include = ["host*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-n 12"  # parallel (pytest-xdist); -n 0 runs one at a time
