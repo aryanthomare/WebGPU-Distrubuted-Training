@@ -26,11 +26,13 @@ the iPhone picks `reg8`, 16-29% faster there; the RTX and the Mac keep `tiled`).
 `probe_result` (in the run log's `probe` events) and remembers the choice per graph and GPU (IndexedDB).
 LAN, 2026-11-11: sync vs async for LeNet-5 and Baby GPT on Windows + Mac + iPhone (docs/benchmarks.md); devices
 needed can be set from the dashboard.
-Training options: `[train] dropout` (nanoGPT models; didn't help Baby GPT on the LAN), `[train] lr_schedule = "cosine"` (sync), `[data] window_stride = 8` for text models (overlapping
+Training options: `[train] dropout` (nanoGPT models; didn't help Baby GPT on the LAN), `server_optimizer = "nesterov"` (DiLoCo's outer step;
+slower on Baby GPT over the LAN, so Baby GPT keeps `fedavg`, now with 15 s rounds: 1.45 validation ~25% sooner than 5 s), `[train] lr_schedule = "cosine"` (sync), `[data] window_stride = 8` for text models (overlapping
 training windows, last 10% of the text held out); Baby GPT's best is ~1.50 test loss at round ~40, then it overfits.
 `[data] val_fraction` (a validation set that picks the best round, kept as `checkpoints/best.json` and used by
 `sample`; `--final` for the last) and `[rounds] patience` (stop after N rounds without a better validation loss).
-Next: a longer LAN comparison (lower target loss), `nanogpt-char` over the LAN, then smaller weight transfers.
+Variants and `compare` take `key=value` overrides (`lan_series --variants "sync,target_seconds=15"`, `compare --set`).
+Next: smaller weight transfers, then a bigger model (`nanogpt-char` over the LAN).
 Each step is planned in `docs/superpowers/plans/`, built test-first, reviewed, then tested on the Mac.
 **Adding a new feature** (a kernel change, a new option, anything beyond a one-file fix): once the design is approved,
 write the plan with the `superpowers:writing-plans` skill (saved in `docs/superpowers/plans/`), then build it with the

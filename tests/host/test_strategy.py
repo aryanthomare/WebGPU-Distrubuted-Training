@@ -69,6 +69,28 @@ def test_momentum_accumulates():                      # m=1, w=1; then delta=1 a
     assert w["w"].item() == pytest.approx(2.9, rel=1e-6) and s.steps == 2
 
 
+def test_nesterov_looks_ahead():  # m=1, w=0.7*(0.9*1+1)=1.33; then delta=1: m=1.9, w=1.33+0.7*(0.9*1.9+1)=3.227
+    s = opt("nesterov")
+    w = s.combine(g, [r("a", 1.0, 1)])
+    assert w["w"].item() == pytest.approx(1.33, rel=1e-6)
+    w = s.combine(w, [r("a", w["w"].item() + 1.0, 1)])
+    assert w["w"].item() == pytest.approx(3.227, rel=1e-6) and s.steps == 2
+
+
+def test_nesterov_state_round_trip():
+    a = opt("nesterov")
+    w = a.combine(g, [r("a", 1.0, 1)])
+    b = opt("nesterov")
+    b.load_state(a.state(), a.steps)
+    nxt = [r("a", 0.4, 1)]
+    assert torch.equal(a.combine(w, nxt)["w"], b.combine(w, nxt)["w"])
+
+
+def test_nesterov_refuses_adam_keys():
+    with pytest.raises(ValueError, match="server_beta1"):
+        make_strategy(replace(RunConfig(), strategy="fedopt", server_optimizer="nesterov", server_beta1=0.9))
+
+
 @pytest.mark.parametrize("name, v", [("adam", 0.99 * 1e-6 + 0.01), ("yogi", 1e-6 + 0.01)])
 def test_adaptive_first_step(name, v):                # m = 0.1; v from tau^2 = 1e-6
     w = opt(name).combine(g, [r("a", 1.0, 1)])["w"].item()

@@ -323,6 +323,25 @@ def test_fedopt_resume_equals_uninterrupted(tmp_path):
     assert b2.strategy.steps == 4
 
 
+NESTEROV = replace(BASE, strategy="fedopt", server_optimizer="nesterov")
+
+
+def test_nesterov_resume_and_replay_are_exact(tmp_path):
+    from host.experiments.replay import replay
+    cfg = replace(NESTEROV, timing_override=True, max_rounds=4)
+    a = Coordinator(cfg, devices(), tmp_path / "a")
+    a.run()
+    stopper = StoppingDevice("a", 0.05, 1e-3)
+    b1 = Coordinator(cfg, [stopper, SimDevice("b", 0.05, 1e-3)], tmp_path / "b")
+    stopper.coordinator = b1
+    first = b1.run()
+    b2 = Coordinator(cfg, devices(), tmp_path / "b", resume_from=first.run_dir)
+    s = b2.run()
+    assert all(torch.equal(b2.weights[k], a.weights[k]) for k in a.weights)
+    replayed = replay(s.run_dir)
+    assert all(torch.equal(replayed[k], a.weights[k]) for k in a.weights)
+
+
 def test_resume_refuses_changed_server_optimizer(tmp_path):
     s = Coordinator(replace(ADAM, max_rounds=2), devices(), tmp_path).run()
     with pytest.raises(ValueError, match="server_optimizer"):

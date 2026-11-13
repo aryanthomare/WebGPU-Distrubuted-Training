@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from host.experiments.config import RunConfig, load_config, lr_at
+from host.experiments.config import RunConfig, load_config, lr_at, with_overrides
 from host.experiments.runlog import RunLog
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -29,6 +29,36 @@ def test_fedopt_config_loads(tmp_path):
     p.write_text('name = "x"\n[train]\nstrategy = "fedopt"\nserver_optimizer = "adam"\nserver_lr = 0.03\n')
     cfg = load_config(p)
     assert (cfg.strategy, cfg.server_optimizer, cfg.server_lr) == ("fedopt", "adam", 0.03)
+
+
+def test_nesterov_config_takes_diloco_defaults(tmp_path):
+    from host.coordinator.strategy import FedOpt, make_strategy
+    p = tmp_path / "c.toml"
+    p.write_text('name = "x"\n[train]\nstrategy = "fedopt"\nserver_optimizer = "nesterov"\n')
+    s = make_strategy(load_config(p))
+    assert isinstance(s, FedOpt) and (s.lr, s.momentum) == (0.7, 0.9)
+
+
+def test_overrides_parse_numbers_booleans_and_names():
+    cfg = with_overrides(RunConfig(), ["strategy=fedopt", "server_optimizer=nesterov", "target_seconds=15",
+                                       "server_lr=0.5", "timing_override=true"])
+    assert (cfg.strategy, cfg.server_optimizer, cfg.target_seconds, cfg.server_lr, cfg.timing_override) == \
+        ("fedopt", "nesterov", 15, 0.5, True)
+
+
+@pytest.mark.parametrize("pair, word", [
+    ("colour=red", "colour"),                         # not a field
+    ("target_seconds=fast", "target_seconds"),        # Review Focus 1: wrong type
+    ("server_lr=yes", "server_lr"),                   # Review Focus 1: an optional field still has a type
+    ("buffer=abc", "buffer"),
+    ("timing_override=1", "timing_override"),         # a number is not a bool
+    ("max_rounds=1.5", "max_rounds"),
+    ("server_optimizer=lamb", "lamb"),                # the config checks still run
+    ("nonsense", "key=value"),                        # no '='
+])
+def test_bad_overrides_are_refused(pair, word):
+    with pytest.raises(ValueError, match=word):
+        with_overrides(RunConfig(), [pair])
 
 
 def test_bad_fedopt_config_is_refused(tmp_path):
@@ -93,7 +123,8 @@ def test_window_stride_is_checked(tmp_path):
 def test_async_baby_gpt_config_is_the_sync_one_in_async_mode():          # final review I4
     from dataclasses import asdict
     sync, asyn = (asdict(load_config(ROOT / "configs" / f)) for f in ("nanogpt-baby-lan.toml", "nanogpt-baby-lan-async.toml"))
-    assert {k for k in sync if sync[k] != asyn[k]} == {"name", "mode", "buffer"}
+    # target_seconds: sync rounds became 15 s on the LAN series (2026-11-13); async jobs weren't measured, so stay 5 s
+    assert {k for k in sync if sync[k] != asyn[k]} == {"name", "mode", "buffer", "target_seconds"}
 
 
 def test_val_fraction_is_checked(tmp_path):

@@ -49,3 +49,14 @@ def test_cli_dropout_reaches_the_config_and_is_checked(tmp_path):
     assert cfg.dropout == 0.1 and modes == ("sync",) and [d.name for d in profile] == ["rtx5080", "iphone"]
     with pytest.raises(ValueError, match="dropout"):
         parse_args([str(root / "spiral-lan.toml"), "--dropout", "0.1"])
+
+
+def test_cli_set_overrides(tmp_path):
+    from pathlib import Path
+    from host.experiments.compare import parse_args
+    root = Path(__file__).resolve().parents[2] / "configs"
+    cfg, *_ = parse_args([str(root / "nanogpt-baby-lan.toml"), "--set", "strategy=fedopt",
+                          "--set", "server_optimizer=nesterov"])
+    assert (cfg.strategy, cfg.server_optimizer) == ("fedopt", "nesterov")
+    with pytest.raises(ValueError, match="lamb"):
+        parse_args([str(root / "nanogpt-baby-lan.toml"), "--set", "strategy=fedopt", "--set", "server_optimizer=lamb"])
