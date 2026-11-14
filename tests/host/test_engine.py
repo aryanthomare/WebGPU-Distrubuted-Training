@@ -635,10 +635,11 @@ def test_float16_resume_and_fedopt_replay_exactly(tmp_path):
     assert all(torch.equal(replayed[k], a.weights[k]) for k in a.weights)
 
 
-def test_resume_refuses_a_changed_weights_setting(tmp_path):  # Review Focus 4
-    s = Coordinator(replace(F16, max_rounds=2), devices(), tmp_path).run()
+@pytest.mark.parametrize("was, now", [(F16, BASE), (BASE, F16)], ids=["float16 -> float32", "float32 -> float16"])
+def test_resume_refuses_a_changed_weights_setting(tmp_path, was, now):  # Review Focus 4; final review, Minor 5
+    s = Coordinator(replace(was, max_rounds=2), devices(), tmp_path).run()
     with pytest.raises(ValueError, match="weights"):
-        Coordinator(replace(BASE, max_rounds=4), devices(), tmp_path, resume_from=s.run_dir)
+        Coordinator(replace(now, max_rounds=4), devices(), tmp_path, resume_from=s.run_dir)
 
 
 def test_weights_too_big_for_float16_are_refused(tmp_path, monkeypatch):

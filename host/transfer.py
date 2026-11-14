@@ -7,7 +7,7 @@ import numpy as np
 import torch
 
 F16_MAX = 65504.0
-SCALE_EXP_LIMIT = 255  # |scale_exp| the decoder accepts; real scales lie in [-114, 163]
+SCALE_EXP_LIMIT = 255  # |scale_exp| the decoder accepts; real scales lie in [-113, 163]
 
 
 def _decompose(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:

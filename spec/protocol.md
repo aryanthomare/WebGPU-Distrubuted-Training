@@ -90,9 +90,12 @@ earlier load (`remembered: true`). Absent for a graph with no matmuls. The host 
 The host times `probe` sent → `probe_result` received. Together with the previous round's chunk timing, this fits
 "round time = fixed cost + per-sample cost × samples" and sizes the chunk ([assumptions.md](../docs/assumptions.md)).
 
-**`job`** (host → device)
+**`job`** (host → device), in a float32 run:
 ```json
 {"type": "job", "round": 12, "chunk_ids": ["f9…", "0b…"], "steps": 40, "hyper": {"lr": 0.1}}
+```
+and in a float16 run (protocol 4):
+```json
 {"type": "job", "round": 12, "chunk_ids": ["f9…", "0b…"], "steps": 40, "hyper": {"lr": 0.1}, "result_kind": "change"}
 ```
 `result_kind` (protocol 4) is absent in a float32 run: the device uploads its final weights. It is `"change"` in a
@@ -187,9 +190,12 @@ The run log's events (`job_start`, `apply`, ...) are not part of the protocol.
 | `413` | bigger than the expected weights size + 10% |
 | `422` | not a valid tensor set, or (a weights upload) its tensors don't match the graph's params |
 
-A change upload (protocol 4) is checked when its `result` arrives: it must be wire float16, with exactly the graph's
-params, each in its shape. One that is not (also a float32 set, or non-finite float16 data, which does not decode)
-drops the device from the round like any other error; the run goes on.
+A change upload (protocol 4) whose float16 data is non-finite (infinity or NaN patterns) does not decode: the upload
+is answered `422`. The device reports nothing to the host (its page shows the refused upload) and sends no `result`,
+so the host drops it from the round at the round's deadline (async: the job's), like any device that misses it.
+A change that decodes is stored and checked when its `result` arrives: it must be wire float16, with exactly the
+graph's params, each in its shape. One that is not (a float32 set, say) drops the device from the round then. Either
+way the run goes on.
 
 Rejected uploads are logged as events.
 

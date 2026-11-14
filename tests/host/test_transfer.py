@@ -155,7 +155,8 @@ def test_vectors_hold_the_spec_values():
     assert got[(0, f(65504.0))] == 0x7BFF and got[(0, f(-0.0))] == 0x8000
     assert got[(0, f(2**-24))] == 1 and got[(0, f(-(2**-24)))] == 0x8001
     assert {c["s"] for c in doc["cases"]} >= {0, 20, -3}
-    assert [e["s"] for e in doc["scale"]][:1] == [0]
+    # hand-checked against the spec rule (max |x| * 2^s in [2^14, 2^15)): a scale_exp bug can't rewrite them
+    assert [e["s"] for e in doc["scale"]] == [0, 0, 0, -1, 163, 38, -113]
     for c in doc["cases"]:
         x = np.array(c["x"], np.uint32).view(np.float32)
         assert list(f16_bits(x, c["s"])) == c["bits"]
