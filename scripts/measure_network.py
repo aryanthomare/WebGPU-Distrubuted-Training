@@ -1,16 +1,26 @@
 """Bytes one job moves over the network, before and after the lossless measures of the network design
 (docs/superpowers/specs/2026-11-10-network-design.md): byte-shuffled float tensors and zstd.
 
-python -m scripts.measure_network <model> <batch> <steps>      e.g. nanogpt-baby 12 200
+python -m scripts.measure_network <model> <batch> <steps> [--weights float16] [--config <toml>]
+e.g. nanogpt-baby 12 200
+
+--weights float16: weights down as float16 (start_weights, encode_tensor_set(half=True)), results up as
+encode_change of a real trained - start (M3 runs the job's chunk from start). Uploads are not compressed today, so the
+raw size is the one that counts; the zstd size is what a browser that compressed them would send.
+--config: take the optimizer and lr (and data windows) from a run config, so the change is a real one; without it the
+default RunConfig (SGD, lr 0.1) trains the chunk.
 """
 import sys
 from dataclasses import replace
+from pathlib import Path
 
 from host.coordinator.engine import build_run
 from host.coordinator.netdevice import split_chunk
 from host.coordinator.store import compress_if_smaller, gzip_if_smaller
-from host.encoding import encode_tensor_set
-from host.experiments.config import RunConfig
+from host.encoding import encode_change, encode_tensor_set
+from host.experiments.config import RunConfig, load_config
+from host.interp import run_chunk
+from host.transfer import start_weights
 
 
 def before(data: bytes) -> int:
@@ -24,12 +34,31 @@ def after(data: bytes) -> int:
     return len(zst or gz or data)
 
 
-def measure(model: str, batch: int, steps: int) -> dict:
-    setup = build_run(replace(RunConfig(), model=model, batch_size=batch))
+def measure(model: str, batch: int, steps: int, weights: str = "float32", config: str | None = None) -> dict:
+    if weights not in ("float32", "float16"):
+        raise ValueError(f"weights must be float32 or float16, not {weights!r}")
+    cfg = replace(load_config(Path(config)) if config else RunConfig(), model=model, batch_size=batch)
+    setup = build_run(cfg)
     idx = setup.train_idx[:batch * steps]
     idx = idx[:len(idx) // batch * batch]  # a small dataset may have fewer rows than asked for
     chunk = {"x": setup.x[idx], "y": setup.y[idx]}
     parts = split_chunk(chunk, batch)
+    if weights == "float16":
+        start = start_weights(setup.weights)  # what a device downloads and trains from
+        down = {**start, **setup.consts}
+        trained, _ = run_chunk(setup.ir, down, chunk, {"lr": cfg.lr})  # the job's chunk with M3, from start
+        up = encode_change({k: trained[k] - start[k] for k in start})
+        return {
+            "steps": len(idx) // batch,
+            "weights_raw": len(encode_tensor_set(down, half=True)),
+            "weights_before": before(encode_tensor_set(down, half=True)),
+            "weights_after": after(encode_tensor_set(down, shuffle=True, half=True)),
+            "chunk_raw": sum(len(encode_tensor_set(p)) for p in parts),
+            "chunk_before": sum(before(encode_tensor_set(p)) for p in parts),
+            "chunk_after": sum(after(encode_tensor_set(p, shuffle=True)) for p in parts),
+            "upload": len(up),  # raw: uploads are not compressed today
+            "upload_zstd": after(up),  # what a browser that compressed them would send
+        }
     weights = {**setup.weights, **setup.consts}
     return {
         "steps": len(idx) // batch,
@@ -44,14 +73,25 @@ def measure(model: str, batch: int, steps: int) -> dict:
 
 
 if __name__ == "__main__":
-    model, batch, steps = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-    m = measure(model, batch, steps)
+    args = sys.argv[1:]
+    opts = {}
+    for flag in ("--weights", "--config"):
+        if flag in args:
+            k = args.index(flag)
+            opts[flag[2:]] = args[k + 1]
+            del args[k:k + 2]
+    model, batch, steps = args[0], int(args[1]), int(args[2])
+    half = opts.get("weights", "float32") == "float16"
+    m = measure(model, batch, steps, **opts)
     mb = lambda n: f"{n / 1e6:8.3f} MB"  # noqa: E731
-    print(f"{model}, batch {batch}, one job of {m['steps']} steps")
+    print(f"{model}, batch {batch}, one job of {m['steps']} steps" + (", weights float16" if half else ""))
     for what in ("weights", "chunk"):
         print(f"  {what:<8} raw {mb(m[what + '_raw'])}   before {mb(m[what + '_before'])}   after {mb(m[what + '_after'])}"
               f"   ({m[what + '_after'] / m[what + '_before']:.1%} of before)")
-    print(f"  upload   {mb(m['upload'])} (unchanged)")
+    if half:
+        print(f"  upload   {mb(m['upload'])} raw (counts: uploads are not compressed)   zstd would give {mb(m['upload_zstd'])}")
+    else:
+        print(f"  upload   {mb(m['upload'])} (unchanged)")
     old = m["weights_before"] + m["chunk_before"] + m["upload"]
     new = m["weights_after"] + m["chunk_after"] + m["upload"]
     hit = m["chunk_after"] + m["upload"]
