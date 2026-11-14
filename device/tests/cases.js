@@ -504,3 +504,297 @@ export async function idbStoreCase() {
   await none.set('x', { kernel: 'reg8' });
   return { missing, back, blocked: await none.get('x') };
 }
+
+// ---- float16 transfers (device/transfer.js, spec/encoding.md "Float16") ----
+
+const json = async (path) => (await fetch(path)).json();
+const f32Bits = (values) => Array.from(new Uint32Array(Float32Array.from(values).buffer));
+
+/** GPU buffers holding `data` (a typed array), STORAGE | COPY_SRC | COPY_DST, padded to whole words. */
+function gpuBuffer(device, data) {
+  const size = Math.max(4, Math.ceil(data.byteLength / 4) * 4);
+  const buf = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+  if (data.byteLength) {
+    const padded = new Uint8Array(size);
+    padded.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+    device.queue.writeBuffer(buf, 0, padded);
+  }
+  return buf;
+}
+
+async function readBuffer(device, buf, bytes) {
+  const read = device.createBuffer({ size: Math.max(4, bytes), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+  const enc = device.createCommandEncoder();
+  enc.copyBufferToBuffer(buf, 0, read, 0, Math.max(4, bytes));
+  device.queue.submit([enc.finish()]);
+  await read.mapAsync(GPUMapMode.READ);
+  const out = read.getMappedRange().slice(0, bytes);
+  read.unmap();
+  read.destroy();
+  return out;
+}
+
+/** decodeF16 of float16 bits on the GPU: the float32 bits. */
+async function gpuDecode(device, bits) {
+  const { decodeF16 } = await import('../transfer.js');
+  const src = gpuBuffer(device, Uint16Array.from(bits)), dst = gpuBuffer(device, new Uint32Array(bits.length));
+  try {
+    decodeF16(device, src, dst, bits.length);
+    return Array.from(new Uint32Array(await readBuffer(device, dst, bits.length * 4)));
+  } finally { src.destroy(); dst.destroy(); }
+}
+
+/** encodeChanges of float32 (trained, start) given as bits: Map name -> { data, scaleExp }. */
+async function gpuChanges(device, tensors) {
+  const { encodeChanges } = await import('../transfer.js');
+  const bufs = tensors.map((t) => [gpuBuffer(device, Uint32Array.from(t.trained)), gpuBuffer(device, Uint32Array.from(t.start))]);
+  try {
+    return await encodeChanges(device, tensors.map((t, k) => ({ name: t.name, trained: bufs[k][0], start: bufs[k][1], n: t.trained.length })));
+  } finally { for (const [a, b] of bufs) { a.destroy(); b.destroy(); } }
+}
+
+function sameList(got, want, label, out) {
+  if (got.length !== want.length) { out.push(`${label}: length ${got.length} != ${want.length}`); return; }
+  const i = want.findIndex((w, k) => got[k] !== w);
+  if (i >= 0) out.push(`${label}[${i}]: got ${got[i]}, want ${want[i]}`);
+}
+
+/**
+ * fixtures/transfer/f16_vectors.json through the GPU: each case's rounding (raw float32 bits, its s), each scale
+ * entry's s, and decoding each case's bits (against encoding.js float16Values, which is exact). For phones too
+ * (a bench `call` job). Returns { checked, mismatches } (empty when every bit matches).
+ */
+export async function transferVectors() {
+  const { roundF16 } = await import('../transfer.js');
+  const { float16Values } = await import('../encoding.js');
+  const device = await getDevice();
+  const doc = await json('/fixtures/transfer/f16_vectors.json');
+  const mismatches = [];
+  let checked = 0;
+  const rounded = await roundF16(device, doc.cases.map((c) => Uint32Array.from(c.x)), doc.cases.map((c) => c.s));
+  doc.cases.forEach((c, k) => { sameList(Array.from(rounded.bits[k]), c.bits, `case ${k} (s = ${c.s}) bits`, mismatches); checked += c.bits.length; });
+  const scaled = await roundF16(device, doc.scale.map((e) => Uint32Array.from(e.x)));
+  doc.scale.forEach((e, k) => { if (scaled.scales[k] !== e.s) mismatches.push(`scale ${k}: got ${scaled.scales[k]}, want ${e.s}`); checked++; });
+  for (const [k, c] of doc.cases.entries()) {
+    sameList(await gpuDecode(device, c.bits), f32Bits(float16Values(Uint16Array.from(c.bits))), `case ${k} decoded`, mismatches);
+    checked += c.bits.length;
+  }
+  return { checked, mismatches };
+}
+
+/**
+ * Odd and even sizes (fixtures/transfer/sizes.json, written by the host): 'decode' (1, 2, 3, 1,025 values against
+ * host f16_values), 'encode' (changes of 1, 3, 1,025 values and an unchanged tensor, in one encodeChanges call,
+ * against host f16_bits and scale_exp), or 'big' (4,194,305 values, past one row of workgroups, against
+ * float16Values and the JS reference rounding). Returns { sizes, mismatches }.
+ */
+export async function transferSizes(kind) {
+  const device = await getDevice();
+  const doc = await json('/fixtures/transfer/sizes.json');
+  const mismatches = [];
+  if (kind === 'decode') {
+    for (const [k, d] of doc.decode.entries()) sameList(await gpuDecode(device, d.bits), d.values, `decode ${k}`, mismatches);
+    return { sizes: doc.decode.map((d) => d.bits.length), mismatches };
+  }
+  if (kind === 'encode') {
+    const got = await gpuChanges(device, doc.encode.map((e, k) => ({ ...e, name: `t${k}` })));
+    doc.encode.forEach((e, k) => {
+      const c = got.get(`t${k}`);
+      if (c.scaleExp !== e.s) mismatches.push(`t${k}: scale ${c.scaleExp}, want ${e.s}`);
+      sameList(Array.from(c.data), e.bits, `t${k} bits`, mismatches);
+    });
+    return { sizes: doc.encode.map((e) => e.bits.length), mismatches };
+  }
+  if (kind === 'big') {
+    const { float16Values } = await import('../encoding.js');
+    const { f16BitsRef } = await import('./compare.js');
+    const n = 64 * 65535 + 1;
+    let seed = 7;
+    const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed; };
+    const bits = Uint16Array.from({ length: n }, () => { const b = rand() >>> 16; return (b & 0x7c00) === 0x7c00 ? b & 0xbfff : b; });
+    const want = f32Bits(float16Values(bits));
+    const got = await gpuDecode(device, bits);
+    if (got.length !== n || got.some((g, i) => g !== want[i])) mismatches.push(`big decode: first difference at ${got.findIndex((g, i) => g !== want[i])}`);
+    const start = Uint32Array.from(want), trained = new Uint32Array(n);
+    const startF = new Float32Array(start.buffer), trainedF = new Float32Array(trained.buffer);
+    for (let i = 0; i < n; i++) trainedF[i] = startF[i] + ((rand() / 2 ** 32) - 0.5) * 1e-3;
+    const diff = new Float32Array(n);
+    for (let i = 0; i < n; i++) diff[i] = trainedF[i] - startF[i]; // float32 subtraction, as on the GPU
+    const c = (await gpuChanges(device, [{ name: 'big', trained, start }])).get('big');
+    let top = 0;
+    for (const v of diff) top = Math.max(top, Math.abs(v));
+    const s = top ? 14 - Math.floor(Math.log2(top)) : 0;
+    if (c.scaleExp !== s) mismatches.push(`big encode: scale ${c.scaleExp}, want ${s}`);
+    const diffBits = new Uint32Array(diff.buffer);
+    const i = diffBits.findIndex((u, k) => f16BitsRef(u, s) !== c.data[k]);
+    if (c.data.length !== n || i >= 0) mismatches.push(`big encode: first difference at ${i}`);
+    return { sizes: [n], mismatches };
+  }
+  throw new Error(`unknown transferSizes kind ${kind}`);
+}
+
+/** encodeChanges on changes it must refuse: { kind: { code, message } }, plus `fine` for a finite one. */
+export async function transferNonFinite() {
+  const device = await getDevice();
+  const bits = (values) => f32Bits(values);
+  const tries = {
+    // trained - start cannot overflow (start is a float16 value, at most 65,504): non-finite means a diverged device
+    nan: { trained: bits([1, NaN, 2]), start: bits([1, 1, 1]) },
+    inf: { trained: bits([Infinity, 0]), start: bits([0, 0]) },
+    '-inf': { trained: bits([0.5, -Infinity]), start: bits([0.5, 65504]) },
+    beyond: { trained: bits([3.4028234663852886e38, 1]), start: bits([0, 0]) }, // rounds to 2^15 at s = -113: 2^128
+    fine: { trained: bits([3e38, 1]), start: bits([0, 0]) },
+  };
+  const out = {};
+  for (const [kind, t] of Object.entries(tries)) {
+    try { await gpuChanges(device, [{ name: 'other', trained: bits([1]), start: bits([0]) }, { name: 'w', ...t }]); out[kind] = 'no error'; } catch (e) { out[kind] = { code: e.code, message: e.message }; }
+  }
+  return out;
+}
+
+/**
+ * Decode and encode time for a model's params (median of 5, ms): `fixture` is a fixtures/ir name or a graph path
+ * (e.g. 'fixtures/bench/nanogpt-baby_b12.json'); random float16 weights of its param shapes. decodeMs: upload the
+ * float16 words and decode them (as setWeights does); encodeMs: encodeChanges of every param (one readback);
+ * jsDecodeMs: decodeTensorSet of the float16 set on the CPU (its checks). For bench `call` jobs on phones.
+ */
+export async function transferTiming(fixture) {
+  const { decodeF16, encodeChanges } = await import('../transfer.js');
+  const { decodeTensorSet: decode, encodeTensorSet, float16Values } = await import('../encoding.js');
+  const { median } = await import('../autotune.js');
+  const ir = await json(fixture.endsWith('.json') ? `/${fixture}` : `/fixtures/ir/${fixture}/graph.json`);
+  const device = await getDevice();
+  const params = ir.inputs.filter((i) => i.role === 'param');
+  let seed = 3;
+  const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed; };
+  const sets = new Map(params.map((p) => {
+    const n = p.shape.reduce((a, b) => a * b, 1);
+    return [p.state_dict, { dtype: 'float32', wire: 'float16', shape: p.shape, data: Uint16Array.from({ length: n }, () => (rand() >>> 16) & 0xb7ff), scaleExp: 0 }];
+  }));
+  const bufs = params.map((p) => {
+    const t = sets.get(p.state_dict), start = float16Values(t.data), trained = start.map((v) => v + ((rand() / 2 ** 32) - 0.5) * 1e-3);
+    return { name: p.state_dict, n: t.data.length, words: t.data, start: gpuBuffer(device, start), trained: gpuBuffer(device, trained) };
+  });
+  const bytes = encodeTensorSet(sets);
+  const decodeRuns = [], encodeRuns = [], jsRuns = [];
+  try {
+    for (let rep = 0; rep < 5; rep++) {
+      let t0 = performance.now();
+      for (const b of bufs) {
+        if (!b.n) continue;
+        const src = gpuBuffer(device, b.words);
+        decodeF16(device, src, b.start, b.n);
+        src.destroy();
+      }
+      await device.queue.onSubmittedWorkDone();
+      decodeRuns.push(performance.now() - t0);
+      t0 = performance.now();
+      await encodeChanges(device, bufs);
+      encodeRuns.push(performance.now() - t0);
+      t0 = performance.now();
+      decode(bytes);
+      jsRuns.push(performance.now() - t0);
+    }
+  } finally { for (const b of bufs) { b.start.destroy(); b.trained.destroy(); } }
+  return { params: params.length, values: bufs.reduce((a, b) => a + b.n, 0), decodeMs: median(decodeRuns), encodeMs: median(encodeRuns),
+    jsDecodeMs: median(jsRuns), runs: { decode: decodeRuns, encode: encodeRuns, jsDecode: jsRuns } };
+}
+
+/**
+ * Fault injection on a shared GPU device (restore() undoes it): `oom` = how many coming out-of-memory error scopes
+ * report an (injected) out-of-memory error; `badBuffer` = how many coming createBuffer calls make an invalid buffer
+ * (a size beyond maxBufferSize: a real validation error).
+ */
+function injectFaults(device) {
+  const push = device.pushErrorScope.bind(device), pop = device.popErrorScope.bind(device), create = device.createBuffer.bind(device);
+  const scopes = [];
+  const fault = { oom: 0, badBuffer: 0, restore: () => { for (const k of ['pushErrorScope', 'popErrorScope', 'createBuffer']) delete device[k]; } };
+  device.pushErrorScope = (filter) => { scopes.push(filter); push(filter); };
+  device.popErrorScope = async () => {
+    const filter = scopes.pop(), error = await pop();
+    if (filter === 'out-of-memory' && fault.oom > 0) { fault.oom--; return error ?? { message: 'injected out of memory' }; }
+    return error;
+  };
+  device.createBuffer = (d) => {
+    if (fault.badBuffer > 0) { fault.badBuffer--; return create({ ...d, size: device.limits.maxBufferSize + 4 }); }
+    return create(d);
+  };
+  return fault;
+}
+
+/**
+ * GPU errors in setWeights (final review, Important 2), on the spiral MLP with float16 weights: an out-of-memory
+ * error on the first float16 set (start buffers and decodes) rejects with a RangeError and leaves no start buffers;
+ * a clean retry sets the weights exactly and trains; an invalid decode source rejects with a validation error, and a
+ * caller that did not await setWeights gets that error from runChunk instead of training on stale contents.
+ */
+export async function setWeightsGpuErrorScenario() {
+  const { loadGraph } = await import('../runtime.js');
+  const { float16Values } = await import('../encoding.js');
+  const { ir, expected, sets } = await loadSpiralFixture();
+  const start = decodeTensorSet(await (await fetch('/fixtures/transfer/spiral_start.wgts')).arrayBuffer());
+  const device = await getDevice();
+  const rt = await loadGraph(device, ir, { matmul: 'tiled' });
+  const fault = injectFaults(device);
+  const caught = async (fn) => { try { await fn(); return 'no error'; } catch (e) { return `${e.name}: ${e.message}`; } };
+  const out = {};
+  try {
+    fault.oom = 1;
+    out.oom = await caught(() => rt.setWeights(start));
+    out.startAfterOom = rt.start === null;
+    out.retry = await caught(() => rt.setWeights(start));
+    out.mismatches = [];
+    for (const [name, t] of await rt.readWeights()) {
+      sameList(f32Bits(t.data), f32Bits(float16Values(start.get(name).data)), `start ${name}`, out.mismatches);
+    }
+    await rt.runChunk(sets.probe, { lr: expected.lr });
+    out.changes = (await rt.readChanges()).size;
+    fault.badBuffer = 1;
+    const set = rt.setWeights(start); // not awaited
+    Promise.resolve(set).catch(() => {});
+    out.staleRun = await caught(() => rt.runChunk(sets.probe, { lr: expected.lr }));
+    out.validation = await caught(() => set);
+  } finally { fault.restore(); rt.destroy(); }
+  return out;
+}
+
+/**
+ * The spiral MLP in a float16 run: set the host's float16 start weights (fixtures/transfer/spiral_start.wgts), check
+ * readWeights gives them exactly, run probe + chunk, readChanges, and compare with M3's change from the same start
+ * (spiral_change.wgts): err = ||gpu - m3|| / ||m3|| over all params (round_tolerance's measure on a change).
+ * Also the errors for readChanges before any float16 set (noStart) and float16 weights with a scale (scaled).
+ */
+export async function runtimeChangeScenario() {
+  const { loadGraph } = await import('../runtime.js');
+  const { float16Values } = await import('../encoding.js');
+  const { ir, expected, sets } = await loadSpiralFixture();
+  const start = decodeTensorSet(await (await fetch('/fixtures/transfer/spiral_start.wgts')).arrayBuffer());
+  const ref = decodeTensorSet(await (await fetch('/fixtures/transfer/spiral_change.wgts')).arrayBuffer());
+  const mismatches = [];
+  const rt = await loadGraph(await getDevice(), ir, { matmul: 'tiled' });
+  let result;
+  try {
+    let noStart;
+    rt.setWeights(sets.weights);
+    try { await rt.readChanges(); noStart = 'no error'; } catch (e) { noStart = e.message; }
+    let scaled;
+    const w = new Map(start);
+    w.set('2.bias', { ...start.get('2.bias'), scaleExp: 3 });
+    try { rt.setWeights(w); scaled = 'no error'; } catch (e) { scaled = e.message; }
+    rt.setWeights(start);
+    for (const [name, t] of await rt.readWeights()) {
+      sameList(f32Bits(t.data), f32Bits(float16Values(start.get(name).data)), `start ${name}`, mismatches);
+    }
+    await rt.runChunk(sets.probe, { lr: expected.lr });
+    await rt.runChunk(sets.chunk, { lr: expected.lr });
+    const changes = await rt.readChanges();
+    let num = 0, den = 0;
+    for (const [name, c] of changes) {
+      const got = float16Values(c.data, c.scaleExp), want = float16Values(ref.get(name).data, ref.get(name).scaleExp);
+      if (JSON.stringify(c.shape) !== JSON.stringify(ref.get(name).shape)) mismatches.push(`${name}: shape ${c.shape}`);
+      for (let i = 0; i < want.length; i++) { num += (got[i] - want[i]) ** 2; den += want[i] ** 2; }
+    }
+    result = { mismatches, keys: [...changes.keys()], wires: [...changes.values()].map((c) => c.wire), err: Math.sqrt(num / den), noStart, scaled };
+  } finally { rt.destroy(); }
+  return result;
+}

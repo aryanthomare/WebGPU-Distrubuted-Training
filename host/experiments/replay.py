@@ -12,6 +12,7 @@ from host.coordinator.async_engine import staleness_weight
 from host.coordinator.verify import _round, rel_err, round_err
 from host.experiments.config import RunConfig, lr_at
 from host.experiments.runlog import load_optimizer, load_samples
+from host.transfer import sim_change, start_weights as f16_start
 
 
 def _config(run_dir: Path) -> RunConfig:
@@ -36,18 +37,27 @@ def _async_log(run_dir: Path) -> tuple[dict[int, dict], list[dict]]:
     return jobs, applies
 
 
-def _apply_one(setup, strategy, hyper, jobs: dict, a: dict, g: dict, start_of) -> dict:
+def _device_round(setup, half: bool, weights: dict, probe: dict, chunk: dict, hyper: dict):
+    """A device's round from the master `weights`, as the engines run it: (trained params, the change or None in
+    float32 runs, losses). In float16 runs it starts from float16-rounded weights and its change goes through
+    float16 (sim_change), as a device's upload does."""
+    start = f16_start(weights) if half else weights
+    trained, probe_losses, losses = _round(setup.ir, {**start, **setup.consts}, probe, chunk, hyper)
+    return trained, sim_change(trained, start) if half else None, probe_losses + losses
+
+
+def _apply_one(setup, strategy, hyper, jobs: dict, a: dict, g: dict, start_of, half: bool) -> dict:
     """One logged update: each job re-run with M3 from its start version, scaled by its staleness, combined."""
     batch = lambda idx: {"x": setup.x[torch.tensor(idx)], "y": setup.y[torch.tensor(idx)]}  # noqa: E731
     results = []
     for j in a["jobs"]:
         start = start_of(j["version"])
         seeded = {**hyper, "seed": jobs[j["job"]]["seed"]} if "seed" in jobs[j["job"]] else hyper
-        w_dev, probe_losses, losses = _round(setup.ir, {**start, **setup.consts}, batch(jobs[j["job"]]["probe"]),
-                                             batch(jobs[j["job"]]["job"]), seeded)
+        w_dev, change, losses = _device_round(setup, half, start, batch(jobs[j["job"]]["probe"]),
+                                              batch(jobs[j["job"]]["job"]), seeded)
         w = staleness_weight(j["staleness"])
-        results.append(Result(j["device"], {k: g[k] + w * (w_dev[k] - start[k]) for k in g},
-                              len(jobs[j["job"]]["probe"]) + len(jobs[j["job"]]["job"]), probe_losses + losses))
+        moved = {k: g[k] + w * (w_dev[k] - start[k] if change is None else change[k]) for k in g}
+        results.append(Result(j["device"], moved, len(jobs[j["job"]]["probe"]) + len(jobs[j["job"]]["job"]), losses))
     return strategy.combine(g, results)
 
 
@@ -63,7 +73,7 @@ def replay_async(run_dir: Path, upto: int | None = None) -> dict[str, torch.Tens
             last_use[j["version"]] = i
     versions, weights = {0: setup.weights}, setup.weights
     for i, a in enumerate(applies):
-        weights = _apply_one(setup, strategy, hyper, jobs, a, weights, versions.__getitem__)
+        weights = _apply_one(setup, strategy, hyper, jobs, a, weights, versions.__getitem__, cfg.weights == "float16")
         if a["round"] in last_use:  # a later job starts from this version
             versions[a["round"]] = weights
         for v in [v for v, last in last_use.items() if last == i]:
@@ -85,7 +95,7 @@ def _compare_async(run_dir: Path, ckpts: dict, load, opt_state) -> dict:
             strategy = make_strategy(cfg)
             if r > 1:
                 strategy.load_state(*opt_state(r - 1))
-            ref = _apply_one(setup, strategy, hyper, jobs, a, get(r - 1), get)
+            ref = _apply_one(setup, strategy, hyper, jobs, a, get(r - 1), get, cfg.weights == "float16")
             per_round[str(r)] = round_err(load(r), ref, get(r - 1))
     last = max(ckpts)
     return {"max_rel_err": rel_err(load(last), replay_async(run_dir, upto=last)), "round": last, "per_round": per_round}
@@ -130,8 +140,10 @@ def replay(run_dir: Path, upto: int | None = None, start_round: int = 0,
             if not d.get("done"):
                 continue  # dropped: not in this round's average
             seeded = {**hyper, "seed": d["seed"]} if "seed" in d else hyper
-            w, probe_losses, losses = _round(setup.ir, {**weights, **setup.consts}, batch(d["probe"]), batch(d["job"]), seeded)
-            results.append(Result(did, w, len(d["probe"]) + len(d["job"]), probe_losses + losses))
+            w, change, losses = _device_round(setup, cfg.weights == "float16", weights, batch(d["probe"]),
+                                              batch(d["job"]), seeded)
+            moved = w if change is None else {k: weights[k] + change[k] for k in weights}
+            results.append(Result(did, moved, len(d["probe"]) + len(d["job"]), losses))
         weights = strategy.combine(weights, results)
     return weights
 

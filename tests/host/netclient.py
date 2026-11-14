@@ -7,16 +7,18 @@ import json
 
 import aiohttp
 
-from host.encoding import decode_tensor_set, encode_tensor_set
+from host.encoding import decode_tensor_set, encode_change, encode_tensor_set
 from host.interp import run_chunk
 
 
 class NetClient:
     def __init__(self, base_url: str, device_id: str, ssl=True, name: str | None = None, stay: bool = False,
-                 encodings: str = "gzip", cache_bytes: int = 0, matmul: dict | None = None):
+                 encodings: str = "gzip", cache_bytes: int = 0, matmul: dict | None = None, diverge: int | None = None):
         """stay: keep the connection after run_state done (the host may start another run).
         encodings: the Accept-Encoding this device sends (on the WebSocket handshake and on downloads)."""
         self.encodings = encodings
+        self.diverge = diverge  # the round in which it reports non_finite instead of a result (protocol 4)
+        self.start = None  # the params its latest probe started from (a change upload is trained - start)
         self.matmul = matmul  # sent in probe_result when set (spec/protocol.md)
         self.cache_bytes = cache_bytes  # the weights-cache budget it reports (spec/protocol.md, "Weights cache")
         self._cached = (None, None)  # (weights_id, weights)
@@ -34,7 +36,7 @@ class NetClient:
         self.stay = stay
 
     def hello(self) -> dict:
-        return {"type": "hello", "role": "device", "protocol": 3, "device_id": self.device_id, "name": self.name,
+        return {"type": "hello", "role": "device", "protocol": 4, "device_id": self.device_id, "name": self.name,
                 "gpu": {"vendor": "python", "architecture": "m3", "description": "reference interpreter",
                         "is_fallback": False},
                 "limits": {"max_buffer_size": 2**31, "max_storage_buffer_binding_size": 2**31},
@@ -106,6 +108,8 @@ class NetClient:
             self._cached = (msg["weights_id"], weights) if len(raw) <= self.cache_bytes else (None, None)
         batch = decode_tensor_set(await self.take(msg["batch_id"]))
         self._probed = msg["round"]
+        self.start = {k: v for k, v in weights.items() if any(
+            i["role"] == "param" and i["state_dict"] == k for i in self.ir["inputs"])}
         self.weights, losses = run_chunk(self.ir, weights, batch, msg["hyper"])
         self.probe_rows = next(iter(batch.values())).shape[0]
         await self.ws.send_json({"type": "probe_result", "round": msg["round"], "gpu_ms": 0.0, "loss": losses[0],
@@ -118,7 +122,13 @@ class NetClient:
             self.weights, part_losses = run_chunk(self.ir, self.weights, part, msg["hyper"])
             losses += part_losses
             rows += next(iter(part.values())).shape[0]
-        status, body = await self.post_upload(msg["round"], encode_tensor_set(self.weights))
+        if msg["round"] == self.diverge:  # training blew up: say so instead of uploading (protocol.md, `non_finite`)
+            await self.ws.send_json({"type": "error", "code": "non_finite", "round": msg["round"],
+                                     "message": "the weights or their change are not finite"})
+            return
+        upload = encode_change({k: self.weights[k] - self.start[k] for k in self.start}) \
+            if msg.get("result_kind") == "change" else encode_tensor_set(self.weights)
+        status, body = await self.post_upload(msg["round"], upload)
         if status != 200:  # refused (a force stop or a missed deadline): the host no longer wants it, as agent.js
             return
         await self.ws.send_json({"type": "result", "round": msg["round"], "weights_id": body["id"],

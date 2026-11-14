@@ -1,6 +1,6 @@
 # Protocol spec
 
-**Status:** draft v0 (protocol 3). **Host side:** M7 Coordinator (Python). **Device side:** M8 Device agent (JS).
+**Status:** draft v0 (protocol 4). **Host side:** M7 Coordinator (Python). **Device side:** M8 Device agent (JS).
 **Also used by:** M9 Dashboard. Tensor bytes: [encoding.md](encoding.md). Graph: [ir.md](ir.md).
 
 ## New choices this draft makes (review these)
@@ -20,7 +20,7 @@ Everything else follows decisions already in [docs/assumptions.md](../docs/assum
 | `GET /dashboard` | the dashboard page |
 | `WSS /ws` | one control WebSocket per device or dashboard, JSON text messages |
 | `GET /obj/<sha256>` | an immutable bulk object: graph JSON or a tensor set. `Cache-Control: immutable`; gzip-compressed when it helps (below) |
-| `POST /upload/<round>` | a device uploads its result weights (a tensor set). Header `X-Session-Token` |
+| `POST /upload/<round>` | a device uploads its result (a tensor set: its weights, or its change when the `job` says so). Header `X-Session-Token` |
 
 Bulk objects are addressed by content ID = lowercase hex SHA-256 of their bytes. The device hashes every download
 and the host hashes every upload ([assumptions.md](../docs/assumptions.md)).
@@ -36,6 +36,11 @@ client hashes (browsers decompress before the page sees the body). Uploads are n
 float32 tensors byte-shuffled ([encoding.md](encoding.md), "Byte shuffle"), which is lossless and compresses better.
 Devices upload unshuffled sets.
 
+**Float16 weights (protocol 4).** In a run with `[network] weights = "float16"` the weights set of a `probe` holds its
+params as float16 tensors ([encoding.md](encoding.md), "Float16"): tensors whose values are all exactly float16 values
+travel as wire float16 (the set is version 2). A device decodes them to float32 as for any other set. In a float32 run
+the weights are sent as before.
+
 ## Messages
 Every WebSocket message is a JSON object with a `type` field. Unknown fields are ignored, so fields can be added
 without a version change. Unknown `type` values are logged and ignored.
@@ -43,7 +48,7 @@ without a version change. Unknown `type` values are logged and ignored.
 ### Joining
 **`hello`** (device → host, first message)
 ```json
-{"type": "hello", "role": "device", "protocol": 3,
+{"type": "hello", "role": "device", "protocol": 4,
  "device_id": "3f2c…", "name": "Aryan's MacBook",
  "gpu": {"vendor": "apple", "architecture": "metal-3", "description": "Apple M2", "is_fallback": false},
  "limits": {"max_buffer_size": 4294967296, "max_storage_buffer_binding_size": 4294967292},
@@ -59,7 +64,7 @@ else `navigator.deviceMemory` / 8, else 256 MB.
 
 **`welcome`** (host → device)
 ```json
-{"type": "welcome", "protocol": 3, "accepted": true, "session_token": "9b1e…", "run": {"name": "spiral-01", "state": "waiting"}}
+{"type": "welcome", "protocol": 4, "accepted": true, "session_token": "9b1e…", "run": {"name": "spiral-01", "state": "waiting"}}
 ```
 On refusal: `"accepted": false, "reason": "no_webgpu" | "fallback_adapter" | "protocol_version"`, and the host closes the socket.
 
@@ -85,10 +90,19 @@ earlier load (`remembered: true`). Absent for a graph with no matmuls. The host 
 The host times `probe` sent → `probe_result` received. Together with the previous round's chunk timing, this fits
 "round time = fixed cost + per-sample cost × samples" and sizes the chunk ([assumptions.md](../docs/assumptions.md)).
 
-**`job`** (host → device)
+**`job`** (host → device), in a float32 run:
 ```json
 {"type": "job", "round": 12, "chunk_ids": ["f9…", "0b…"], "steps": 40, "hyper": {"lr": 0.1}}
 ```
+and in a float16 run (protocol 4):
+```json
+{"type": "job", "round": 12, "chunk_ids": ["f9…", "0b…"], "steps": 40, "hyper": {"lr": 0.1}, "result_kind": "change"}
+```
+`result_kind` (protocol 4) is absent in a float32 run: the device uploads its final weights. It is `"change"` in a
+float16 run: the device uploads the **change**, its final params minus the params it was sent at `probe` (computed in
+float32 on the device), as a tensor set whose every tensor is wire float16 with its own `scale_exp`
+([encoding.md](encoding.md), "Float16"). The change holds exactly the graph's params (no consts, no optimizer state),
+each in its own shape. The host adds it to its master weights.
 `hyper` has one value per `hyper` input of the graph. A graph with dropout (version 4) also has an integer `seed`, in
 the int32 range and the same in the round's probe and job, e.g. `{"lr": 0.001, "seed": -1834712207}`.
 `steps` = chunk rows ÷ B. The chunk comes in **parts**, in order: each part is a tensor set of whole batches, at most
@@ -96,7 +110,7 @@ the int32 range and the same in the round's probe and job, e.g. `{"lr": 0.001, "
 over the parts in order, **continuing from its probe weights**, and fetches the next part while it trains the current
 one (prefetch), so download and training overlap.
 
-The device then uploads its final weights: `POST /upload/12` with `X-Session-Token` and the tensor set as the body.
+The device then uploads its result (its final weights, or its change if `result_kind` says so): `POST /upload/12` with `X-Session-Token` and the tensor set as the body.
 The response is `{"id": "<sha256>"}`.
 
 **`result`** (device → host)
@@ -129,6 +143,7 @@ host's byte counts (`sent` events) would then be low.
 | `hash_mismatch` | a download failed its hash check twice | drop the device from this round; its chunk returns to the pool |
 | `gpu_error` | the GPU device was lost or out of memory | drop it from this round; it may rejoin |
 | `limit_exceeded` | an object is too big for this device's GPU limits, or the page ran out of memory (see below) | drop it from this round; logged (the host should never cause this) |
+| `non_finite` (protocol 4) | after training, a weight or the change is NaN or infinity, or the change cannot be put in float16 (a value above 65,504 after scaling) | drop it from this round; its chunk returns to the pool; logged. It does not upload |
 
 ### Run state
 **`run_state`** (host → devices and dashboards, whenever it changes)
@@ -173,7 +188,14 @@ The run log's events (`job_start`, `apply`, ...) are not part of the protocol.
 | `401` | unknown session token |
 | `409` | the round isn't the current one, or this device isn't in it |
 | `413` | bigger than the expected weights size + 10% |
-| `422` | not a valid tensor set, or its tensors don't match the graph's params |
+| `422` | not a valid tensor set, or (a weights upload) its tensors don't match the graph's params |
+
+A change upload (protocol 4) whose float16 data is non-finite (infinity or NaN patterns) does not decode: the upload
+is answered `422`. The device reports nothing to the host (its page shows the refused upload) and sends no `result`,
+so the host drops it from the round at the round's deadline (async: the job's), like any device that misses it.
+A change that decodes is stored and checked when its `result` arrives: it must be wire float16, with exactly the
+graph's params, each in its shape. One that is not (a float32 set, say) drops the device from the round then. Either
+way the run goes on.
 
 Rejected uploads are logged as events.
 
@@ -230,7 +252,8 @@ host → A, B   probe{round 13} ...
 ```
 
 **Out of memory on the device (protocol 3).** If a `probe` fails with an allocation error while fetching or decoding
-(a JavaScript `RangeError`), the device drops its cached weights and any prefetched data and runs the probe once more.
+(a JavaScript `RangeError`), or the GPU runs out of memory while the weights are set (their upload, float16 decode and
+start copy), the device drops its cached weights and any prefetched data and runs the probe once more.
 A second failure, or one during a `job`, is reported as `limit_exceeded`.
 
 ## Tests
@@ -240,8 +263,11 @@ bad uploads (401 / 409 / 413 / 422); a hash mismatch; `unsupported_ops`; the das
 M8 is tested against a stub host that replays recorded messages.
 
 ## Versioning
-`protocol` in `hello`/`welcome` is 3. It changes only when an existing message's meaning changes. Adding fields or
+`protocol` in `hello`/`welcome` is 4. It changes only when an existing message's meaning changes. Adding fields or
 new message types doesn't change it (unknown ones are ignored). Version 2: `job` carries `chunk_ids` (the chunk in
 parts) instead of `chunk_id`, and `/obj` may be gzip-encoded. The host refuses a device on another version
 (`protocol_version`). Version 3: tensor sets from the host may be byte-shuffled, `/obj` may be zstd-encoded, `hello`
 carries `cache_bytes` and both sides follow the weights-cache rule, and the host may send `prefetch`; device pages come from the host, so a reload picks up the matching version.
+Version 4: a `probe`'s weights set may hold float16 tensors (a float16 run), the `job` may carry `result_kind: "change"`
+(the upload is then a change set, not weights), and the error code `non_finite` exists. Float32 runs differ from version
+3 only in the number.

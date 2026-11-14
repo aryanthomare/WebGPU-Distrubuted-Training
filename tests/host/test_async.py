@@ -133,11 +133,11 @@ def test_drop_returns_samples_and_device_continues(tmp_path):
 class Leaver(SimDevice):
     coordinator = None
 
-    async def train(self, rnd, chunk, hyper):
+    async def train(self, rnd, chunk, hyper, **kw):
         if rnd == 1:
             self.coordinator.leave(self)
             asyncio.get_running_loop().call_later(5.0, self.coordinator.join, self)
-        return await super().train(rnd, chunk, hyper)
+        return await super().train(rnd, chunk, hyper, **kw)
 
 
 def test_pause_below_min_devices(tmp_path):
@@ -151,10 +151,10 @@ def test_pause_below_min_devices(tmp_path):
 class Stopper(SimDevice):
     coordinator = None
 
-    async def train(self, rnd, chunk, hyper):
+    async def train(self, rnd, chunk, hyper, **kw):
         if rnd == 2:
             self.coordinator.stop()
-        return await super().train(rnd, chunk, hyper)
+        return await super().train(rnd, chunk, hyper, **kw)
 
 
 def test_stop_applies_partial_buffer(tmp_path):
@@ -190,10 +190,10 @@ def test_verification_per_job(tmp_path):
 class Rejoiner(SimDevice):
     coordinator = None
 
-    async def train(self, rnd, chunk, hyper):
+    async def train(self, rnd, chunk, hyper, **kw):
         if rnd == 1:  # a new connection with the same ID arrives while this job is still running
             self.coordinator.join(SimDevice("a", 0.05, 1e-3, wait=True))
-        return await super().train(rnd, chunk, hyper)
+        return await super().train(rnd, chunk, hyper, **kw)
 
 
 def test_rejoin_does_not_start_a_second_loop(tmp_path):
@@ -235,11 +235,11 @@ def test_same_start_version_different_staleness(tmp_path):  # Review Focus 2
 class Crasher(SimDevice):
     run_task = None
 
-    async def train(self, rnd, chunk, hyper):
+    async def train(self, rnd, chunk, hyper, **kw):
         if rnd >= 7 and not self.run_task.done():
             self.run_task.cancel()  # the host dies mid-job
             await asyncio.sleep(1)
-        return await super().train(rnd, chunk, hyper)
+        return await super().train(rnd, chunk, hyper, **kw)
 
 
 def test_async_resume_serves_in_flight_samples_again(tmp_path):  # Review Focus 5
@@ -358,11 +358,11 @@ def test_unused_reservation_goes_back_to_the_pool(tmp_path):
 class PrefetchingCrasher(Prefetching):
     run_task = None
 
-    async def train(self, rnd, chunk, hyper):
+    async def train(self, rnd, chunk, hyper, **kw):
         if rnd >= 9 and not self.run_task.done():
             self.run_task.cancel()  # the host dies mid-job, with jobs reserved
             await asyncio.sleep(1)
-        return await super().train(rnd, chunk, hyper)
+        return await super().train(rnd, chunk, hyper, **kw)
 
 
 def test_reservation_survives_a_checkpoint(tmp_path):  # Review Focus 4
@@ -452,5 +452,12 @@ def test_async_dropout_replays(tmp_path):
     cfg = replace(A, model="gpt-tiny", optimizer="adamw", lr=1e-3, dropout=0.2, test_fraction=0.1, verify_every=1)
     c, s, ev = run(cfg, [dev("a"), dev("b")], tmp_path)
     assert all(e["ok"] for e in of(ev, "verify")) and all("seed" in e for e in of(ev, "probe"))
+    replayed = replay_async(s.run_dir)
+    assert all(torch.equal(replayed[k], c.weights[k]) for k in c.weights)
+
+
+def test_async_float16_replays_exactly(tmp_path):
+    from host.experiments.replay import replay_async
+    c, s, ev = run(replace(A, weights="float16", max_rounds=6), [dev("a"), dev("b")], tmp_path)
     replayed = replay_async(s.run_dir)
     assert all(torch.equal(replayed[k], c.weights[k]) for k in c.weights)

@@ -96,10 +96,10 @@ def test_deadline_drops_slow_device(tmp_path):
 class StoppingDevice(SimDevice):
     coordinator = None
 
-    def train(self, rnd, chunk, hyper):
+    def train(self, rnd, chunk, hyper, **kw):
         if rnd == 2:
             self.coordinator.stop()
-        return super().train(rnd, chunk, hyper)
+        return super().train(rnd, chunk, hyper, **kw)
 
 
 def test_target_accuracy_and_stop(tmp_path):
@@ -157,10 +157,10 @@ def test_resume_equals_uninterrupted(tmp_path):            # Review Focus 5
 
 # review fixes
 class CrashingDevice(SimDevice):
-    def train(self, rnd, chunk, hyper):
+    def train(self, rnd, chunk, hyper, **kw):
         if rnd == 3:
             raise RuntimeError("host crash simulated in round 3")
-        return super().train(rnd, chunk, hyper)
+        return super().train(rnd, chunk, hyper, **kw)
 
 
 def test_crash_resume_replay(tmp_path):                  # Critical 1 + Important 4
@@ -200,10 +200,10 @@ def test_resume_refuses_changed_config(tmp_path):         # Important 5
 class TrackingDevice(SimDevice):                         # records start/end of each probe
     trace = []
 
-    async def probe(self, *a):
+    async def probe(self, *a, **kw):
         self.trace.append(("start", self.device_id))
         await asyncio.sleep(0.05)
-        r = await super().probe(*a)
+        r = await super().probe(*a, **kw)
         self.trace.append(("end", self.device_id))
         return r
 
@@ -216,7 +216,7 @@ def test_probes_run_in_parallel(tmp_path):
 
 
 class HangingDevice(SimDevice):
-    async def probe(self, *a):
+    async def probe(self, *a, **kw):
         await asyncio.Event().wait()
 
 
@@ -261,10 +261,10 @@ def test_stop_while_waiting(tmp_path):                   # Review Focus 3
 class RejoinTrigger(SimDevice):                          # in round 2, a fresh "b" joins mid-round
     coordinator = None
 
-    async def train(self, rnd, chunk, hyper):
+    async def train(self, rnd, chunk, hyper, **kw):
         if rnd == 2:
             self.coordinator.join(SimDevice("b", .05, 1e-3))
-        return await super().train(rnd, chunk, hyper)
+        return await super().train(rnd, chunk, hyper, **kw)
 
 
 def test_rejoin_mid_round_keeps_new_connection(tmp_path):  # Review Focus 1
@@ -601,3 +601,56 @@ def test_evaluation_has_dropout_off(tmp_path):                             # Rev
     x, y = setup.x[setup.test_idx[:16]], setup.y[setup.test_idx[:16]]
     first, second = (evaluate(setup.model, setup.loss_fn, setup.weights, x, y) for _ in range(2))
     assert first == second
+
+
+# float16 transfers (docs/superpowers/specs/2026-11-13-float16-transfer-design.md)
+F16 = replace(BASE, weights="float16")
+
+
+def test_float16_run_trains_from_float16_weights_and_replays_exactly(tmp_path):
+    from host.experiments.replay import replay
+    from host.transfer import representable
+    c = Coordinator(replace(F16, max_rounds=4, checkpoint_every=1), devices(), tmp_path)
+    s = c.run()
+    assert all(v["ok"] for v in (e for e in events(s) if e["event"] == "verify"))
+    replayed = replay(s.run_dir)
+    assert all(torch.equal(replayed[k], c.weights[k]) for k in c.weights)
+    assert not all(representable(t) for t in c.weights.values())  # the master keeps float32 bits
+
+
+def test_float16_resume_and_fedopt_replay_exactly(tmp_path):
+    from host.experiments.replay import replay
+    cfg = replace(ADAM, weights="float16", timing_override=True, max_rounds=4)
+    a = Coordinator(cfg, devices(), tmp_path / "a")
+    a.run()
+    stopper = StoppingDevice("a", 0.05, 1e-3)
+    b1 = Coordinator(cfg, [stopper, SimDevice("b", 0.05, 1e-3)], tmp_path / "b")
+    stopper.coordinator = b1
+    first = b1.run()
+    assert first.rounds == 2
+    b2 = Coordinator(cfg, devices(), tmp_path / "b", resume_from=first.run_dir)
+    s = b2.run()
+    assert all(torch.equal(b2.weights[k], a.weights[k]) for k in a.weights)
+    replayed = replay(s.run_dir)
+    assert all(torch.equal(replayed[k], a.weights[k]) for k in a.weights)
+
+
+@pytest.mark.parametrize("was, now", [(F16, BASE), (BASE, F16)], ids=["float16 -> float32", "float32 -> float16"])
+def test_resume_refuses_a_changed_weights_setting(tmp_path, was, now):  # Review Focus 4; final review, Minor 5
+    s = Coordinator(replace(was, max_rounds=2), devices(), tmp_path).run()
+    with pytest.raises(ValueError, match="weights"):
+        Coordinator(replace(now, max_rounds=4), devices(), tmp_path, resume_from=s.run_dir)
+
+
+def test_weights_too_big_for_float16_are_refused(tmp_path, monkeypatch):
+    import host.coordinator.engine as engine
+    real = engine.build_run
+
+    def big(cfg):
+        setup = real(cfg)
+        k = next(iter(setup.weights))
+        setup.weights[k] = setup.weights[k].clone().fill_(7e4)
+        return setup
+    monkeypatch.setattr(engine, "build_run", big)
+    with pytest.raises(ValueError, match="float16"):
+        Coordinator(F16, devices(), tmp_path)

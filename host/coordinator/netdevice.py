@@ -6,6 +6,7 @@ import secrets
 import time
 
 from host.coordinator.sim import DeviceDropped, ProbeResult, TrainResult
+from host.coordinator.simclock import offload
 from host.encoding import encode_tensor_set
 
 
@@ -39,6 +40,27 @@ def _rows(tensors: dict) -> int:
     return next(iter(tensors.values())).shape[0]
 
 
+class StartSet(dict):
+    """The weights every device of one round (async: one version) starts from. Network devices keep the set's
+    encoding on it, so a round encodes its weights once, off the event loop, and every device gets the same bytes
+    (the same content id). A new round or version makes a new StartSet: bytes never outlive the weights they encode."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.encoded: dict[bool, asyncio.Future] = {}  # half -> the encode (shared by every device's probe)
+
+
+async def encoded_weights(weights: dict, half: bool) -> bytes:
+    """weights as a probe sends them (byte-shuffled; float16 where exact if half): once per StartSet, else inline."""
+    if not isinstance(weights, StartSet):
+        return encode_tensor_set(weights, shuffle=True, half=half)
+    job = weights.encoded.get(half)
+    if job is None:
+        job = weights.encoded[half] = asyncio.ensure_future(
+            offload(None, lambda: encode_tensor_set(weights, shuffle=True, half=half)))
+    return await asyncio.shield(job)  # a device's probe cancelled mid-encode leaves the encode to the others
+
+
 PART_BYTES = 2 * 2**20  # a chunk travels in parts of at most this many uncompressed bytes (protocol 2)
 
 
@@ -63,7 +85,10 @@ class NetDevice:
         self._round: int | None = None
         self._expect: str | None = None  # the reply the pending phase waits for
         self._fut: asyncio.Future | None = None
-        self._uploads: dict[str, dict] = {}  # weights_id -> weights uploaded this round
+        self._uploads: dict[str, tuple[dict, bool]] = {}  # weights_id -> (tensors uploaded this round, all float16)
+        self._start: dict | None = None  # what this device was sent at probe time (params and consts)
+        self._params: list[str] = []  # the graph's param names (weights keys the device trains)
+        self.wants_change = False  # the pending job asks for a change upload (protocol 4, job.result_kind)
         self._probe_rows = 0
         budget = hello.get("cache_bytes")  # what the device will keep between jobs (protocol.md, "Weights cache")
         self.cache_bytes = budget if type(budget) is int and budget >= 0 else 0
@@ -92,10 +117,13 @@ class NetDevice:
         finally:
             self._fut = self._expect = None
 
-    async def probe(self, rnd: int, ir: dict, weights: dict, batch: dict, hyper: dict) -> ProbeResult:
+    async def probe(self, rnd: int, ir: dict, weights: dict, batch: dict, hyper: dict,
+                    half: bool = False) -> ProbeResult:
         self._uploads.clear()
         self._probed = rnd  # a prefetch for this job that lands from now on is not sent
-        w = encode_tensor_set(weights, shuffle=True)
+        self._start = weights
+        self._params = [i["state_dict"] for i in ir.get("inputs", []) if i["role"] == "param"]
+        w = await encoded_weights(weights, half)
         wid = await self.store.put_async(w, rnd)
         pre = self._pre if self._pre and self._pre["round"] == rnd else None  # the device fetched it already
         if pre:
@@ -123,7 +151,7 @@ class NetDevice:
             raise DeviceDropped(f"{self.device_id}: probe_result has no valid loss")
         return ProbeResult(loss=float(reply["loss"]), seconds=seconds, gpu_ms=_gpu_ms(reply), matmul=_matmul(reply))
 
-    async def train(self, rnd: int, chunk: dict, hyper: dict) -> TrainResult:
+    async def train(self, rnd: int, chunk: dict, hyper: dict, change: bool = False) -> TrainResult:
         pre = self._pre if self._pre and self._pre["round"] == rnd else None
         if pre:  # encoded when it was prefetched; the device already has the first part
             cids, sizes = pre["parts"]
@@ -136,18 +164,36 @@ class NetDevice:
         self._sent(rnd, "job", {"chunk": sum(sizes[skip:])}, cids[skip:], chunk_parts=len(cids),
                    **({"prefetched": True} if pre else {}))
         steps = rows // self._probe_rows
+        self.wants_change = change
         reply, seconds = await self._exchange("result", rnd, {
-            "type": "job", "round": rnd, "chunk_ids": cids, "steps": steps, "hyper": hyper})
+            "type": "job", "round": rnd, "chunk_ids": cids, "steps": steps, "hyper": hyper,
+            **({"result_kind": "change"} if change else {})})
         wid = reply.get("weights_id")
-        weights = self._uploads.pop(wid, None) if isinstance(wid, str) else None
-        if weights is None:
+        upload = self._uploads.pop(wid, None) if isinstance(wid, str) else None
+        if upload is None:
             raise DeviceDropped(f"{self.device_id}: result names no upload of this device in round {rnd}")
+        weights, delta = upload[0], None
+        if change:
+            delta = self._checked_change(*upload)
+            start = self._start
+            weights = {**{k: start[k] + delta[k] for k in self._params}, **{k: v for k, v in start.items()
+                                                                           if k not in delta}}
         losses = reply.get("losses")
         if not isinstance(losses, list) or len(losses) != steps or not all(_number(v) for v in losses):
             raise DeviceDropped(f"{self.device_id}: result needs {steps} finite losses")
         # samples counted by the host, not taken from the device's report
         return TrainResult(weights=weights, losses=[float(v) for v in losses], samples=self._probe_rows + rows,
-                           seconds=seconds, gpu_ms=_gpu_ms(reply))
+                           seconds=seconds, gpu_ms=_gpu_ms(reply), change=delta)
+
+    def _checked_change(self, upload: dict, all_f16: bool) -> dict:
+        """The uploaded change set if it is float16 and has exactly the params this device was sent, each of its
+        shape; else DeviceDropped (the device is out of the round, the run goes on)."""
+        start = self._start
+        if not all_f16:
+            raise DeviceDropped(f"{self.device_id}: a change upload must be float16")
+        if set(upload) != set(self._params) or any(upload[k].shape != start[k].shape for k in self._params):
+            raise DeviceDropped(f"{self.device_id}: change upload does not match the graph's params")
+        return {k: upload[k] for k in self._params}
 
     async def prefetch(self, rnd: int, batch: dict, chunk: dict) -> None:
         """Tell the device its next job's data (protocol.md, `prefetch`): it downloads the probe batch and the
@@ -171,8 +217,8 @@ class NetDevice:
     def expects_upload(self, rnd: int) -> bool:
         return self.alive and self._expect == "result" and self._round == rnd
 
-    def accept_upload(self, rnd: int, weights: dict, wid: str) -> None:
-        self._uploads[wid] = weights
+    def accept_upload(self, rnd: int, weights: dict, wid: str, all_f16: bool = False) -> None:
+        self._uploads[wid] = (weights, all_f16)
 
     def _fail(self, why: str) -> None:
         if self._fut is not None and not self._fut.done():

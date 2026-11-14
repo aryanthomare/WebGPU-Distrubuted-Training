@@ -156,3 +156,12 @@ def test_dropout_config_checked(tmp_path):
             load_config(p)
     p.write_text('model = "gpt-tiny"\n[train]\ndropout = 0.1\n')
     assert load_config(p).dropout == 0.1
+
+
+def test_network_weights_is_checked(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('[network]\nweights = "float16"\n')
+    assert load_config(p).weights == "float16"
+    p.write_text('[network]\nweights = "int8"\n')
+    with pytest.raises(ValueError, match="weights"):
+        load_config(p)

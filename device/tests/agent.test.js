@@ -10,7 +10,7 @@ const fx = (name) => new Uint8Array(fixture(`fixtures/ir/spiral_mlp/${name}`));
 const CHUNK_ROWS = decodeTensorSet(fx('chunk.wgts')).get('x').shape[0];
 
 async function setup({ corrupt = 0, loadError, runError, uploadError, badPart = false, cacheBytes = 0, rangeErrors = 0,
-  matmulChoice = null } = {}) {
+  matmulChoice = null, changeError, setErrors = [] } = {}) {
   const objs = new Map();
   const add = async (bytes) => { const id = await contentId(bytes); objs.set(id, bytes); return id; };
   const ids = { graph: await add(fx('graph.json')), weights: await add(fx('weights.wgts')),
@@ -18,10 +18,18 @@ async function setup({ corrupt = 0, loadError, runError, uploadError, badPart = 
   ids.parts = [await add(rows(fx('chunk.wgts'), 0, 16)), await add(rows(fx('chunk.wgts'), 16, CHUNK_ROWS))];
   const sent = [], fetched = [], uploads = [], log = [];
   const weights = decodeTensorSet(fx('after_chunk.wgts'));
+  const changes = decodeTensorSet(fixture('fixtures/transfer/spiral_change.wgts'));
+  const reads = { weights: 0, changes: 0 };
   let loads = 0, corruptLeft = corrupt, rangeLeft = rangeErrors;
+  const setLeft = [...setErrors]; // errors the next setWeights calls reject with, in order (the GPU's, async)
   const runtime = {
     matmulChoice,
-    setWeights() {},
+    async setWeights() {
+      log.push('set');
+      await new Promise((r) => setTimeout(r, 1)); // the GPU's error scopes answer later
+      const e = setLeft.shift();
+      if (e) throw e;
+    },
     async runChunk(chunk) {
       if (runError) throw new Error(runError);
       const n = chunk.get('x').shape[0], steps = n / 8;
@@ -30,7 +38,12 @@ async function setup({ corrupt = 0, loadError, runError, uploadError, badPart = 
       log.push(`run-end ${n}`);
       return { losses: Array.from({ length: steps }, (_, i) => 1 - i / 100), steps, gpuMs: 2 };
     },
-    async readWeights() { return weights; },
+    async readWeights() { reads.weights++; return weights; },
+    async readChanges() {
+      reads.changes++;
+      if (changeError) throw Object.assign(new Error(changeError), { code: 'non_finite' });
+      return changes;
+    },
     destroy() {},
   };
   const agent = new Agent({
@@ -52,7 +65,7 @@ async function setup({ corrupt = 0, loadError, runError, uploadError, badPart = 
     loadRuntime: async () => { loads++; if (loadError) throw new Error(loadError); return runtime; },
     cacheBytes,
   });
-  return { agent, ids, sent, fetched, uploads, weights, log, loads: () => loads };
+  return { agent, ids, sent, fetched, uploads, weights, log, reads, loads: () => loads };
 }
 
 const probe = (ids, round) => ({ type: 'probe', round, graph_id: ids.graph, weights_id: ids.weights,
@@ -82,6 +95,32 @@ test('probe then job sends probe_result and result', async () => {
   assert.equal(r.weights_id, 'w1');
   assert.equal(r.losses.length, CHUNK_ROWS / 8);
   assert.deepEqual(decodeTensorSet(uploads[0]), weights);
+});
+
+// ---- float16 runs (protocol 4) ----
+test('a job with result_kind "change" uploads the runtime\'s change set, not its weights', async () => {
+  const { agent, ids, sent, uploads, reads } = await setup();
+  await agent.handle(probe(ids, 1));
+  await agent.handle({ ...job(ids, 1), result_kind: 'change' });
+  assert.deepEqual(reads, { weights: 0, changes: 1 });
+  assert.deepEqual(uploads[0], new Uint8Array(fixture('fixtures/transfer/spiral_change.wgts'))); // the host's bytes
+  assert.deepEqual(sent.map((m) => m.type), ['probe_result', 'result']);
+  assert.equal(sent[1].weights_id, 'w1');
+  const plain = await setup(); // a float32 run's job: weights, as before
+  await plain.agent.handle(probe(plain.ids, 1));
+  await plain.agent.handle(job(plain.ids, 1));
+  assert.deepEqual(plain.reads, { weights: 1, changes: 0 });
+});
+
+test('a non-finite change is reported as non_finite, uploads nothing and keeps the runtime', async () => {
+  const { agent, ids, sent, uploads, loads } = await setup({ changeError: 'non-finite change in 0.weight' });
+  await agent.handle(probe(ids, 1));
+  await agent.handle({ ...job(ids, 1), result_kind: 'change' });
+  assert.deepEqual(uploads, []);
+  assert.deepEqual(sent.at(-1), { type: 'error', code: 'non_finite', round: 1, message: 'non-finite change in 0.weight' });
+  await agent.handle(probe(ids, 2));
+  assert.equal(loads(), 1);
+  assert.equal(sent.at(-1).type, 'probe_result');
 });
 
 test("probe_result carries the runtime's matmul choice", async () => {
@@ -213,6 +252,30 @@ test('a second RangeError reports limit_exceeded', async () => {
   const { agent, ids, sent } = await setup({ rangeErrors: 2 });
   await agent.handle(probe(ids, 1));
   assert.deepEqual(sent.map((m) => [m.type, m.code, m.round]), [['error', 'limit_exceeded', 1]]);
+});
+
+test('an out-of-memory error setting the weights drops the cache and retries the probe', async () => {  // final review, Imp. 2
+  const oom = () => new RangeError('GPU out-of-memory error (setting weights): injected');
+  const { agent, ids, sent, fetched, log } = await setup({ cacheBytes: 1e9, setErrors: [oom()] });
+  await agent.handle(probe(ids, 1));
+  assert.deepEqual(sent.map((m) => m.type), ['probe_result']);
+  assert.equal(fetched.filter((id) => id === ids.weights).length, 2); // the cache was dropped before the retry
+  assert.equal(log.filter((l) => l === 'set').length, 2);
+  assert.ok(log.indexOf('run-start 8') > log.lastIndexOf('set')); // nothing trains on weights that failed to set
+  const twice = await setup({ setErrors: [oom(), oom()] });
+  await twice.agent.handle(probe(twice.ids, 1));
+  assert.deepEqual(twice.sent.map((m) => [m.type, m.code, m.round]), [['error', 'limit_exceeded', 1]]);
+  assert.ok(!twice.log.some((l) => l.startsWith('run-start')));
+});
+
+test('a GPU validation error setting the weights is a gpu_error: no probe_result, the runtime is rebuilt', async () => {
+  const { agent, ids, sent, log, loads } = await setup({ setErrors: [new Error('GPU validation error: injected')] });
+  await agent.handle(probe(ids, 1));
+  assert.deepEqual(sent.map((m) => [m.type, m.code, m.round]), [['error', 'gpu_error', 1]]);
+  assert.ok(!log.some((l) => l.startsWith('run-start')));
+  await agent.handle(probe(ids, 2));
+  assert.equal(sent.at(-1).type, 'probe_result');
+  assert.equal(loads(), 2);
 });
 
 test('cacheBudget: heap limit / 4, else device memory / 8, else 256 MB', () => {

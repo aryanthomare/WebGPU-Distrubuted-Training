@@ -41,3 +41,22 @@ export function dropMaskRef(seed, step, n, stream, t, scale) {
     return (((b < 4 ? w0 : w1) >>> (8 * (b % 4))) & 0xff) >= t ? scale : 0;
   });
 }
+
+/**
+ * host/transfer.py f16_bits for one float32 value given as its bits `u`, scaled by 2^s (plain JS, tests only: a
+ * reference for random GPU inputs; held to fixtures/transfer/f16_vectors.json like the GPU). Overflow gives 0x7C00.
+ */
+export function f16BitsRef(u, s = 0) {
+  const sign = (u >>> 16) & 0x8000, ef = (u >>> 23) & 0xff;
+  const m = ef ? (u & 0x7fffff) | 0x800000 : u & 0x7fffff;
+  if (m === 0) return sign;
+  const e = Math.max(ef, 1) - 150 + s;
+  const q = Math.max(31 - Math.clz32(m) + e - 10, -24), shift = q - e;
+  let r = 0;
+  if (shift <= 0) r = m * 2 ** -shift;
+  else if (shift < 25) {
+    const kept = Math.floor(m / 2 ** shift), rem = m - kept * 2 ** shift, half = 2 ** (shift - 1);
+    r = kept + (rem > half || (rem === half && kept % 2 === 1) ? 1 : 0);
+  }
+  return sign | Math.min((q + 24) * 1024 + r, 0x7c00);
+}

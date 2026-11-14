@@ -16,7 +16,7 @@ from host.coordinator.netdevice import NetDevice
 from host.coordinator.runs import NextRun
 from host.coordinator.store import ObjectStore, gzip_if_smaller
 from host.coordinator.views import VIEWS
-from host.encoding import EncodingError, content_id, decode_tensor_set, encode_tensor_set
+from host.encoding import EncodingError, all_float16, content_id, decode_tensor_set, encode_tensor_set
 
 mimetypes.add_type("text/javascript", ".js")  # Windows can map .js to text/plain; Chrome refuses such module scripts
 
@@ -26,7 +26,8 @@ DASHBOARD_DIR = Path(__file__).resolve().parents[2] / "dashboard"
 BENCH_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "bench"
 DEVICE_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 REFUSALS = {"no_webgpu", "fallback_adapter"}
-PROTOCOL = 3  # 2: job.chunk_ids (chunks in parts), gzip on /obj; 3: shuffled sets, zstd, weights cache, prefetch
+PROTOCOL = 4  # 2: job.chunk_ids (chunks in parts), gzip on /obj; 3: shuffled sets, zstd, weights cache, prefetch;
+#               4: float16 weights down, change sets up (job.result_kind), error code non_finite
 
 
 def strip(event: dict) -> dict:
@@ -84,7 +85,7 @@ class Server:
         app.router.add_static("/dashboard/", DASHBOARD_DIR)
         BENCH_DIR.mkdir(parents=True, exist_ok=True)  # git-ignored; aiohttp needs the folder to exist
         app.router.add_static("/fixtures/bench/", BENCH_DIR)
-        for sub in ("ir", "kernels"):  # M3 fixtures, for the kernel checks a bench job runs on a phone (job-worker.js)
+        for sub in ("ir", "kernels", "transfer"):  # M3 fixtures and the float16 transfer ones, for the checks a bench job runs on a phone (job-worker.js)
             app.router.add_static(f"/fixtures/{sub}/", BENCH_DIR.parent / sub)
         self.bench = BenchQueue(bench_dir)
         self.bench.add_routes(app)
@@ -319,13 +320,13 @@ class Server:
             weights = decode_tensor_set(body)
         except EncodingError as e:
             return reject(422, f"not a valid tensor set: {e}")
-        if list(weights) != list(ref) or any(weights[k].dtype != ref[k].dtype or weights[k].shape != ref[k].shape
-                                             for k in ref):
-            return reject(422, "tensors do not match the graph's params")
+        if not dev.wants_change and (list(weights) != list(ref) or any(
+                weights[k].dtype != ref[k].dtype or weights[k].shape != ref[k].shape for k in ref)):
+            return reject(422, "tensors do not match the graph's params")  # a change is checked by NetDevice.train
         if any(w.is_floating_point() and not torch.isfinite(w).all() for w in weights.values()):
             return reject(422, "weights contain NaN or infinity")
         wid = content_id(body)
-        dev.accept_upload(rnd, weights, wid)
+        dev.accept_upload(rnd, weights, wid, all_float16(body))
         self._event("uploaded", device=dev.device_id, round=rnd, bytes=len(body))
         return web.json_response({"id": wid})
 

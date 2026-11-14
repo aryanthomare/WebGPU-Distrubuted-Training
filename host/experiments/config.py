@@ -52,6 +52,7 @@ class RunConfig:
     round_tolerance: float = 0.05  # full checks (a round's weights): ||gpu - ref|| / ||ref - start||
     mode: str = "sync"  # "sync": rounds; "async": results applied as they arrive, every `buffer` of them
     buffer: int | None = None  # async only: results per host update (default: min_devices)
+    weights: str = "float32"  # "float16": devices download float16 weights and upload their change as float16
 
 
 # TOML layout: top-level keys plus these sections, flattened into RunConfig fields
@@ -65,6 +66,7 @@ SECTIONS = {
                "buffer"},
     "timing_override": {"enabled", "fixed_s", "per_sample_s"},
     "server": {"port"},
+    "network": {"weights"},
 }
 TOP = {"name", "seed", "model"}
 
@@ -160,6 +162,11 @@ def _check_mode(cfg: RunConfig) -> None:
             raise ValueError(f"buffer must be an integer >= 1, not {cfg.buffer!r}")
 
 
+def _check_weights(cfg: RunConfig) -> None:
+    if cfg.weights not in ("float32", "float16"):
+        raise ValueError(f"unknown weights {cfg.weights!r} (float32 or float16)")
+
+
 def load_config(path: Path) -> RunConfig:
     from host.coordinator.strategy import make_strategy
     from host.models import MODELS
@@ -200,6 +207,7 @@ def check_config(cfg: RunConfig) -> None:
     _check_dropout(cfg)
     _check_held_out(cfg)
     _check_patience(cfg)
+    _check_weights(cfg)
 
 
 def with_overrides(cfg: RunConfig, pairs: list[str]) -> RunConfig:

@@ -76,9 +76,9 @@ def test_sim_run_lowers_the_loss_and_verifies(tmp_path, optimizer):
 class SpyDevice(SimDevice):
     seen: list = []
 
-    async def probe(self, rnd, ir, weights, batch, hyper):
+    async def probe(self, rnd, ir, weights, batch, hyper, **kw):
         self.seen.append(set(weights))
-        return await super().probe(rnd, ir, weights, batch, hyper)
+        return await super().probe(rnd, ir, weights, batch, hyper, **kw)
 
 
 def test_consts_are_sent_but_not_averaged_or_checkpointed(tmp_path):
@@ -96,10 +96,10 @@ def test_consts_are_sent_but_not_averaged_or_checkpointed(tmp_path):
 class StoppingDevice(SimDevice):
     coordinator = None
 
-    async def train(self, rnd, chunk, hyper):
+    async def train(self, rnd, chunk, hyper, **kw):
         if rnd == 2:
             self.coordinator.stop()
-        return await super().train(rnd, chunk, hyper)
+        return await super().train(rnd, chunk, hyper, **kw)
 
 
 def test_resume_from_checkpoint_matches_an_uninterrupted_run(tmp_path):
