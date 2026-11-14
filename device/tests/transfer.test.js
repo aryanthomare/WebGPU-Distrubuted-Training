@@ -38,7 +38,7 @@ test('a tensor too big for one row of workgroups (2-D dispatch) decodes and enco
 
 test('a NaN or infinite change, or one beyond float32 once scaled back, throws non_finite', async () => {
   const r = await inPage('transferNonFinite');
-  for (const kind of ['nan', 'inf', 'trained inf', 'beyond']) {
+  for (const kind of ['nan', 'inf', '-inf', 'beyond']) {
     assert.equal(r[kind]?.code, 'non_finite', `${kind}: ${JSON.stringify(r[kind])}`);
     assert.match(r[kind].message, /non-finite change in w/, kind);
   }

@@ -638,9 +638,10 @@ export async function transferNonFinite() {
   const device = await getDevice();
   const bits = (values) => f32Bits(values);
   const tries = {
+    // trained - start cannot overflow (start is a float16 value, at most 65,504): non-finite means a diverged device
     nan: { trained: bits([1, NaN, 2]), start: bits([1, 1, 1]) },
-    inf: { trained: bits([3.4e38, -3.4e38]), start: bits([-3.4e38, 3.4e38]) }, // the subtraction overflows
-    'trained inf': { trained: bits([Infinity, 0]), start: bits([0, 0]) },
+    inf: { trained: bits([Infinity, 0]), start: bits([0, 0]) },
+    '-inf': { trained: bits([0.5, -Infinity]), start: bits([0.5, 65504]) },
     beyond: { trained: bits([3.4028234663852886e38, 1]), start: bits([0, 0]) }, // rounds to 2^15 at s = -113: 2^128
     fine: { trained: bits([3e38, 1]), start: bits([0, 0]) },
   };
