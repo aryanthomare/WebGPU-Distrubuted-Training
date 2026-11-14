@@ -10,9 +10,10 @@ F16_MAX = 65504.0
 SCALE_EXP_LIMIT = 255  # |scale_exp| the decoder accepts; real scales lie in [-114, 163]
 
 
-def _decompose(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """float32 array -> (sign, M, E) as int64 with |x| = M * 2^E exactly and M < 2^24. Non-finite values raise."""
-    u = np.ascontiguousarray(x, dtype=np.float32).view(np.uint32).astype(np.int64)
+def _decompose(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """float32 array -> (sign, M, E, K) as int32 with |x| = M * 2^E exactly, M < 2^24, and K = floor(log2 |x|) for
+    x != 0 (anything for x == 0). Non-finite values raise."""
+    u = np.ascontiguousarray(x, dtype=np.float32).view(np.int32)
     exp = (u >> 23) & 0xFF
     if np.any(exp == 0xFF):
         raise ValueError("cannot encode NaN or infinity as float16")
@@ -20,44 +21,62 @@ def _decompose(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     normal = exp != 0
     m = np.where(normal, frac | 0x800000, frac)
     e = np.where(normal, exp, 1) - 150  # float32 subnormals share exponent field 1's scale
-    return u >> 31, m, e
+    k = exp - 127  # a normal M has 24 bits
+    sub = np.flatnonzero(~normal & (frac != 0))
+    if sub.size:  # a subnormal's M is shorter: its bit length (exact through float64)
+        k[sub] = np.frexp(m[sub].astype(np.float64))[1].astype(np.int32) - 1 + e[sub]
+    return (u >> 31) & 1, m, e, k
 
 
 def f16_bits(x: np.ndarray, s: int = 0) -> np.ndarray:
     """Round-to-nearest-even of x * 2^s as float16 bits (uint16), same shape as x.
 
     Subnormal results are kept. NaN, infinity and results beyond 65,504 (rounding included) raise ValueError.
+    All in int32: M < 2^24, a right shift past 25 bits leaves nothing either way, and a left shift (an exact value)
+    gives fewer than 2^11 units of float16's spacing.
     """
     x = np.asarray(x, dtype=np.float32)
-    sign, m, e = _decompose(x.reshape(-1))
-    e = e + s
-    nbits = np.frexp(m.astype(np.float64))[1].astype(np.int64)  # bit length of m (0 for m == 0); exact below 2^53
-    k = nbits - 1 + e                                            # floor(log2 |x * 2^s|) for m > 0
+    sign, m, e, k = _decompose(x.reshape(-1))
+    e += s
+    k += s                                                       # floor(log2 |x * 2^s|) for m > 0
     q = np.maximum(k - 10, -24)                                  # exponent of float16's spacing at this magnitude
     shift = q - e                                                # m * 2^-shift is the value in units of that spacing
-    right = np.clip(shift, 0, 40)
+    right = np.clip(shift, 0, 25)
     kept = m >> right
     rem = m - (kept << right)
-    half = np.where(right > 0, np.int64(1) << np.maximum(right - 1, 0), 0)
+    half = np.where(right > 0, np.int32(1) << np.maximum(right - 1, 0), 0)
     up = (right > 0) & ((rem > half) | ((rem == half) & ((kept & 1) == 1)))
-    r = np.where(shift > 0, kept + up, m << np.clip(-shift, 0, 40))
+    r = np.where(shift > 0, kept + up, m << np.clip(-shift, 0, 24))
     bits = np.where(m == 0, 0, ((q + 24) << 10) + r)  # a carry out of the mantissa bumps the exponent by itself
     if np.any(bits > 0x7BFF):
         raise ValueError(f"value above float16's maximum {F16_MAX:g} after scaling by 2^{s}")
     return (bits | (sign << 15)).astype(np.uint16).reshape(x.shape)
 
 
+def _f16_table() -> np.ndarray:
+    """Every float16 bit pattern's value as float64 (exact); NaN for the infinity and NaN patterns."""
+    b = np.arange(1 << 16, dtype=np.int64)
+    exp, frac = (b >> 10) & 31, b & 1023
+    mag = np.ldexp(np.where(exp > 0, frac | 1024, frac).astype(np.float64), np.maximum(exp, 1) - 25)
+    value = np.where(b >> 15 == 1, -mag, mag)
+    value[exp == 31] = np.nan
+    return value
+
+
+_F16_64 = _f16_table()
+_F16_32 = _F16_64.astype(np.float32)  # exact: every finite float16 value is a float32 value
+
+
 def f16_values(bits: np.ndarray, s: int = 0) -> np.ndarray:
     """float16 bits -> float32 of value * 2^-s (float16 -> float64 is exact; the final rounding only matters below
     float32's normal range). Infinity and NaN patterns, and a result beyond float32's range, raise ValueError."""
-    b = np.asarray(bits, dtype=np.uint16).astype(np.int64)
-    exp, frac = (b >> 10) & 31, b & 1023
-    if np.any(exp == 31):
+    b = np.asarray(bits, dtype=np.uint16)
+    if np.any((b & 0x7C00) == 0x7C00):
         raise ValueError("float16 infinity or NaN")
-    mag = np.ldexp(np.where(exp > 0, frac | 1024, frac).astype(np.float64), np.maximum(exp, 1) - 25)
-    value = np.where(b >> 15 == 1, -mag, mag)
+    if s == 0:
+        return _F16_32[b]
     with np.errstate(over="ignore"):
-        out = np.ldexp(value, -s).astype(np.float32)
+        out = np.ldexp(_F16_64[b], -s).astype(np.float32)
     if not np.all(np.isfinite(out)):
         raise ValueError(f"float16 value * 2^{-s} is beyond float32's range")
     return out

@@ -180,6 +180,25 @@ def test_half_sends_representable_floats_as_float16_and_keeps_others():  # Revie
     assert torch.equal(out["w"], w) and torch.equal(out["mask"], mask)
 
 
+def test_half_rounds_each_float32_tensor_once(monkeypatch):  # final review, Important 1 (b)
+    import host.encoding
+    import host.transfer
+    w = start_weights({"w": torch.randn(5)})["w"]
+    calls, real = [], host.transfer.f16_bits
+
+    def counting(x, s=0):
+        calls.append(s)
+        return real(x, s)
+
+    monkeypatch.setattr(host.transfer, "f16_bits", counting)
+    monkeypatch.setattr(host.encoding, "f16_bits", counting)
+    t = {"w": w, "odd": torch.tensor([0.1, 0.2]), "i": torch.tensor([3])}
+    data = encode_tensor_set(t, shuffle=True, half=True)
+    assert len(calls) == 2  # w and odd: rounded once each, no second pass for w's bytes
+    out = decode_tensor_set(data)
+    assert all(torch.equal(out[k], t[k]) for k in t)
+
+
 def test_float32_sets_keep_version_1_and_their_bytes():
     t = {"w": torch.randn(7)}
     assert encode_tensor_set(t, half=False) == encode_tensor_set(t)

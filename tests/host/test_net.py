@@ -2,6 +2,7 @@ import asyncio
 from dataclasses import replace
 
 import aiohttp
+import pytest
 import torch
 from aiohttp.test_utils import TestServer
 
@@ -223,3 +224,66 @@ def test_float16_run_over_the_network(tmp_path):   # docs/superpowers/specs/2026
     _, s32 = asyncio.run(one(NET, tmp_path / "f32"))
     f16, f32 = _probe_weight_bytes(ev), _probe_weight_bytes(events(s32))
     assert f16 and f32 and sum(f16) < sum(f32)
+
+
+def _count_weight_encodes(monkeypatch):
+    """Every encode of a probe's weights (the calls that pass `half`), as (id of the start dict, bytes' content id)."""
+    import host.coordinator.netdevice as nd
+    from host.encoding import content_id
+    calls, real = [], nd.encode_tensor_set
+
+    def counting(tensors, *a, **kw):
+        out = real(tensors, *a, **kw)
+        if "half" in kw:
+            calls.append((id(tensors), content_id(out)))
+        return out
+
+    monkeypatch.setattr(nd, "encode_tensor_set", counting)
+    return calls
+
+
+@pytest.mark.parametrize("weights", ["float16", "float32"])
+def test_a_round_encodes_its_weights_once_for_every_device(tmp_path, monkeypatch, weights):  # final review, Imp. 1
+    calls = _count_weight_encodes(monkeypatch)
+
+    async def main():
+        c, server, base = await start(replace(NET, weights=weights, min_devices=3), tmp_path)
+        clients = [asyncio.create_task(NetClient(base, d).run()) for d in ("dev-a", "dev-b", "dev-c")]
+        s = await c.run_async()
+        await asyncio.wait_for(asyncio.gather(*clients), 10)
+        await server.close()
+        return c, s
+
+    c, s = asyncio.run(main())
+    ev = events(s)
+    assert s.rounds == 3 and not any(e["event"] == "dropped" for e in ev)
+    assert sum(e["event"] == "probe" for e in ev) == 9
+    assert len(calls) == 3  # one encode per round, not one per device
+    assert len({cid for _, cid in calls}) == 3  # each round's weights differ: no bytes reused across rounds
+    replayed = replay(s.run_dir)
+    assert all(torch.equal(replayed[k], c.weights[k]) for k in c.weights)
+
+
+def test_an_async_version_is_encoded_once_and_never_reused_for_another(tmp_path, monkeypatch):  # final review, Imp. 1
+    calls = _count_weight_encodes(monkeypatch)
+    cfg = replace(NET, weights="float16", mode="async", buffer=2, max_rounds=4, min_devices=2)
+
+    async def main():
+        c, server, base = await start(cfg, tmp_path)
+        clients = [NetClient(base, d) for d in ("dev-a", "dev-b")]
+        tasks = [asyncio.create_task(cl.run()) for cl in clients]
+        s = await c.run_async()
+        await asyncio.wait_for(asyncio.gather(*tasks), 10)
+        await server.close()
+        return s, clients
+
+    s, clients = asyncio.run(main())
+    ev = events(s)
+    versions = {e["job"]: e["round"] for e in ev if e["event"] == "job_start"}
+    probes = [m for cl in clients for m in cl.received if m.get("type") == "probe"]
+    assert len(calls) == len(set(versions.values())) < len(probes)  # once per version, shared by its jobs
+    by_version = {}
+    for m in probes:
+        by_version.setdefault(versions[m["round"]], set()).add(m["weights_id"])
+    assert all(len(ids) == 1 for ids in by_version.values())  # a version's jobs all get the same bytes
+    assert len(set().union(*by_version.values())) == len(by_version)  # different versions, different bytes

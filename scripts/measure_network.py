@@ -9,15 +9,18 @@ encode_change of a real trained - start (M3 runs the job's chunk from start). Up
 raw size is the one that counts; the zstd size is what a browser that compressed them would send.
 --config: take the optimizer and lr (and data windows) from a run config, so the change is a real one; without it the
 default RunConfig (SGD, lr 0.1) trains the chunk.
+It also prints the host's time to encode a round's weights (once per round, shared by every device; with float16,
+start_weights included) and, with float16, to decode one uploaded change.
 """
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 
 from host.coordinator.engine import build_run
 from host.coordinator.netdevice import split_chunk
 from host.coordinator.store import compress_if_smaller, gzip_if_smaller
-from host.encoding import encode_change, encode_tensor_set
+from host.encoding import decode_tensor_set, encode_change, encode_tensor_set
 from host.experiments.config import RunConfig, load_config
 from host.interp import run_chunk
 from host.transfer import start_weights
@@ -34,6 +37,12 @@ def after(data: bytes) -> int:
     return len(zst or gz or data)
 
 
+def _timed(fn):
+    t0 = time.perf_counter()
+    out = fn()
+    return out, time.perf_counter() - t0
+
+
 def measure(model: str, batch: int, steps: int, weights: str = "float32", config: str | None = None) -> dict:
     if weights not in ("float32", "float16"):
         raise ValueError(f"weights must be float32 or float16, not {weights!r}")
@@ -44,12 +53,18 @@ def measure(model: str, batch: int, steps: int, weights: str = "float32", config
     chunk = {"x": setup.x[idx], "y": setup.y[idx]}
     parts = split_chunk(chunk, batch)
     if weights == "float16":
-        start = start_weights(setup.weights)  # what a device downloads and trains from
+        # the host's work per round (async: per version), shared by every device: round, then encode the weights
+        start, t_start = _timed(lambda: start_weights(setup.weights))  # what a device downloads and trains from
         down = {**start, **setup.consts}
+        _, t_encode = _timed(lambda: encode_tensor_set(down, shuffle=True, half=True))
         trained, _ = run_chunk(setup.ir, down, chunk, {"lr": cfg.lr})  # the job's chunk with M3, from start
         up = encode_change({k: trained[k] - start[k] for k in start})
+        _, t_decode = _timed(lambda: decode_tensor_set(up))  # per result: the host decodes the uploaded change
         return {
             "steps": len(idx) // batch,
+            "start_seconds": t_start,
+            "encode_seconds": t_start + t_encode,
+            "decode_seconds": t_decode,
             "weights_raw": len(encode_tensor_set(down, half=True)),
             "weights_before": before(encode_tensor_set(down, half=True)),
             "weights_after": after(encode_tensor_set(down, shuffle=True, half=True)),
@@ -60,8 +75,10 @@ def measure(model: str, batch: int, steps: int, weights: str = "float32", config
             "upload_zstd": after(up),  # what a browser that compressed them would send
         }
     weights = {**setup.weights, **setup.consts}
+    _, t_encode = _timed(lambda: encode_tensor_set(weights, shuffle=True))
     return {
         "steps": len(idx) // batch,
+        "encode_seconds": t_encode,
         "weights_raw": len(encode_tensor_set(weights)),
         "weights_before": before(encode_tensor_set(weights)),
         "weights_after": after(encode_tensor_set(weights, shuffle=True)),
@@ -88,6 +105,11 @@ if __name__ == "__main__":
     for what in ("weights", "chunk"):
         print(f"  {what:<8} raw {mb(m[what + '_raw'])}   before {mb(m[what + '_before'])}   after {mb(m[what + '_after'])}"
               f"   ({m[what + '_after'] / m[what + '_before']:.1%} of before)")
+    if half:
+        print(f"  host     encode {m['encode_seconds']:.3f} s per round (start_weights {m['start_seconds']:.3f} s), "
+              f"once for every device; decode {m['decode_seconds']:.3f} s per uploaded change")
+    else:
+        print(f"  host     encode {m['encode_seconds']:.3f} s per round, once for every device")
     if half:
         print(f"  upload   {mb(m['upload'])} raw (counts: uploads are not compressed)   zstd would give {mb(m['upload_zstd'])}")
     else:

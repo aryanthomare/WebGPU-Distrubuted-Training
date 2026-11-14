@@ -7,7 +7,7 @@ from collections.abc import Mapping
 import numpy as np
 import torch
 
-from host.transfer import SCALE_EXP_LIMIT, f16_bits, f16_values, representable, scale_exp
+from host.transfer import SCALE_EXP_LIMIT, f16_bits, f16_values, scale_exp
 
 MAGIC = b"WGTS"
 VERSION = 1          # float32/int/bool/uint8 sets
@@ -82,6 +82,19 @@ def _f16_wire(name: str, t: torch.Tensor, s: int | None) -> tuple[int, bytes]:
         raise EncodingError(f"tensor {name!r}: {e}") from None
 
 
+def _exact_f16(t: torch.Tensor) -> bytes | None:
+    """The float16 bytes of a float32 tensor whose values are all exactly float16 values (`representable`), else
+    None. One rounding pass: the bits are kept only if they decode to the input's float32 bits."""
+    x = t.detach().cpu().contiguous().numpy()
+    try:
+        bits = f16_bits(x)
+    except ValueError:  # NaN, infinity or beyond 65,504: not a float16 value
+        return None
+    if not np.array_equal(f16_values(bits).view(np.uint32), x.view(np.uint32)):
+        return None
+    return bits.astype("<u2").tobytes()
+
+
 def _pack(entries: list[dict], blobs: list[tuple[int, bytes]], version: int) -> bytes:
     header = json.dumps({"tensors": entries}, sort_keys=True, separators=(",", ":")).encode()
     pre = _PREFIX.pack(MAGIC, version, len(header)) + header
@@ -102,8 +115,8 @@ def encode_tensor_set(tensors: Mapping[str, torch.Tensor], shuffle: bool = False
     as without `half`)."""
     entries, blobs, offset, any_f16 = [], [], 0, False
     for name, t in tensors.items():
-        if half and t.dtype == torch.float32 and representable(t):
-            _, raw = _f16_wire(name, t, 0)
+        raw = _exact_f16(t) if half and t.dtype == torch.float32 else None
+        if raw is not None:
             entries.append(_entry(name, "float32", "float16", len(raw), offset, t))
             any_f16 = True
         else:

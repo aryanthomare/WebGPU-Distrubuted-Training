@@ -6,6 +6,7 @@ import secrets
 import time
 
 from host.coordinator.sim import DeviceDropped, ProbeResult, TrainResult
+from host.coordinator.simclock import offload
 from host.encoding import encode_tensor_set
 
 
@@ -37,6 +38,27 @@ def _matmul(reply: dict) -> dict | None:
 
 def _rows(tensors: dict) -> int:
     return next(iter(tensors.values())).shape[0]
+
+
+class StartSet(dict):
+    """The weights every device of one round (async: one version) starts from. Network devices keep the set's
+    encoding on it, so a round encodes its weights once, off the event loop, and every device gets the same bytes
+    (the same content id). A new round or version makes a new StartSet: bytes never outlive the weights they encode."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.encoded: dict[bool, asyncio.Future] = {}  # half -> the encode (shared by every device's probe)
+
+
+async def encoded_weights(weights: dict, half: bool) -> bytes:
+    """weights as a probe sends them (byte-shuffled; float16 where exact if half): once per StartSet, else inline."""
+    if not isinstance(weights, StartSet):
+        return encode_tensor_set(weights, shuffle=True, half=half)
+    job = weights.encoded.get(half)
+    if job is None:
+        job = weights.encoded[half] = asyncio.ensure_future(
+            offload(None, lambda: encode_tensor_set(weights, shuffle=True, half=half)))
+    return await asyncio.shield(job)  # a device's probe cancelled mid-encode leaves the encode to the others
 
 
 PART_BYTES = 2 * 2**20  # a chunk travels in parts of at most this many uncompressed bytes (protocol 2)
@@ -101,7 +123,7 @@ class NetDevice:
         self._probed = rnd  # a prefetch for this job that lands from now on is not sent
         self._start = weights
         self._params = [i["state_dict"] for i in ir.get("inputs", []) if i["role"] == "param"]
-        w = encode_tensor_set(weights, shuffle=True, half=half)
+        w = await encoded_weights(weights, half)
         wid = await self.store.put_async(w, rnd)
         pre = self._pre if self._pre and self._pre["round"] == rnd else None  # the device fetched it already
         if pre:

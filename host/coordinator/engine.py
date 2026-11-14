@@ -11,6 +11,7 @@ from pathlib import Path
 import torch
 
 from host.coordinator.evaluate import evaluate
+from host.coordinator.netdevice import StartSet
 from host.coordinator.simclock import offload
 from host.coordinator.sim import DeviceDropped
 from host.coordinator.sizing import chunk_rows, first_round, fit_timing
@@ -185,10 +186,10 @@ class Coordinator:
             self.active.discard(did)
             self.log.event("left", device=did, round=self.round)
 
-    def _start(self) -> dict:
+    def _start(self) -> StartSet:
         """The weights devices get now (also what verification replays): float16 runs round the params through
-        float16; consts are sent as they are."""
-        return {**(start_weights(self.weights) if self.half else self.weights), **self.consts}
+        float16; consts are sent as they are. A new set each call: network devices encode it once and share it."""
+        return StartSet({**(start_weights(self.weights) if self.half else self.weights), **self.consts})
 
     def _moved(self, t) -> dict:
         """A device's result as full weights: the master plus its change in float16 runs, else its weights."""
