@@ -233,6 +233,24 @@ def test_m3_fixtures_are_served_for_phone_checks(tmp_path):  # bench jobs that r
     assert asyncio.run(main()) == [200, True, 200, False]
 
 
+def test_transfer_fixtures_are_served_for_phone_checks(tmp_path):  # float16 transfer checks in tests/cases.js fetch these
+    async def main():
+        c, server, base = await start(NET, tmp_path)
+        out = []
+        async with aiohttp.ClientSession() as http:
+            async with http.get(base + "fixtures/transfer/f16_vectors.json") as r:
+                out += [r.status, r.status == 200 and "cases" in await r.json(content_type=None)]
+            for name in ("sizes.json", "spiral_start.wgts", "spiral_change.wgts"):
+                async with http.get(base + "fixtures/transfer/" + name) as r:
+                    out.append(r.status)
+        c.stop()
+        await c.run_async()
+        await server.close()
+        return out
+
+    assert asyncio.run(main()) == [200, True, 200, 200, 200]
+
+
 def test_spiral_boundary_shape_and_agreement():
     import torch
     from host.coordinator.views import spiral_boundary
