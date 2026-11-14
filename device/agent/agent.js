@@ -20,7 +20,8 @@ export class Agent {
    * @param send (msg) => void                          JSON message to the host
    * @param getObject (id) => Promise<Uint8Array>       raw GET /obj/<id>
    * @param upload (round, bytes) => Promise<string>    POST /upload/<round>, returns the weights ID
-   * @param loadRuntime (ir) => Promise<Runtime>        M5 runtime: setWeights, runChunk, readWeights, readChanges, destroy
+   * @param loadRuntime (ir) => Promise<Runtime>        M5 runtime: setWeights (async: GPU out of memory rejects with a
+   *                                                    RangeError), runChunk, readWeights, readChanges, destroy
    * @param status (obj) => void                        progress for the page
    * @param cacheBytes number                           the cache_bytes this device reported in hello
    */
@@ -116,7 +117,8 @@ export class Agent {
       if (bytes.length <= this.cacheBytes) this.cached = { id: msg.weights_id, weights };
     }
     const batch = decodeTensorSet(await this.#take(msg.batch_id));
-    this.runtime.setWeights(weights);
+    // GPU errors setting them surface here: out of memory as a RangeError (the retry above), others as gpu_error
+    await this.runtime.setWeights(weights);
     const { losses, gpuMs } = await this.runtime.runChunk(batch, msg.hyper);
     this.probedRound = msg.round;
     const c = this.runtime.matmulChoice; // the kernel it runs (spec/protocol.md, probe_result.matmul)

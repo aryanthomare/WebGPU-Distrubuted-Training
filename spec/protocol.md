@@ -246,7 +246,8 @@ host → A, B   probe{round 13} ...
 ```
 
 **Out of memory on the device (protocol 3).** If a `probe` fails with an allocation error while fetching or decoding
-(a JavaScript `RangeError`), the device drops its cached weights and any prefetched data and runs the probe once more.
+(a JavaScript `RangeError`), or the GPU runs out of memory while the weights are set (their upload, float16 decode and
+start copy), the device drops its cached weights and any prefetched data and runs the probe once more.
 A second failure, or one during a `job`, is reported as `limit_exceeded`.
 
 ## Tests

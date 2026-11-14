@@ -113,6 +113,17 @@ test('bench_mlp (the performance benchmark, small): probe then chunk in parts ma
 });
 
 // float16 transfers (protocol 4)
+test('GPU errors setting float16 weights are thrown: out of memory as a RangeError, the rest before any training', async () => {
+  const r = await inPage('setWeightsGpuErrorScenario');
+  assert.match(r.oom, /^RangeError: GPU out-of-memory error/);
+  assert.equal(r.startAfterOom, true);
+  assert.equal(r.retry, 'no error');
+  assert.deepEqual(r.mismatches, []);
+  assert.equal(r.changes, 4);
+  assert.match(r.staleRun, /^Error: GPU validation error/);
+  assert.match(r.validation, /^Error: GPU validation error/);
+});
+
 test('float16 weights decode exactly; the change after probe + chunk is within round_tolerance of M3', async () => {
   const r = await inPage('runtimeChangeScenario');
   assert.deepEqual(r.mismatches, []);

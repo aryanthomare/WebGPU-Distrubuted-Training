@@ -701,6 +701,64 @@ export async function transferTiming(fixture) {
 }
 
 /**
+ * Fault injection on a shared GPU device (restore() undoes it): `oom` = how many coming out-of-memory error scopes
+ * report an (injected) out-of-memory error; `badBuffer` = how many coming createBuffer calls make an invalid buffer
+ * (a size beyond maxBufferSize: a real validation error).
+ */
+function injectFaults(device) {
+  const push = device.pushErrorScope.bind(device), pop = device.popErrorScope.bind(device), create = device.createBuffer.bind(device);
+  const scopes = [];
+  const fault = { oom: 0, badBuffer: 0, restore: () => { for (const k of ['pushErrorScope', 'popErrorScope', 'createBuffer']) delete device[k]; } };
+  device.pushErrorScope = (filter) => { scopes.push(filter); push(filter); };
+  device.popErrorScope = async () => {
+    const filter = scopes.pop(), error = await pop();
+    if (filter === 'out-of-memory' && fault.oom > 0) { fault.oom--; return error ?? { message: 'injected out of memory' }; }
+    return error;
+  };
+  device.createBuffer = (d) => {
+    if (fault.badBuffer > 0) { fault.badBuffer--; return create({ ...d, size: device.limits.maxBufferSize + 4 }); }
+    return create(d);
+  };
+  return fault;
+}
+
+/**
+ * GPU errors in setWeights (final review, Important 2), on the spiral MLP with float16 weights: an out-of-memory
+ * error on the first float16 set (start buffers and decodes) rejects with a RangeError and leaves no start buffers;
+ * a clean retry sets the weights exactly and trains; an invalid decode source rejects with a validation error, and a
+ * caller that did not await setWeights gets that error from runChunk instead of training on stale contents.
+ */
+export async function setWeightsGpuErrorScenario() {
+  const { loadGraph } = await import('../runtime.js');
+  const { float16Values } = await import('../encoding.js');
+  const { ir, expected, sets } = await loadSpiralFixture();
+  const start = decodeTensorSet(await (await fetch('/fixtures/transfer/spiral_start.wgts')).arrayBuffer());
+  const device = await getDevice();
+  const rt = await loadGraph(device, ir, { matmul: 'tiled' });
+  const fault = injectFaults(device);
+  const caught = async (fn) => { try { await fn(); return 'no error'; } catch (e) { return `${e.name}: ${e.message}`; } };
+  const out = {};
+  try {
+    fault.oom = 1;
+    out.oom = await caught(() => rt.setWeights(start));
+    out.startAfterOom = rt.start === null;
+    out.retry = await caught(() => rt.setWeights(start));
+    out.mismatches = [];
+    for (const [name, t] of await rt.readWeights()) {
+      sameList(f32Bits(t.data), f32Bits(float16Values(start.get(name).data)), `start ${name}`, out.mismatches);
+    }
+    await rt.runChunk(sets.probe, { lr: expected.lr });
+    out.changes = (await rt.readChanges()).size;
+    fault.badBuffer = 1;
+    const set = rt.setWeights(start); // not awaited
+    Promise.resolve(set).catch(() => {});
+    out.staleRun = await caught(() => rt.runChunk(sets.probe, { lr: expected.lr }));
+    out.validation = await caught(() => set);
+  } finally { fault.restore(); rt.destroy(); }
+  return out;
+}
+
+/**
  * The spiral MLP in a float16 run: set the host's float16 start weights (fixtures/transfer/spiral_start.wgts), check
  * readWeights gives them exactly, run probe + chunk, readChanges, and compare with M3's change from the same start
  * (spiral_change.wgts): err = ||gpu - m3|| / ||m3|| over all params (round_tolerance's measure on a change).
