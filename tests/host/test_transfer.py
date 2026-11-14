@@ -161,3 +161,15 @@ def test_vectors_hold_the_spec_values():
         assert list(f16_bits(x, c["s"])) == c["bits"]
     for e in doc["scale"]:
         assert scale_exp(np.array(e["x"], np.uint32).view(np.float32)) == e["s"]
+
+
+def test_device_fixtures_are_current():
+    """The files the device is tested against (sizes.json, sets.json and the tensor sets); the spiral sets come from
+    an M3 run, so they are checked by decoding: start is float16, change is the float16 encoding of a float32 change."""
+    d = VECTORS.parent
+    assert (d / "sizes.json").read_text() == json.dumps(make_f16_vectors.build_sizes(), separators=(",", ":")) + "\n"
+    sets = {n: (d / n).read_bytes() for n in ("change_small.wgts", "mixed.wgts", "spiral_start.wgts", "spiral_change.wgts")}
+    built = make_f16_vectors.build_sets()
+    for n in ("change_small.wgts", "mixed.wgts", "spiral_start.wgts"):
+        assert sets[n] == built[n], n
+    assert json.loads((d / "sets.json").read_text()) == {k: make_f16_vectors.describe(v) for k, v in sets.items()}

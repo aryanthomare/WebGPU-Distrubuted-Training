@@ -20,7 +20,7 @@ export class Agent {
    * @param send (msg) => void                          JSON message to the host
    * @param getObject (id) => Promise<Uint8Array>       raw GET /obj/<id>
    * @param upload (round, bytes) => Promise<string>    POST /upload/<round>, returns the weights ID
-   * @param loadRuntime (ir) => Promise<Runtime>        M5 runtime: setWeights, runChunk, readWeights, destroy
+   * @param loadRuntime (ir) => Promise<Runtime>        M5 runtime: setWeights, runChunk, readWeights, readChanges, destroy
    * @param status (obj) => void                        progress for the page
    * @param cacheBytes number                           the cache_bytes this device reported in hello
    */
@@ -140,9 +140,12 @@ export class Agent {
       steps += r.steps;
       gpuMs += r.gpuMs;
     }
+    // a float16 run (protocol 4) uploads the change since the probe's weights; read outside the upload's try, so a
+    // non-finite change is reported (code non_finite, the runtime kept) instead of looking like a refused upload
+    const changes = msg.result_kind === 'change' ? await this.runtime.readChanges() : null;
     let weightsId;
     try {
-      weightsId = await this.upload(msg.round, encodeTensorSet(await this.runtime.readWeights()));
+      weightsId = await this.upload(msg.round, encodeTensorSet(changes ?? await this.runtime.readWeights()));
     } catch (e) {
       // the host refused it (e.g. we missed the deadline): it no longer wants this result; not a GPU fault
       this.status({ type: 'upload_failed', round: msg.round, message: e.message });

@@ -124,3 +124,87 @@ test('refuses a bad shuffle', () => {
   new DataView(grown.buffer).setUint32(8, new TextEncoder().encode(bad).length, true);
   assert.throws(() => decodeTensorSet(grown), /shuffle/);
 });
+
+// ---- float16 (encoding version 2) ----
+const tx = (name) => new Uint8Array(fixture(`fixtures/transfer/${name}`));
+const SETS = JSON.parse(fixture('fixtures/transfer/sets.json'));
+
+/** Rewrite a set's header entries (edit(entries, prefix view)) and re-pack the file with the same data region. */
+function rewrite(bytes, edit, version) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const hlen = view.getUint32(8, true);
+  const header = JSON.parse(new TextDecoder().decode(bytes.subarray(12, 12 + hlen)));
+  edit(header.tensors);
+  const h = new TextEncoder().encode(JSON.stringify(header));
+  const align = (n) => Math.ceil(n / 256) * 256;
+  const oldStart = align(12 + hlen), newStart = align(12 + h.length);
+  const out = new Uint8Array(newStart + bytes.length - oldStart);
+  out.set(bytes.subarray(0, 12));
+  const ov = new DataView(out.buffer);
+  ov.setUint32(8, h.length, true);
+  if (version !== undefined) ov.setUint32(4, version, true);
+  out.set(h, 12);
+  out.set(bytes.subarray(oldStart), newStart);
+  return out;
+}
+
+test('decodes host-written float16 sets to the host bits and scales', () => {
+  for (const [file, want] of Object.entries(SETS)) {
+    const set = decodeTensorSet(tx(file));
+    for (const [name, w] of Object.entries(want)) {
+      const t = set.get(name);
+      assert.equal(t.dtype, 'float32', `${file} ${name}`);
+      assert.equal(t.wire, 'float16', `${file} ${name}`);
+      assert.deepEqual(t.shape, w.shape, `${file} ${name}`);
+      assert.ok(t.data instanceof Uint16Array, `${file} ${name}`);
+      assert.deepEqual([...t.data], w.bits, `${file} ${name}`);
+      assert.equal(t.scaleExp, w.scale_exp ?? 0, `${file} ${name}`);
+    }
+  }
+  const mixed = decodeTensorSet(tx('mixed.wgts')); // version 2 with float32 (shuffled) and int64 next to float16
+  assert.equal(mixed.get('full').wire, undefined);
+  assert.deepEqual([...mixed.get('full').data], [Math.fround(0.1), 3]);
+  assert.deepEqual([...mixed.get('y').data], [3, -1]);
+  assert.equal(mixed.get('y').dtype, 'int64');
+});
+
+test('re-encodes host change sets byte for byte (version 2, scale_exp always written)', () => {
+  for (const f of ['change_small.wgts', 'spiral_change.wgts']) {
+    const bytes = tx(f);
+    assert.deepEqual(encodeTensorSet(decodeTensorSet(bytes)), bytes, f);
+  }
+  const set = new Map([['w', { dtype: 'float32', wire: 'float16', shape: [3], data: Uint16Array.of(1, 2, 3) }]]);
+  const bytes = encodeTensorSet(set); // no scaleExp: written as 0
+  assert.equal(new DataView(bytes.buffer).getUint32(4, true), 2);
+  assert.match(new TextDecoder().decode(bytes.subarray(12, 200)), /"offset":0,"scale_exp":0,"shape":\[3\]/);
+  assert.equal(decodeTensorSet(bytes).get('w').scaleExp, 0);
+  assert.throws(() => encodeTensorSet(new Map([['w', { ...set.get('w'), data: Float32Array.of(1, 2, 3) }]])), /Uint16Array/);
+  assert.throws(() => encodeTensorSet(new Map([['w', { ...set.get('w'), scaleExp: 300 }]])), /scale_exp/);
+});
+
+test('float16Values decodes exactly, as the host does', async () => {
+  const { float16Values } = await import('../encoding.js');
+  const sizes = JSON.parse(fixture('fixtures/transfer/sizes.json'));
+  for (const d of sizes.decode) {
+    const got = float16Values(Uint16Array.from(d.bits));
+    assert.deepEqual([...new Uint32Array(got.buffer)], d.values);
+  }
+  assert.deepEqual([...float16Values(Uint16Array.of(0x3C00, 0x8001), 3)], [0.125, -(2 ** -27)]);
+});
+
+test('refuses bad float16 tensors', () => {
+  const small = tx('change_small.wgts');
+  const entry = (n, f) => (es) => f(es.find((e) => e.name === n));
+  assert.throws(() => decodeTensorSet(rewrite(small, () => {}, 1)), /version/);
+  assert.throws(() => decodeTensorSet(rewrite(small, entry('a', (e) => { e.scale_exp = 256; }))), /scale_exp/);
+  assert.throws(() => decodeTensorSet(rewrite(small, entry('a', (e) => { e.scale_exp = 1.5; }))), /scale_exp/);
+  assert.throws(() => decodeTensorSet(rewrite(small, entry('a', (e) => { e.shuffle = 4; }))), /shuffle/);
+  assert.throws(() => decodeTensorSet(rewrite(small, entry('a', (e) => { e.nbytes = 12; }))), /nbytes/);
+  assert.throws(() => decodeTensorSet(rewrite(small, entry('c', (e) => { e.scale_exp = -200; }))), /float32/);
+  const mixed = tx('mixed.wgts');
+  assert.throws(() => decodeTensorSet(rewrite(mixed, entry('full', (e) => { e.scale_exp = 0; }))), /scale_exp/);
+  const inf = small.slice(); // 'a' is the first tensor: its first value at the data start
+  const hlen = new DataView(inf.buffer).getUint32(8, true);
+  new DataView(inf.buffer).setUint16(Math.ceil((12 + hlen) / 256) * 256, 0x7C00, true);
+  assert.throws(() => decodeTensorSet(inf), /infinity or NaN/);
+});
