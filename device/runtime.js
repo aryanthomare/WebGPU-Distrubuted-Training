@@ -9,6 +9,7 @@ import { compileNode, generateNode } from './gpu.js';
 import { KERNELS } from './kernels/index.js';
 import { lower } from './lower.js';
 import { checkSizes, planBuffers } from './plan.js';
+import { decodeF16, encodeChanges } from './transfer.js';
 
 const BYTES = 4; // every GPU storage type here (f32, i32, u32) is 4 bytes
 // Steps per submit: keeps each command buffer short, well under the OS GPU watchdog (~2 s on Windows).
@@ -80,6 +81,7 @@ export class Runtime {
     });
     this.lossRef = ir.outputs.find((o) => o.role === 'loss').ref;
     this.buffers = new Map();
+    this.start = null; // param name -> the params as last set (float16 runs: what readChanges subtracts), once needed
     this.steps = [];
     this.lost = null;
     device.lost.then((info) => { this.lost = info.message || info.reason || 'unknown reason'; });
@@ -224,6 +226,9 @@ export class Runtime {
   /**
    * Upload weights (Map<state_dict name, Tensor>: the params, plus the graph's constants) after checking them
    * against the graph, and reset the optimizer state to zeros (spec/ir.md: state starts at zero when weights are set).
+   * Float16 tensors (`wire: 'float16'`, a float16 run's download) are decoded to float32 on the GPU. From the first
+   * set with a float16 tensor on, every set's params are also copied to `start` buffers (allocated once, for the life
+   * of the runtime), so readChanges can give trained - start; float32 runs allocate nothing extra.
    */
   setWeights(weights) {
     this.#checkAlive();
@@ -239,16 +244,46 @@ export class Runtime {
       if (JSON.stringify(t.shape) !== JSON.stringify(p.shape)) {
         throw new Error(`weight ${p.state_dict}: shape ${JSON.stringify(t.shape)} does not match the graph ${JSON.stringify(p.shape)}`);
       }
+      if (t.wire === 'float16' && t.scaleExp) throw new Error(`weight ${p.state_dict}: float16 weights carry no scale (scale_exp ${t.scaleExp})`);
     }
     if (this.stateInputs.length) {
       const enc = this.device.createCommandEncoder();
       for (const s of this.stateInputs) enc.clearBuffer(this.buffers.get(s.name));
       this.device.queue.submit([enc.finish()]);
     }
+    let half = false;
     for (const p of loaded) {
       const t = weights.get(p.state_dict);
+      if (t.wire === 'float16') { half = true; this.#decodeInto(p, t.data); continue; }
       this.device.queue.writeBuffer(this.buffers.get(p.name), 0, t.data.buffer, t.data.byteOffset, t.data.byteLength);
     }
+    if (half && !this.start) {
+      this.start = new Map(this.params.map((p) => {
+        const size = Math.max(BYTES, numelOf(p.shape) * BYTES);
+        this.plannedBytes += size;
+        return [p.name, this.device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })];
+      }));
+    }
+    if (this.start) {
+      const enc = this.device.createCommandEncoder();
+      for (const p of this.params) {
+        const size = numelOf(p.shape) * BYTES;
+        if (size) enc.copyBufferToBuffer(this.buffers.get(p.name), 0, this.start.get(p.name), 0, size);
+      }
+      this.device.queue.submit([enc.finish()]);
+    }
+  }
+
+  /** Upload float16 bits (two per word) and decode them into a param or const buffer (transfer.js). */
+  #decodeInto(p, bits) {
+    const n = bits.length, size = Math.ceil(n / 2) * BYTES;
+    if (!n) return;
+    let words = bits; // encoding.js decodes into whole words; anything else is copied into some
+    if (bits.byteOffset % BYTES || bits.buffer.byteLength < bits.byteOffset + size) { words = new Uint16Array(size / 2); words.set(bits); }
+    const src = this.device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    this.device.queue.writeBuffer(src, 0, words.buffer, words.byteOffset, size);
+    decodeF16(this.device, src, this.buffers.get(p.name), n);
+    src.destroy(); // freed once the decode has run
   }
 
   #writeHyper(hyper) {
@@ -345,8 +380,27 @@ export class Runtime {
     }
   }
 
+  /**
+   * The change since the params were last set, as float16 (a float16 run's upload, spec/protocol.md version 4):
+   * Map<state_dict name, { dtype, wire: 'float16', shape, data: Uint16Array, scaleExp }> in graph order, one
+   * readback. A non-finite change throws with code 'non_finite' (transfer.js encodeChanges).
+   */
+  readChanges() {
+    return this.#guard(() => this.#readChanges());
+  }
+
+  async #readChanges() {
+    if (!this.start) throw new Error('readChanges: no start weights (set float16 weights first)');
+    const changes = await encodeChanges(this.device, this.params.map((p) => ({
+      name: p.state_dict, trained: this.buffers.get(p.name), start: this.start.get(p.name), n: numelOf(p.shape),
+    })));
+    return new Map(this.params.map((p) => [p.state_dict, { dtype: p.dtype, wire: 'float16', shape: p.shape, ...changes.get(p.state_dict) }]));
+  }
+
   destroy() {
     for (const b of this.buffers.values()) b.destroy();
     this.buffers.clear();
+    for (const b of this.start?.values() ?? []) b.destroy();
+    this.start = null;
   }
 }

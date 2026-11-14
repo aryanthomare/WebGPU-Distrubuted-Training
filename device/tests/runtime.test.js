@@ -111,3 +111,15 @@ test('bench_mlp (the performance benchmark, small): probe then chunk in parts ma
   assert.deepEqual(r.steps, [1, 2, 3]);
   assert.deepEqual(r.mismatches, []);
 });
+
+// float16 transfers (protocol 4)
+test('float16 weights decode exactly; the change after probe + chunk is within round_tolerance of M3', async () => {
+  const r = await inPage('runtimeChangeScenario');
+  assert.deepEqual(r.mismatches, []);
+  assert.deepEqual(r.keys, ['0.weight', '0.bias', '2.weight', '2.bias']);
+  assert.ok(r.wires.every((w) => w === 'float16'), JSON.stringify(r.wires));
+  console.log(`float16 spiral change vs M3: ${r.err}`);
+  assert.ok(r.err <= 0.05, `||gpu - m3|| / ||m3|| = ${r.err}`);
+  assert.match(r.noStart, /float16/);
+  assert.match(r.scaled, /scale/);
+});
