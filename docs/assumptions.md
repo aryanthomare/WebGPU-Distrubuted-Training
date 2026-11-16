@@ -218,7 +218,8 @@ When an assumption gets confirmed or overturned, move or edit it here.
     `python -m host.experiments.sample <run dir>` prints text from a run. Results in docs/benchmarks.md.
 - **Less waiting on the network (user confirmed 2026-11-10;** design in
   `docs/superpowers/specs/2026-11-10-network-design.md`, plan in `docs/superpowers/plans/2026-11-10-network.md`).
-  - **Lossless only:** decoded data and weights are bit-identical, and every job starts from the newest weights at
+  - **Lossless only** (for weights, replaced 2026-11-14 by "Float16 transfers" below; still the rule for data):
+    decoded data and weights are bit-identical, and every job starts from the newest weights at
     the moment it starts (a "speculative start" from weights fetched during the previous job was declined).
   - **Protocol 3:** the host serves tensor sets with float32 tensors byte-shuffled (spec/encoding.md) and keeps a
     zstd copy (level 3) next to the gzip copy, each only if it saves 10%; `GET /obj` picks by `Accept-Encoding`.
@@ -232,6 +233,21 @@ When an assumption gets confirmed or overturned, move or edit it here.
     Chunks are therefore sized one probe earlier than without prefetch. Sync mode is unchanged.
   - **Memory:** an allocation error on a probe drops the cache and prefetch and retries once, then reports
     `limit_exceeded`. Nothing is written to disk.
+- **Float16 transfers (user confirmed 2026-11-13; measured 2026-11-14;** design in
+  `docs/superpowers/specs/2026-11-13-float16-transfer-design.md`, results in docs/benchmarks.md, "Float16 transfers").
+  Replaces "lossless only" for weights; the rest of "Less waiting on the network" stays.
+  - **Setting:** `[network] weights = "float32"` (default, unchanged byte for byte) or `"float16"`. Training stays
+    float32 on every device; only the wire format changes.
+  - **Downloads:** the host's float32 master rounded to float16, only for tensors that are exactly representable
+    that way; constants such as -inf masks stay float32.
+  - **Uploads:** the round's change as float16 with a per-tensor power-of-two scale.
+  - **Rounding:** defined with integers: round to nearest even, subnormals kept (never flushed to zero); overflow,
+    NaN and infinity are encoder errors. Same result in numpy on the host and WGSL on the device.
+  - **Host:** keeps a float32 master and adds each change to it, so the strategies are unchanged.
+  - **Versions:** encoding version 2, protocol version 4.
+  - **Checks and replay** keep their strength: simulated runs are bit-exact, browser runs within GPU rounding.
+  - **Used by:** `configs/nanogpt-baby-lan.toml`, its async twin and `configs/nanogpt-char-lan.toml` (54.6% of the
+    float32 bytes for Baby GPT, 52.1% for `nanogpt-char`). Stages 2 and 3 (8-bit) are parked in future.md.
 - **Asynchronous training (user confirmed 2026-11-10;** design in
   `docs/superpowers/specs/2026-11-10-async-design.md`, plan in `docs/superpowers/plans/2026-11-10-async.md`).
   - `mode = "async"` (default `"sync"`): each device runs its own probe -> train -> report loop with jobs sized to
@@ -263,7 +279,7 @@ When an assumption gets confirmed or overturned, move or edit it here.
   - **Measured (RTX 5080, 2026-11-10):** 1,808 to 6,811 GFLOP/s; 127 to 65 kernels per step; 3,228 MB (one buffer
     per value) to 616 MB. All existing graphs still match M3. **Apple M4: 1,114 GFLOP/s** (193 ms/step), so the target is met.
   - **Batch size:** chosen per config from measurements (docs/benchmarks.md). LeNet-5 moved to batch 32, lr 0.4.
-  - Not built: float16, tiled convolution, a batch size per device (future.md).
+  - Not built: float16 compute, tiled convolution, a batch size per device (future.md).
 - **Moving less data: compression and prefetch (user confirmed 2026-11-09).** General for any model and dataset (no
   MNIST-specific encodings; devices do not keep copies of the dataset, which would not scale to big datasets on phones).
   - **Compression:** every bulk object (graph, weights, probe batch, chunk part) is also gzipped (level 1, on a worker
@@ -403,7 +419,7 @@ When an assumption gets confirmed or overturned, move or edit it here.
 - **bool is stored as u32 (0/1)** on the GPU, since WGSL can't put `bool` in storage buffers. The IR keeps `bool`.
 - **Layout ops (`permute`, `view`, `squeeze`, `unsqueeze`) are plain copy kernels** for now, so every kernel only
   sees tightly packed tensors. Zero-copy views are parked in [future.md](future.md).
-- **float32 only** for floating-point tensors. float16 is parked in [future.md](future.md).
+- **float32 only** for floating-point tensors in compute. float16 compute is parked in [future.md](future.md); float16 on the wire is built ("Float16 transfers" above).
 - PyTorch is the source of truth for the model. Direction is a general PyTorch → WebGPU path ("C3"), not hand-written models.
 - Host language: Python (needed to run PyTorch export).
 - Transport (details in plans.md, under Contracts): control messages over one WebSocket (WSS) per device;
