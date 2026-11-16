@@ -7,9 +7,9 @@ def test_float16_weights_and_upload_are_smaller_than_float32():
     assert f16["steps"] == f32["steps"] == 3
     assert f16["weights_raw"] < f32["weights_raw"]
     assert f16["weights_after"] < f32["weights_after"]
-    # the tensor data halves; on a 99-value model the change set's longer header (scale_exp, shuffle) costs one more
-    # 256-byte alignment step, so whole sets are compared on the real models (docs/benchmarks.md)
-    assert f16["upload_data"] < f32["upload_data"] / 1.5
+    # the tensor bytes halve; on a 99-value model the header and 256-byte padding are most of a set (the change set's
+    # longer header costs one more alignment step), so whole sets are compared on the real models (docs/benchmarks.md)
+    assert f16["upload_payload"] * 2 == f32["upload_payload"]
     assert 0 < f16["upload_zstd"]
     assert f16["chunk_after"] == f32["chunk_after"]  # the data chunk is not touched
 

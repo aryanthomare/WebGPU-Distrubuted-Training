@@ -14,6 +14,7 @@ It also prints the host's time to encode a round's weights (once per round, shar
 start_weights included) and, with float16, to decode one uploaded change.
 """
 import gzip
+import json
 import struct
 import sys
 import time
@@ -40,9 +41,11 @@ def after(data: bytes) -> int:
     return len(zst or gz or data)
 
 
-def data_bytes(data: bytes) -> int:
-    """A tensor set's bytes after its header and the padding to the first 256-byte boundary (spec/encoding.md)."""
-    return len(data) - -(-(12 + struct.unpack_from("<I", data, 8)[0]) // 256) * 256
+def payload(data: bytes) -> int:
+    """A tensor set's tensor bytes (the header's nbytes summed): without its header and 256-byte padding, which are most
+    of a tiny model's set (spec/encoding.md)."""
+    hlen = struct.unpack_from("<I", data, 8)[0]
+    return sum(e["nbytes"] for e in json.loads(data[12:12 + hlen])["tensors"])
 
 
 def _timed(fn):
@@ -80,7 +83,7 @@ def measure(model: str, batch: int, steps: int, weights: str = "float32", config
             "chunk_before": sum(before(encode_tensor_set(p)) for p in parts),
             "chunk_after": sum(after(encode_tensor_set(p, shuffle=True)) for p in parts),
             "upload": len(up),  # raw: a run without compress_uploads
-            "upload_data": data_bytes(up),
+            "upload_payload": payload(up),
             "upload_zstd": after(up),  # for comparison: browsers cannot send zstd
             "upload_gzip": len(gzip.compress(up, 6, mtime=0)),  # a run with compress_uploads
             "upload_bytes": up,
@@ -97,7 +100,7 @@ def measure(model: str, batch: int, steps: int, weights: str = "float32", config
         "chunk_before": sum(before(encode_tensor_set(p)) for p in parts),
         "chunk_after": sum(after(encode_tensor_set(p, shuffle=True)) for p in parts),
         "upload": len(encode_tensor_set(setup.weights)),  # devices upload raw, unshuffled
-        "upload_data": data_bytes(encode_tensor_set(setup.weights)),
+        "upload_payload": payload(encode_tensor_set(setup.weights)),
     }
 
 
