@@ -19,15 +19,15 @@ test('the GPU encoder and decoder reproduce every float16 vector', async () => {
   assert.ok(r.checked >= 80, `checked ${r.checked}`);
 });
 
-test('decodeF16 of 1, 2, 3 and 1,025 values equals the host', async () => {
+test('decodeF16 of 0, 1, 2, 3 and 1,025 values, in element order and as byte planes, equals the host', async () => {
   const r = await inPage('transferSizes', 'decode');
-  assert.deepEqual(r.sizes, [1, 2, 3, 1025]);
+  assert.deepEqual(r.sizes, [0, 1, 2, 3, 1025]);
   assert.deepEqual(r.mismatches, []);
 });
 
-test('encodeChanges of 1, 3 and 1,025 values and an unchanged tensor equals the host', async () => {
+test('encodeChanges of 0, 1, 3 and 1,025 values and an unchanged tensor equals the host, as byte planes', async () => {
   const r = await inPage('transferSizes', 'encode');
-  assert.deepEqual(r.sizes, [1, 3, 1025, 2]);
+  assert.deepEqual(r.sizes, [0, 1, 3, 1025, 2]);
   assert.deepEqual(r.mismatches, []);
 });
 

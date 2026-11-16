@@ -535,11 +535,14 @@ async function readBuffer(device, buf, bytes) {
 }
 
 /** decodeF16 of float16 bits on the GPU: the float32 bits. */
-async function gpuDecode(device, bits) {
+async function gpuDecode(device, bits, planes = false) {
   const { decodeF16 } = await import('../transfer.js');
-  const src = gpuBuffer(device, Uint16Array.from(bits)), dst = gpuBuffer(device, new Uint32Array(bits.length));
+  const words = Uint16Array.from(bits), n = words.length;
+  const bytes = new Uint8Array(words.buffer), data = new Uint8Array(2 * n); // planes: low bytes, then high bytes
+  for (let i = 0; i < n; i++) { data[i] = bytes[2 * i]; data[n + i] = bytes[2 * i + 1]; }
+  const src = gpuBuffer(device, planes ? data : words), dst = gpuBuffer(device, new Uint32Array(n));
   try {
-    decodeF16(device, src, dst, bits.length);
+    decodeF16(device, src, dst, n, { planes });
     return Array.from(new Uint32Array(await readBuffer(device, dst, bits.length * 4)));
   } finally { src.destroy(); dst.destroy(); }
 }
@@ -593,28 +596,35 @@ export async function transferSizes(kind) {
   const doc = await json('/fixtures/transfer/sizes.json');
   const mismatches = [];
   if (kind === 'decode') {
-    for (const [k, d] of doc.decode.entries()) sameList(await gpuDecode(device, d.bits), d.values, `decode ${k}`, mismatches);
+    for (const [k, d] of doc.decode.entries()) {
+      sameList(await gpuDecode(device, d.bits), d.values, `decode ${k}`, mismatches);
+      sameList(await gpuDecode(device, d.bits, true), d.values, `decode ${k} (planes)`, mismatches);
+    }
     return { sizes: doc.decode.map((d) => d.bits.length), mismatches };
   }
   if (kind === 'encode') {
+    const { float16Bits } = await import('../encoding.js');
     const got = await gpuChanges(device, doc.encode.map((e, k) => ({ ...e, name: `t${k}` })));
     doc.encode.forEach((e, k) => {
       const c = got.get(`t${k}`);
       if (c.scaleExp !== e.s) mismatches.push(`t${k}: scale ${c.scaleExp}, want ${e.s}`);
-      sameList(Array.from(c.data), e.bits, `t${k} bits`, mismatches);
+      if (c.shuffle !== 2) mismatches.push(`t${k}: shuffle ${c.shuffle}, want 2`);
+      sameList(Array.from(float16Bits(c)), e.bits, `t${k} bits`, mismatches);
     });
     return { sizes: doc.encode.map((e) => e.bits.length), mismatches };
   }
   if (kind === 'big') {
-    const { float16Values } = await import('../encoding.js');
+    const { float16Bits, float16Values } = await import('../encoding.js');
     const { f16BitsRef } = await import('./compare.js');
     const n = 64 * 65535 + 1;
     let seed = 7;
     const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed; };
     const bits = Uint16Array.from({ length: n }, () => { const b = rand() >>> 16; return (b & 0x7c00) === 0x7c00 ? b & 0xbfff : b; });
     const want = f32Bits(float16Values(bits));
-    const got = await gpuDecode(device, bits);
-    if (got.length !== n || got.some((g, i) => g !== want[i])) mismatches.push(`big decode: first difference at ${got.findIndex((g, i) => g !== want[i])}`);
+    for (const planes of [false, true]) {
+      const got = await gpuDecode(device, bits, planes);
+      if (got.length !== n || got.some((g, i) => g !== want[i])) mismatches.push(`big decode${planes ? ' (planes)' : ''}: first difference at ${got.findIndex((g, i) => g !== want[i])}`);
+    }
     const start = Uint32Array.from(want), trained = new Uint32Array(n);
     const startF = new Float32Array(start.buffer), trainedF = new Float32Array(trained.buffer);
     for (let i = 0; i < n; i++) trainedF[i] = startF[i] + ((rand() / 2 ** 32) - 0.5) * 1e-3;
@@ -626,8 +636,9 @@ export async function transferSizes(kind) {
     const s = top ? 14 - Math.floor(Math.log2(top)) : 0;
     if (c.scaleExp !== s) mismatches.push(`big encode: scale ${c.scaleExp}, want ${s}`);
     const diffBits = new Uint32Array(diff.buffer);
-    const i = diffBits.findIndex((u, k) => f16BitsRef(u, s) !== c.data[k]);
-    if (c.data.length !== n || i >= 0) mismatches.push(`big encode: first difference at ${i}`);
+    const cBits = float16Bits(c);
+    const i = diffBits.findIndex((u, k) => f16BitsRef(u, s) !== cBits[k]);
+    if (cBits.length !== n || i >= 0) mismatches.push(`big encode: first difference at ${i}`);
     return { sizes: [n], mismatches };
   }
   throw new Error(`unknown transferSizes kind ${kind}`);
@@ -730,7 +741,7 @@ function injectFaults(device) {
  */
 export async function setWeightsGpuErrorScenario() {
   const { loadGraph } = await import('../runtime.js');
-  const { float16Values } = await import('../encoding.js');
+  const { float16Bits, float16Values } = await import('../encoding.js');
   const { ir, expected, sets } = await loadSpiralFixture();
   const start = decodeTensorSet(await (await fetch('/fixtures/transfer/spiral_start.wgts')).arrayBuffer());
   const device = await getDevice();
@@ -745,7 +756,7 @@ export async function setWeightsGpuErrorScenario() {
     out.retry = await caught(() => rt.setWeights(start));
     out.mismatches = [];
     for (const [name, t] of await rt.readWeights()) {
-      sameList(f32Bits(t.data), f32Bits(float16Values(start.get(name).data)), `start ${name}`, out.mismatches);
+      sameList(f32Bits(t.data), f32Bits(float16Values(float16Bits(start.get(name)))), `start ${name}`, out.mismatches);
     }
     await rt.runChunk(sets.probe, { lr: expected.lr });
     out.changes = (await rt.readChanges()).size;
@@ -766,7 +777,7 @@ export async function setWeightsGpuErrorScenario() {
  */
 export async function runtimeChangeScenario() {
   const { loadGraph } = await import('../runtime.js');
-  const { float16Values } = await import('../encoding.js');
+  const { float16Bits, float16Values } = await import('../encoding.js');
   const { ir, expected, sets } = await loadSpiralFixture();
   const start = decodeTensorSet(await (await fetch('/fixtures/transfer/spiral_start.wgts')).arrayBuffer());
   const ref = decodeTensorSet(await (await fetch('/fixtures/transfer/spiral_change.wgts')).arrayBuffer());
@@ -783,14 +794,14 @@ export async function runtimeChangeScenario() {
     try { rt.setWeights(w); scaled = 'no error'; } catch (e) { scaled = e.message; }
     rt.setWeights(start);
     for (const [name, t] of await rt.readWeights()) {
-      sameList(f32Bits(t.data), f32Bits(float16Values(start.get(name).data)), `start ${name}`, mismatches);
+      sameList(f32Bits(t.data), f32Bits(float16Values(float16Bits(start.get(name)))), `start ${name}`, mismatches);
     }
     await rt.runChunk(sets.probe, { lr: expected.lr });
     await rt.runChunk(sets.chunk, { lr: expected.lr });
     const changes = await rt.readChanges();
     let num = 0, den = 0;
     for (const [name, c] of changes) {
-      const got = float16Values(c.data, c.scaleExp), want = float16Values(ref.get(name).data, ref.get(name).scaleExp);
+      const got = float16Values(float16Bits(c), c.scaleExp), want = float16Values(float16Bits(ref.get(name)), ref.get(name).scaleExp);
       if (JSON.stringify(c.shape) !== JSON.stringify(ref.get(name).shape)) mismatches.push(`${name}: shape ${c.shape}`);
       for (let i = 0; i < want.length; i++) { num += (got[i] - want[i]) ** 2; den += want[i] ** 2; }
     }

@@ -169,8 +169,9 @@ def test_device_fixtures_are_current():
     an M3 run, so they are checked by decoding: start is float16, change is the float16 encoding of a float32 change."""
     d = VECTORS.parent
     assert (d / "sizes.json").read_text() == json.dumps(make_f16_vectors.build_sizes(), separators=(",", ":")) + "\n"
-    sets = {n: (d / n).read_bytes() for n in ("change_small.wgts", "mixed.wgts", "spiral_start.wgts", "spiral_change.wgts")}
+    sets = {n: (d / n).read_bytes() for n in ("change_small.wgts", "mixed.wgts", "mixed_plain.wgts", "spiral_start.wgts",
+                                              "spiral_change.wgts")}
     built = make_f16_vectors.build_sets()
-    for n in ("change_small.wgts", "mixed.wgts", "spiral_start.wgts"):
+    for n in ("change_small.wgts", "mixed.wgts", "mixed_plain.wgts", "spiral_start.wgts"):
         assert sets[n] == built[n], n
     assert json.loads((d / "sets.json").read_text()) == {k: make_f16_vectors.describe(v) for k, v in sets.items()}

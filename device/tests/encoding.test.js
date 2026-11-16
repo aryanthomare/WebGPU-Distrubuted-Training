@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 
-import { contentId, decodeTensorSet, encodeTensorSet } from '../encoding.js';
+import { contentId, decodeTensorSet, encodeTensorSet, float16Bits } from '../encoding.js';
 import { requireRealAdapter } from '../gpu.js';
 import { closeBrowser, evaluate } from './browser.js';
 import { fixture, loadEnv } from './helpers.js';
@@ -157,7 +157,8 @@ test('decodes host-written float16 sets to the host bits and scales', () => {
       assert.equal(t.wire, 'float16', `${file} ${name}`);
       assert.deepEqual(t.shape, w.shape, `${file} ${name}`);
       assert.ok(t.data instanceof Uint16Array, `${file} ${name}`);
-      assert.deepEqual([...t.data], w.bits, `${file} ${name}`);
+      assert.deepEqual([...float16Bits(t)], w.bits, `${file} ${name}`);
+      assert.equal(t.shuffle, w.shuffle ?? undefined, `${file} ${name}`);
       assert.equal(t.scaleExp, w.scale_exp ?? 0, `${file} ${name}`);
     }
   }
@@ -169,7 +170,7 @@ test('decodes host-written float16 sets to the host bits and scales', () => {
 });
 
 test('re-encodes host change sets byte for byte (version 2, scale_exp always written)', () => {
-  for (const f of ['change_small.wgts', 'spiral_change.wgts']) {
+  for (const f of ['change_small.wgts', 'spiral_change.wgts']) { // change sets (spiral_change: 2 byte planes); weight sets carry no scale_exp
     const bytes = tx(f);
     assert.deepEqual(encodeTensorSet(decodeTensorSet(bytes)), bytes, f);
   }
@@ -207,4 +208,36 @@ test('refuses bad float16 tensors', () => {
   const hlen = new DataView(inf.buffer).getUint32(8, true);
   new DataView(inf.buffer).setUint16(Math.ceil((12 + hlen) / 256) * 256, 0x7C00, true);
   assert.throws(() => decodeTensorSet(inf), /infinity or NaN/);
+});
+
+// ---- float16 as 2 byte planes (spec/encoding.md, "Byte shuffle"; lossless float16 plan, Task 2) ----
+
+test('shuffled and plain float16 sets decode to the same values', () => {
+  const planes = decodeTensorSet(tx('mixed.wgts')), plain = decodeTensorSet(tx('mixed_plain.wgts'));
+  assert.equal(planes.get('half').shuffle, 2);
+  assert.equal(plain.get('half').shuffle, undefined);
+  assert.deepEqual([...float16Bits(planes.get('half'))], [...plain.get('half').data]);
+  assert.equal(float16Bits(plain.get('half')), plain.get('half').data); // element order: no copy
+  for (const k of ['full', 'y']) assert.deepEqual([...planes.get(k).data], [...plain.get(k).data], k);
+});
+
+test('refuses shuffle values a wire dtype may not carry', () => {
+  const mixed = tx('mixed.wgts');
+  const entry = (n, f) => (es) => f(es.find((e) => e.name === n));
+  assert.throws(() => decodeTensorSet(rewrite(mixed, entry('full', (e) => { e.shuffle = 2; }))), /shuffle/);
+  assert.throws(() => decodeTensorSet(rewrite(mixed, entry('half', (e) => { e.shuffle = 4; }))), /shuffle/);
+  assert.throws(() => decodeTensorSet(rewrite(mixed, entry('half', (e) => { e.shuffle = 3; }))), /shuffle/);
+  assert.throws(() => decodeTensorSet(rewrite(mixed, entry('y', (e) => { e.shuffle = 2; }))), /shuffle/);
+  const int = new Map([['i', { dtype: 'int32', shape: [2], data: Int32Array.of(1, 2), shuffle: 2 }]]);
+  assert.throws(() => encodeTensorSet(int), /shuffle/);
+  const f16 = { dtype: 'float32', wire: 'float16', shape: [2], data: Uint16Array.of(1, 2) };
+  assert.throws(() => encodeTensorSet(new Map([['w', { ...f16, shuffle: 4 }]])), /shuffle/);
+});
+
+test('an infinity pattern in the high plane of a shuffled tensor is refused', () => {
+  const bytes = tx('spiral_change.wgts').slice(); // '0.weight' first: 32 values, high plane at data start + 32
+  const hlen = new DataView(bytes.buffer).getUint32(8, true);
+  bytes[Math.ceil((12 + hlen) / 256) * 256 + 32 + 5] = 0x7C;
+  bytes[Math.ceil((12 + hlen) / 256) * 256 + 5] = 0x00;
+  assert.throws(() => decodeTensorSet(bytes), /infinity or NaN/);
 });

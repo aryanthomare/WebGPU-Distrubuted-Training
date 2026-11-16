@@ -98,10 +98,10 @@ def _change(rng, n: int, noise: float) -> dict:
 def build_sizes() -> dict:
     rng = np.random.default_rng(16)
     decode = []
-    for n in (1, 2, 3, 1025):
+    for n in (0, 1, 2, 3, 1025):
         bits = _random_f16(rng, n)
         decode.append({"bits": [int(b) for b in bits], "values": _bits32(f16_values(bits))})
-    encode = [_change(rng, n, noise) for n, noise in ((1, 1e-3), (3, 0.5), (1025, 1e-4))]
+    encode = [_change(rng, n, noise) for n, noise in ((0, 1e-3), (1, 1e-3), (3, 0.5), (1025, 1e-4))]
     zero = f16_values(_random_f16(rng, 2))
     encode.append({"trained": _bits32(zero), "start": _bits32(zero), "s": 0, "bits": [0, 0]})  # unchanged: s = 0
     return {"decode": decode, "encode": encode}
@@ -126,20 +126,28 @@ def build_sets() -> dict[str, bytes]:
     mixed = {"half": torch.tensor([1.0, -0.5, 2.0**-24]), "full": torch.tensor([0.1, 3.0]),
              "y": torch.tensor([3, -1], dtype=torch.int64)}
     start, change = _spiral_round()
+    # mixed, spiral_start and spiral_change are the wire forms (float16 as 2 byte planes); change_small and
+    # mixed_plain keep float16 in element order, which decoders still accept
     return {"change_small.wgts": encode_change(small), "mixed.wgts": encode_tensor_set(mixed, shuffle=True, half=True),
+            "mixed_plain.wgts": encode_tensor_set(mixed, half=True),
             "spiral_start.wgts": encode_tensor_set(start, shuffle=True, half=True),
-            "spiral_change.wgts": encode_change(change)}
+            "spiral_change.wgts": encode_change(change, shuffle=True)}
 
 
 def describe(data: bytes) -> dict:
-    """Every float16 tensor of a set: shape, scale_exp (null when absent) and bits, read from the header and data."""
+    """Every float16 tensor of a set: shape, scale_exp (null when absent), shuffle (null when absent) and bits in
+    element order, read from the header and data."""
     hlen = int.from_bytes(data[8:12], "little")
     start = -(-(12 + hlen) // 256) * 256
     out = {}
     for e in json.loads(data[12:12 + hlen])["tensors"]:
         if e["wire_dtype"] == "float16":
-            bits = np.frombuffer(data, "<u2", count=e["nbytes"] // 2, offset=start + e["offset"])
-            out[e["name"]] = {"shape": e["shape"], "scale_exp": e.get("scale_exp"), "bits": [int(b) for b in bits]}
+            raw = np.frombuffer(data, np.uint8, count=e["nbytes"], offset=start + e["offset"])
+            if e.get("shuffle") == 2:
+                raw = raw.reshape(2, -1).T
+            bits = np.ascontiguousarray(raw).view("<u2").ravel()
+            out[e["name"]] = {"shape": e["shape"], "scale_exp": e.get("scale_exp"), "shuffle": e.get("shuffle"),
+                              "bits": [int(b) for b in bits]}
     return out
 
 

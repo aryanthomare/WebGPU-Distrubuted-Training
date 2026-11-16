@@ -7,8 +7,9 @@ import { WORKGROUP, dispatch } from './kernels/wgsl.js';
 const NON_FINITE = 0x7f800000; // |x| bits at or above this are infinity or NaN; the max kernel marks them 0xFFFFFFFF
 const BYTES = 4;
 
-// float16 bits -> float32 bits: normal values re-bias the exponent; subnormals (f * 2^-24) are normal in float32
-const DECODE = `
+// float16 bits -> float32 bits: normal values re-bias the exponent; subnormals (f * 2^-24) are normal in float32.
+// `planes`: src holds 2 byte planes (spec/encoding.md, "Byte shuffle"): value i's bytes are byte i and byte n + i.
+const decodeCode = (planes) => `
 struct P { n: u32, row: u32 }
 @group(0) @binding(0) var<storage, read> src: array<u32>;
 @group(0) @binding(1) var<storage, read_write> dst: array<u32>;
@@ -27,11 +28,13 @@ fn f32Bits(h: u32) -> u32 {
   return sign | ((e + 112u) << 23u) | (f << 13u);
 }
 
+fn byte(k: u32) -> u32 { return (src[k >> 2u] >> ((k & 3u) * 8u)) & 0xffu; }
+
 @compute @workgroup_size(${WORKGROUP})
 fn main(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x + gid.y * p.row;
   if (i >= p.n) { return; }
-  dst[i] = f32Bits((src[i >> 1u] >> ((i & 1u) * 16u)) & 0xffffu);
+  ${planes ? 'dst[i] = f32Bits(byte(i) | (byte(p.n + i) << 8u));' : 'dst[i] = f32Bits((src[i >> 1u] >> ((i & 1u) * 16u)) & 0xffffu);'}
 }
 `;
 
@@ -91,8 +94,9 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
 // host/transfer.py f16_bits: |x| = m * 2^e (m < 2^24), the spacing exponent q at |x * 2^s|, then m in units of
 // 2^q, rounded to nearest, ties to even; ((q + 24) << 10) + r (a carry out of the mantissa bumps the exponent by
 // itself). Two values per word, the first in the low half; an odd count's last high half is 0. A result above 65,504
-// becomes 0x7C00 (the scale rules it out for changes; decoders refuse it).
-const encodeCode = (raw) => `
+// becomes 0x7C00 (the scale rules it out for changes; decoders refuse it). `planes`: the words hold 2 byte planes
+// instead (the low byte of every value, then the high bytes; the same number of words), 4 bytes per thread.
+const encodeCode = (raw, planes = false) => `
 ${UNIFORM}
 @group(0) @binding(0) var<storage, read> trained: array<u32>;
 ${startBinding(raw)}
@@ -124,14 +128,22 @@ fn f16Bits(u: u32, s: i32) -> u32 {
   return sign | min(u32(q + 24) * 1024u + r, 0x7c00u);
 }
 
+fn planeByte(k: u32, s: i32) -> u32 {
+  if (k < p.n) { return f16Bits(change(k), s) & 0xffu; }
+  if (k < 2u * p.n) { return f16Bits(change(k - p.n), s) >> 8u; }
+  return 0u;
+}
+
 @compute @workgroup_size(${WORKGROUP})
 fn main(@builtin(global_invocation_id) gid: vec3u) {
   let j = gid.x + gid.y * p.wrow;
   if (j >= (p.n + 1u) / 2u) { return; }
   let s = scales[p.index];
-  var hi = 0u;
+${planes ? `  let k = 4u * j;
+  words[j] = planeByte(k, s) | (planeByte(k + 1u, s) << 8u) | (planeByte(k + 2u, s) << 16u) | (planeByte(k + 3u, s) << 24u);`
+    : `  var hi = 0u;
   if (2u * j + 1u < p.n) { hi = f16Bits(change(2u * j + 1u), s); }
-  words[j] = f16Bits(change(2u * j), s) | (hi << 16u);
+  words[j] = f16Bits(change(2u * j), s) | (hi << 16u);`}
 }
 `;
 
@@ -160,12 +172,13 @@ function run(pass, pipe, group, workgroups) {
 }
 
 /**
- * Decode `n` float16 values (two per 32-bit word of `src`, the first in the low half) into `dst` as float32, exactly.
- * Encodes and submits its own command buffer, so it runs in queue order with writeBuffer calls around it.
+ * Decode `n` float16 values (two per 32-bit word of `src`, the first in the low half; with `planes`, 2 byte planes)
+ * into `dst` as float32, exactly. Encodes and submits its own command buffer, so it runs in queue order with
+ * writeBuffer calls around it.
  */
-export function decodeF16(device, src, dst, n) {
+export function decodeF16(device, src, dst, n, { planes = false } = {}) {
   if (n === 0) return;
-  const pipe = pipelineFor(device, DECODE);
+  const pipe = pipelineFor(device, decodeCode(planes));
   const groups = dispatch(n);
   const params = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   device.queue.writeBuffer(params, 0, Uint32Array.of(n, groups[0] * WORKGROUP, 0, 0));
@@ -180,10 +193,11 @@ export function decodeF16(device, src, dst, n) {
 /**
  * The float16 bits of each item's values: items [{ trained, start, n }] (GPUBuffers of float32; with `raw`, `trained`
  * holds the values' bits and `start` is unused). `scales`: one s per item, or null to pick each item's own from its
- * largest |value|. One submit and one readback of every item's words plus the maxima and scales.
+ * largest |value|. One submit and one readback of every item's words plus the maxima and scales. `planes`: each
+ * item's bits come back as 2 byte planes (its Uint16Array then holds plane bytes, not values).
  * @returns Promise<{ bits: Uint16Array[], maxima: Uint32Array, scales: Int32Array }>
  */
-async function encode(device, items, { raw = false, scales = null } = {}) {
+async function encode(device, items, { raw = false, scales = null, planes = false } = {}) {
   const count = items.length;
   const align = (x, a) => Math.ceil(x / a) * a;
   const sAlign = device.limits.minStorageBufferOffsetAlignment, uAlign = device.limits.minUniformBufferOffsetAlignment;
@@ -207,7 +221,7 @@ async function encode(device, items, { raw = false, scales = null } = {}) {
       items.forEach((it, k) => blocks.set([it.n, dispatch(it.n)[0] * WORKGROUP, dispatch(Math.ceil(it.n / 2))[0] * WORKGROUP, k], k * uAlign / BYTES));
       device.queue.writeBuffer(params, 0, blocks);
       if (scales) device.queue.writeBuffer(scaleBuf, 0, Int32Array.from(scales));
-      const maxPipe = pipelineFor(device, maxCode(raw)), encPipe = pipelineFor(device, encodeCode(raw));
+      const maxPipe = pipelineFor(device, maxCode(raw)), encPipe = pipelineFor(device, encodeCode(raw, planes));
       const block = (k) => ({ buffer: params, offset: k * uAlign, size: 16 });
       const start = (it) => (raw ? null : it.start);
       const enc = device.createCommandEncoder();
@@ -255,19 +269,22 @@ async function encode(device, items, { raw = false, scales = null } = {}) {
 /**
  * A round's change per tensor, as float16: pairs [{ name, trained, start, n }] (float32 GPUBuffers of n values),
  * change = trained - start in float32, scaled by 2^s so its largest |value| is in [2^14, 2^15) (s = 0 for an
- * unchanged tensor), rounded to nearest, ties to even (spec/encoding.md). A NaN or infinite change, or one whose
- * value scaled back would be beyond float32, throws an error with code 'non_finite' (spec/protocol.md).
- * @returns Promise<Map<name, { data: Uint16Array, scaleExp }>> in the pairs' order
+ * unchanged tensor), rounded to nearest, ties to even (spec/encoding.md), as 2 byte planes (`shuffle: 2`, the
+ * upload's layout). A NaN or infinite change, or one whose value scaled back would be beyond float32, throws an
+ * error with code 'non_finite' (spec/protocol.md).
+ * @returns Promise<Map<name, { data: Uint16Array, scaleExp, shuffle: 2 }>> in the pairs' order
  */
 export async function encodeChanges(device, pairs) {
-  const { bits, maxima, scales } = await encode(device, pairs);
+  const { bits, maxima, scales } = await encode(device, pairs, { planes: true });
   const out = new Map();
   pairs.forEach(({ name }, k) => {
     const nonFinite = () => Object.assign(new Error(`non-finite change in ${name}`), { code: 'non_finite' });
     if (maxima[k] >= NON_FINITE) throw nonFinite();
-    // only a maximum in float32's top binade (s = -113) can round up to 2^15 and decode to 2^128
-    if (scales[k] <= -113 && bits[k].some((b) => (b & 0x7fff) >= 0x7800)) throw nonFinite();
-    out.set(name, { data: bits[k], scaleExp: scales[k] });
+    // only a maximum in float32's top binade (s = -113) can round up to 2^15 and decode to 2^128: a high byte (plane 1)
+    // of 0x78 or more, sign aside
+    const n = bits[k].length, high = new Uint8Array(bits[k].buffer, bits[k].byteOffset + n, n);
+    if (scales[k] <= -113 && high.some((b) => (b & 0x7f) >= 0x78)) throw nonFinite();
+    out.set(name, { data: bits[k], scaleExp: scales[k], shuffle: 2 });
   });
   return out;
 }

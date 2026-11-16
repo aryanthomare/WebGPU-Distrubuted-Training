@@ -261,7 +261,7 @@ export class Runtime {
       let half = false;
       for (const p of loaded) {
         const t = weights.get(p.state_dict);
-        if (t.wire === 'float16') { half = true; this.#decodeInto(p, t.data); continue; }
+        if (t.wire === 'float16') { half = true; this.#decodeInto(p, t.data, t.shuffle === 2); continue; }
         this.device.queue.writeBuffer(this.buffers.get(p.name), 0, t.data.buffer, t.data.byteOffset, t.data.byteLength);
       }
       if (half && !this.start) {
@@ -290,15 +290,16 @@ export class Runtime {
     return this.weightsSet;
   }
 
-  /** Upload float16 bits (two per word) and decode them into a param or const buffer (transfer.js). */
-  #decodeInto(p, bits) {
+  /** Upload float16 bits (two per word; `planes`: 2 byte planes, as received) and decode them into a param or const
+   * buffer (transfer.js). */
+  #decodeInto(p, bits, planes = false) {
     const n = bits.length, size = Math.ceil(n / 2) * BYTES;
     if (!n) return;
     let words = bits; // encoding.js decodes into whole words; anything else is copied into some
     if (bits.byteOffset % BYTES || bits.buffer.byteLength < bits.byteOffset + size) { words = new Uint16Array(size / 2); words.set(bits); }
     const src = this.device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     this.device.queue.writeBuffer(src, 0, words.buffer, words.byteOffset, size);
-    decodeF16(this.device, src, this.buffers.get(p.name), n);
+    decodeF16(this.device, src, this.buffers.get(p.name), n, { planes });
     src.destroy(); // freed once the decode has run
   }
 
@@ -400,8 +401,8 @@ export class Runtime {
 
   /**
    * The change since the params were last set, as float16 (a float16 run's upload, spec/protocol.md version 4):
-   * Map<state_dict name, { dtype, wire: 'float16', shape, data: Uint16Array, scaleExp }> in graph order, one
-   * readback. A non-finite change throws with code 'non_finite' (transfer.js encodeChanges).
+   * Map<state_dict name, { dtype, wire: 'float16', shape, data: Uint16Array of 2 byte planes, scaleExp, shuffle: 2 }>
+   * in graph order, one readback. A non-finite change throws with code 'non_finite' (transfer.js encodeChanges).
    */
   readChanges() {
     return this.#guard(() => this.#readChanges());

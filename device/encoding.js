@@ -2,6 +2,8 @@
 // A Tensor is { dtype, shape, data } where data is the wire/GPU array: int64 -> Int32Array, bool -> Uint32Array.
 // A float32 tensor that travels as float16 (version 2) is { dtype: 'float32', wire: 'float16', shape, data: Uint16Array
 // of the float16 bits, scaleExp }: its values are float16 value * 2^-scaleExp (the GPU decodes it, transfer.js).
+// With `shuffle: 2` its data holds the bytes as 2 planes (low bytes, then high bytes; spec/encoding.md, "Byte
+// shuffle") instead of in element order: the GPU kernels read and write that layout, and float16Bits gives the bits.
 
 const MAGIC = 'WGTS';
 const VERSION = 1;
@@ -21,6 +23,8 @@ export const DTYPES = {
 const align = (n) => Math.ceil(n / ALIGN) * ALIGN;
 const isCount = (d) => Number.isInteger(d) && d >= 0;
 
+const PLANES = { float32: 4, float16: 2 }; // the shuffle each wire dtype may carry
+
 /** Undo the byte shuffle (spec/encoding.md): 4 planes of n bytes back to n little-endian 4-byte values. */
 function unshuffle(planes) {
   const n = planes.length / 4, out = new Uint8Array(planes.length);
@@ -28,6 +32,14 @@ function unshuffle(planes) {
     const plane = planes.subarray(k * n, (k + 1) * n);
     for (let i = 0, j = k; i < n; i++, j += 4) out[j] = plane[i];
   }
+  return out;
+}
+
+/** A float16 tensor's bits in element order: its data, or for `shuffle: 2` the planes put back together (a copy). */
+export function float16Bits(t) {
+  if (t.shuffle !== 2) return t.data;
+  const n = t.data.length, b = new Uint8Array(t.data.buffer, t.data.byteOffset, 2 * n), out = new Uint16Array(n);
+  for (let i = 0; i < n; i++) out[i] = b[i] | (b[n + i] << 8);
   return out;
 }
 
@@ -42,10 +54,18 @@ export function float16Values(bits, scaleExp = 0) {
   return out;
 }
 
-/** Check a float16 tensor's bits (spec/encoding.md, "Decoder checks"): no infinity or NaN, finite once unscaled. */
-function checkFloat16(name, bits, scaleExp) {
+/**
+ * Check a float16 tensor's bits (spec/encoding.md, "Decoder checks"): no infinity or NaN, finite once unscaled.
+ * `planes`: the bytes are 2 planes (shuffle 2), read in place.
+ */
+function checkFloat16(name, bits, scaleExp, planes = false) {
   let top = 0;
-  for (let i = 0; i < bits.length; i++) { const m = bits[i] & 0x7fff; if (m > top) top = m; } // magnitude order
+  if (planes) {
+    const n = bits.length, b = new Uint8Array(bits.buffer, bits.byteOffset, 2 * n);
+    for (let i = 0; i < n; i++) { const m = ((b[n + i] & 0x7f) << 8) | b[i]; if (m > top) top = m; }
+  } else {
+    for (let i = 0; i < bits.length; i++) { const m = bits[i] & 0x7fff; if (m > top) top = m; } // magnitude order
+  }
   if (top >= 0x7c00) throw new Error(`tensor "${name}": bad float16 data: float16 infinity or NaN`);
   if (top && float16Values([top], scaleExp)[0] === Infinity) {
     throw new Error(`tensor "${name}": bad float16 data: float16 value * 2^${-scaleExp} is beyond float32's range`);
@@ -86,8 +106,8 @@ export function decodeTensorSet(input) {
     if (!Number.isInteger(offset) || offset < 0 || offset % ALIGN) throw new Error(`tensor "${name}": offset ${offset} is not a multiple of ${ALIGN}`);
     const start = dataStart + offset;
     if (start + nbytes > bytes.length) throw new Error(`tensor "${name}": data runs past the end of the file`);
-    if (shuffle !== undefined && (shuffle !== 4 || wire !== 'float32')) {
-      throw new Error(`tensor "${name}": shuffle ${JSON.stringify(shuffle)} is not allowed (4, on float32 only)`);
+    if (shuffle !== undefined && PLANES[wire] !== shuffle) {
+      throw new Error(`tensor "${name}": shuffle ${JSON.stringify(shuffle)} is not allowed (4 on float32, 2 on float16)`);
     }
     if (f16 && version === VERSION) throw new Error(`tensor "${name}": float16 needs version ${VERSION_F16}, the file says version ${version}`);
     if (scale !== undefined && !f16) throw new Error(`tensor "${name}": scale_exp is allowed on float16 tensors only`);
@@ -95,11 +115,12 @@ export function decodeTensorSet(input) {
       if (scale !== undefined && !(Number.isInteger(scale) && Math.abs(scale) <= SCALE_EXP_LIMIT)) {
         throw new Error(`tensor "${name}": scale_exp ${JSON.stringify(scale)} must be an integer in [-${SCALE_EXP_LIMIT}, ${SCALE_EXP_LIMIT}]`);
       }
-      // whole 32-bit words (an odd count's last half zero), so the GPU upload needs no copy (runtime.js)
+      // whole 32-bit words (an odd count's last half zero), so the GPU upload needs no copy (runtime.js); planes stay
+      // planes, which the GPU decode reads as they are
       const data = new Uint16Array(new ArrayBuffer(Math.ceil(nbytes / 4) * 4), 0, numel);
       new Uint8Array(data.buffer).set(bytes.subarray(start, start + nbytes));
-      checkFloat16(name, data, scale ?? 0);
-      out.set(name, { dtype, wire, shape, data, scaleExp: scale ?? 0 });
+      checkFloat16(name, data, scale ?? 0, shuffle === 2);
+      out.set(name, { dtype, wire, shape, data, scaleExp: scale ?? 0, ...(shuffle === 2 && { shuffle }) });
       continue;
     }
     // copy into a fresh, aligned buffer: the input may sit at any byte offset, and Node's Buffer.slice is a view
@@ -114,7 +135,8 @@ export function decodeTensorSet(input) {
  * Encode tensors (Map<name, Tensor>, in the caller's order) deterministically: header JSON with sorted keys and no
  * whitespace (non-ASCII escaped, as Python's json.dumps does), each tensor's data at the next 256-byte boundary.
  * Float16 tensors (`wire: 'float16'`) are written as host/encoding.py encode_change writes them: `scale_exp` always
- * present; the file is version 2 if any tensor is float16, else version 1.
+ * present, `"shuffle": 2` for one whose data is planes (`shuffle: 2`); the file is version 2 if any tensor is float16,
+ * else version 1.
  * @returns {Uint8Array}
  */
 export function encodeTensorSet(tensors) {
@@ -133,9 +155,13 @@ export function encodeTensorSet(tensors) {
     if (f16 && !(Number.isInteger(scale) && Math.abs(scale) <= SCALE_EXP_LIMIT)) {
       throw new Error(`tensor "${name}": scale_exp ${scale} must be an integer in [-${SCALE_EXP_LIMIT}, ${SCALE_EXP_LIMIT}]`);
     }
+    if (t.shuffle !== undefined && !(f16 && t.shuffle === 2)) {
+      throw new Error(`tensor "${name}": shuffle ${JSON.stringify(t.shuffle)} is not allowed (2, on float16 only)`);
+    }
     anyF16 ||= f16;
     // keys in sorted order, matching Python's sort_keys
-    entries.push({ dtype: t.dtype, name, nbytes: t.data.byteLength, offset, ...(f16 && { scale_exp: scale }), shape: t.shape, wire_dtype: wire });
+    entries.push({ dtype: t.dtype, name, nbytes: t.data.byteLength, offset, ...(f16 && { scale_exp: scale }), shape: t.shape,
+      ...(t.shuffle && { shuffle: t.shuffle }), wire_dtype: wire });
     offset = align(offset + t.data.byteLength);
   }
   const json = JSON.stringify({ tensors: entries })
