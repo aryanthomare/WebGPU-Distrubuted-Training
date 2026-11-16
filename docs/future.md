@@ -132,6 +132,36 @@ while the current one trains (assumptions.md, "Moving less data"). Still parked:
 (zstd downloads were built 2026-11-11 and float16 weights down and changes up 2026-11-14: assumptions.md, "Less waiting
 on the network" and "Float16 transfers". Compressing uploads is below, under "Network: compressing uploads".)
 
+**Direction (user, 2026-11-16):** keep the precision of weights and changes; no transfers below float16 (stages 2
+and 3 below, 4-bit changes and top-k stay parked for that reason). Further savings come from structure: lossless
+coding, syncing part of the model each round, longer rounds, and peer-to-peer distribution.
+
+### Lossless coding of float16 sets
+**Idea:** split each float16 value into its two bytes (the byte shuffle float32 already uses) before zstd, so the
+sign and exponent bytes sit together; and compress uploads in the browser (`CompressionStream`, gzip/deflate) after
+the same shuffle. Changes cluster near zero, so their high bytes repeat. Exactly lossless.
+**Status:** being measured 2026-11-16 (first of the structure ideas).
+**Brings it back (if parked):** a measured saving worth a protocol change, e.g. 10% or more of a job's bytes.
+
+### Syncing part of the model each round (Streaming DiLoCo)
+**Idea:** split the weights into F groups; each round, devices upload the change of one group and the host sends that
+group back, rotating, so every group is averaged every F rounds while devices keep training all weights. Bytes per
+round fall about F times, and transfers spread out instead of all landing at the round boundary.
+**Why it's parked:** a change to how averaging works (each group syncs less often), so it needs its own design and a
+quality test; the paper's evidence is at large scale.
+**Brings it back:** next after lossless coding, or `nanogpt-char` on the LAN still limited by transfers.
+
+### Longer rounds with plain averaging
+**Idea:** 30-60 s rounds with `fedavg` (15 s beat 5 s: docs/benchmarks.md, "DiLoCo outer optimizer and round
+length"; only Nesterov was tried at 30 s). Bytes per minute fall in proportion; no format change.
+**Why it's parked:** an experiment, not a build; run it alongside the next LAN session.
+**Brings it back:** any LAN session with time for a `scripts.lan_series` comparison.
+
+### 4-bit changes, top-k changes
+**Idea:** fewer bits per value, or send only the largest changes with their indices, both with error feedback.
+**Why it's parked:** lower precision of changes, which the user ruled out (2026-11-16).
+**Brings it back:** the user revisiting that rule.
+
 ### Stage 2: 8-bit downloads as changes
 **Idea:** send weights down as 8-bit changes from the copy a device already holds. The host tracks that copy `V`
 (what the device reconstructed, not the host's master), so rounding errors don't drift. Power-of-two block scales,
@@ -234,6 +264,7 @@ saves about 10% (`nanogpt-char` uploads, 2026-11-14), still not much for a brows
 ## Network: peer-to-peer weight sharing
 **Idea:** devices pass a version's weights to each other (WebRTC), so the host sends them once.
 **Why it's parked:** a large subsystem (connections, NAT, trust between devices).
+**Note (2026-11-16):** it eases the host's link rather than the total bytes; one of the structure ideas above.
 **Brings it back:** the host's uplink being the limit with many devices.
 
 ## Network: a disk cache on the device
