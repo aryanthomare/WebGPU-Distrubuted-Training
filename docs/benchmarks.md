@@ -791,19 +791,22 @@ Encode: `encodeChanges`, which now writes planes. gzip: `CompressionStream` on t
 | Device | Baby GPT decode / planes / encode / gzip (ms) | `nanogpt-char` decode / planes / encode / gzip (ms) |
 |---|---|---|
 | Mac M4 | 1.8 / 1.6 / 2.0 / 20.9 | 9.4 / 8.1 / 18.9 / 270.8 |
-| RTX 5080 (Windows) | pending (bench jobs queued; the PC was not available) | pending |
+| RTX 5080 (Windows Chrome) | 4.8 / 5.9 / 3.6 / 21.9 | 13.5 / 17.0 / 11.4 / 284.8 |
 | iPhone | pending (could not join) | pending |
 
-Planes decode no slower than before. The planes encode is about twice the element-order encode (9.3 -> 18.9 ms for
+On the RTX the bench `call` jobs also ran the device checks: `transferVectors` (159 cases), `transferSizes` decode
+(0, 1, 2, 3, 1,025 values, element order and planes), encode (planes) and the 2-D dispatch case: 0 mismatches.
+
+Planes decode is within a few ms of before (the RTX: +1.1 and +3.5 ms; the M4 slightly faster). The planes encode is about twice the element-order encode (9.3 -> 18.9 ms for
 `nanogpt-char` on the M4: each value is rounded twice, once per plane), still far under 150 ms. gzip runs at ~78 MB/s
-on the M4.
+on the M4 and ~75 MB/s on the PC (gzip runs on the CPU, not the GPU).
 
 ### Configs
 
 The rule: a LAN config turns `compress_uploads` on only if gzip takes under 300 ms (2% of a 15 s round) on the slowest
 device it uses. The iPhone is that device in `nanogpt-baby-lan.toml`, `nanogpt-baby-lan-async.toml` and
 `nanogpt-char-lan.toml`, and it is not measured yet, so all three stay `compress_uploads = false` for now. Baby GPT is
-likely to pass (21 ms on the M4); `nanogpt-char` is close on the M4 alone (271 ms).
+likely to pass (21 ms on the M4, 22 ms on the PC); `nanogpt-char` is close on the M4 (271 ms) and the PC (285 ms) already.
 
 Test suites at the end of the build, on the Mac: Python 502 passed (the MNIST fixture test excluded: fails on the Mac
 before this branch too); `npm run test:all` 267 of 270 (the 3 Mac-only failures from before: fused gpt_tiny AdamW and
