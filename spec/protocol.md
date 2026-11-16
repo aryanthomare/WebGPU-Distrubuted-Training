@@ -31,7 +31,8 @@ gzip (level 1) and with zstd (level 3) and keeps each compressed copy only if it
 bytes. `GET /obj/<id>` sends the zstd copy with `Content-Encoding: zstd` when one is kept and the request's
 `Accept-Encoding` includes `zstd`; otherwise the gzip copy with `Content-Encoding: gzip` when one is kept and `gzip` is
 accepted; otherwise the raw bytes. The content ID is always the SHA-256 of the uncompressed bytes, which is what a
-client hashes (browsers decompress before the page sees the body). Uploads are not compressed.
+client hashes (browsers decompress before the page sees the body). Uploads are not compressed, except a float16 run's
+change uploads with `compress_uploads` (gzip, protocol 5; "job" below).
 
 **Shuffled tensor sets (protocol 3).** The tensor sets the host serves (weights, probe batches, chunk parts) store their
 float32 tensors byte-shuffled ([encoding.md](encoding.md), "Byte shuffle"), which is lossless and compresses better.
@@ -49,7 +50,7 @@ without a version change. Unknown `type` values are logged and ignored.
 ### Joining
 **`hello`** (device → host, first message)
 ```json
-{"type": "hello", "role": "device", "protocol": 4,
+{"type": "hello", "role": "device", "protocol": 5,
  "device_id": "3f2c…", "name": "Aryan's MacBook",
  "gpu": {"vendor": "apple", "architecture": "metal-3", "description": "Apple M2", "is_fallback": false},
  "limits": {"max_buffer_size": 4294967296, "max_storage_buffer_binding_size": 4294967292},
@@ -65,7 +66,7 @@ else `navigator.deviceMemory` / 8, else 256 MB.
 
 **`welcome`** (host → device)
 ```json
-{"type": "welcome", "protocol": 4, "accepted": true, "session_token": "9b1e…", "run": {"name": "spiral-01", "state": "waiting"}}
+{"type": "welcome", "protocol": 5, "accepted": true, "session_token": "9b1e…", "run": {"name": "spiral-01", "state": "waiting"}}
 ```
 On refusal: `"accepted": false, "reason": "no_webgpu" | "fallback_adapter" | "protocol_version"`, and the host closes the socket.
 

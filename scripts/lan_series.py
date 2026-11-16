@@ -84,7 +84,7 @@ def metrics(ev: list[dict], at=AT, losses=LOSSES) -> dict:
         "samples": sum(e["samples_trained"] for e in of("result")),
         "probe_wait": round(st.median(waits), 2) if waits else round(st.median(e["seconds"] for e in of("probe")), 2),
         "down_mb": round(sum(e.get("wire_bytes", e["bytes"]) for e in sent) / 1e6, 1),
-        "up_mb": round(sum(e["bytes"] for e in of("uploaded")) / 1e6, 1),
+        "up_mb": round(sum(e.get("wire_bytes", e["bytes"]) for e in of("uploaded")) / 1e6, 1),
         "prefetched": (sum(1 for e in probes if e.get("prefetched")), len(probes)),
         "cached": sum(1 for e in probes if e.get("cached")),
         "staleness": dict(sorted(Counter(j["staleness"] for a in of("apply") for j in a["jobs"]).items())),

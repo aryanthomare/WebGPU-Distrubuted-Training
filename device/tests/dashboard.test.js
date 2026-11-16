@@ -217,6 +217,15 @@ test('bytes totals count what went over the network (wire_bytes) when the host l
   assert.equal(s.bytes.runDown, 140);
 });
 
+test('upload totals count the gzip upload as sent (wire_bytes), not its inflated size', () => { // lossless float16, final review
+  const s = fresh();
+  applyEvent(s, ev('round_start', { round: 1, epoch: 0, devices: ['a', 'b'] }));
+  applyEvent(s, ev('uploaded', { device: 'a', round: 1, bytes: 1000, wire_bytes: 850 }));
+  applyEvent(s, ev('uploaded', { device: 'b', round: 1, bytes: 30 })); // older log
+  assert.equal(s.bytes.roundUp, 880);
+  assert.equal(s.bytes.runUp, 880);
+});
+
 test('device phase timing', () => {
   const s = fresh();
   applyEvent(s, ev('round_start', { round: 1, epoch: 0, devices: ['a'] }));

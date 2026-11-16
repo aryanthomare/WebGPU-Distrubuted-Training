@@ -120,8 +120,9 @@ export function applyEvent(state, e) {
     }
     case 'uploaded':
       Object.assign(device(state, e.device), { status: 'uploading', phaseT: e.t, uploadedRound: e.round });
-      state.bytes.roundUp += e.bytes;
-      state.bytes.runUp += e.bytes;
+      // over the network: a gzip upload's wire bytes (protocol 5), else its size
+      state.bytes.roundUp += e.wire_bytes ?? e.bytes;
+      state.bytes.runUp += e.wire_bytes ?? e.bytes;
       // the upload is logged as it arrives; results come as one burst once every device is done
       if (state.host.phase === 'training') settle(state, e.device);
       break;

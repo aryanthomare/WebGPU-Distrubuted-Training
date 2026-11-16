@@ -48,7 +48,7 @@ export function fmtBytes(n) {
 export function packetFor(e) {
   switch (e.event) {
     case 'sent': return { device: e.device, dir: 'down', label: `↓ ${{ job: 'chunk', prefetch: 'prefetch' }[e.what] ?? 'probe'} · ${fmtBytes(e.wire_bytes ?? e.bytes)}`, small: false };
-    case 'uploaded': return { device: e.device, dir: 'up', label: `↑ weights · ${fmtBytes(e.bytes)}`, small: false };
+    case 'uploaded': return { device: e.device, dir: 'up', label: `↑ weights · ${fmtBytes(e.wire_bytes ?? e.bytes)}`, small: false };
     case 'probe': return { device: e.device, dir: 'up', label: '↑ probe result', small: true };
     default: return null;
   }

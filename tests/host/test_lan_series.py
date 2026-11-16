@@ -93,3 +93,10 @@ def test_table_shows_a_failed_run():  # Review Focus 3
     out = table([("sync", "r1", {"failed": "Out of range float values are not JSON compliant"})], at=(30,),
                 losses=(1.5,))
     assert "failed: Out of range float values" in out and "| sync | r1 |" in out
+
+
+def test_up_mb_counts_gzip_uploads_as_sent():  # lossless float16, final review: wire_bytes, as down_mb
+    events = run_events()
+    events[3:3] = [ev("uploaded", 14.0, device="a", round=1, bytes=2_000_000, wire_bytes=1_500_000),
+                   ev("uploaded", 14.5, device="a", round=1, bytes=1_000_000)]  # an older log: no wire_bytes
+    assert metrics(events, at=(10,), losses=(2.0,))["up_mb"] == 2.5
