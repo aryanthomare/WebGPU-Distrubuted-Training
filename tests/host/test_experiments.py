@@ -165,3 +165,13 @@ def test_network_weights_is_checked(tmp_path):
     p.write_text('[network]\nweights = "int8"\n')
     with pytest.raises(ValueError, match="weights"):
         load_config(p)
+
+
+def test_network_compress_uploads_is_checked(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('[network]\nweights = "float16"\ncompress_uploads = true\n')
+    assert load_config(p).compress_uploads is True
+    for bad in ('compress_uploads = true\n', 'weights = "float16"\ncompress_uploads = "yes"\n'):
+        p.write_text("[network]\n" + bad)
+        with pytest.raises(ValueError, match="compress_uploads"):
+            load_config(p)

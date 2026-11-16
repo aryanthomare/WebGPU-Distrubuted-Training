@@ -1,6 +1,10 @@
 """Protocol failure paths (spec/protocol.md "Tests"): refusal, disconnect, reconnect, bad uploads, error codes, garbage."""
 import asyncio
+import gzip
 import math
+import os
+import tracemalloc
+import zlib
 from dataclasses import replace
 
 import aiohttp
@@ -8,6 +12,7 @@ import pytest
 import torch
 
 from host.coordinator.engine import Coordinator
+from host.coordinator.store import UploadTooLarge, gunzip_capped
 from host.encoding import encode_change, encode_tensor_set
 from host.experiments.runlog import load_samples
 from netclient import NetClient
@@ -54,7 +59,7 @@ def test_refusals(tmp_path):
         c, server, base = await start(CFG, tmp_path)
         replies = []
         async with aiohttp.ClientSession() as http:
-            for change in ({"refusal": "fallback_adapter"}, {"protocol": 1}):
+            for change in ({"refusal": "fallback_adapter"}, {"protocol": 4}):
                 async with http.ws_connect(base + "ws") as ws:
                     await ws.send_json(NetClient(base, "dev-x").hello() | change)
                     replies.append(await ws.receive_json())
@@ -271,7 +276,7 @@ def test_protocol_2_is_refused(tmp_path):
         return reply
 
     reply = asyncio.run(main())
-    assert (reply["accepted"], reply["reason"], reply["protocol"]) == (False, "protocol_version", 4)
+    assert (reply["accepted"], reply["reason"], reply["protocol"]) == (False, "protocol_version", 5)
 
 
 def test_protocol_3_page_is_refused(tmp_path):     # Review Focus 2: a page cached from before float16 transfers
@@ -287,7 +292,7 @@ def test_protocol_3_page_is_refused(tmp_path):     # Review Focus 2: a page cach
         return reply
 
     reply = asyncio.run(main())
-    assert (reply["accepted"], reply["reason"], reply["protocol"]) == (False, "protocol_version", 4)
+    assert (reply["accepted"], reply["reason"], reply["protocol"]) == (False, "protocol_version", 5)
 
 
 ASYNC = replace(NET, mode="async", buffer=2, max_rounds=6, min_devices=2, checkpoint_every=1)
@@ -475,3 +480,92 @@ def test_float32_run_sends_no_result_kind(tmp_path):
 
     asyncio.run(run_with(CFG, tmp_path, [Watch("", "dev-a")]))
     assert seen and set(seen) == {None}
+
+
+def test_float32_job_has_no_upload_encoding(tmp_path):  # Review Focus 1
+    jobs = []
+
+    class Watch(NetClient):
+        async def on_job(self, msg):
+            jobs.append(msg)
+            await super().on_job(msg)
+
+    asyncio.run(run_with(CFG, tmp_path, [Watch("", "dev-a")]))
+    assert jobs and not any("upload_encoding" in m or "result_kind" in m for m in jobs)
+
+
+# ---- protocol 5: gzip change uploads (docs/superpowers/specs/2026-11-16-lossless-float16-design.md) ----
+F16Z = replace(F16, compress_uploads=True)
+
+
+def test_gunzip_capped_boundary():  # Review Focus 3
+    data = os.urandom(1000)
+    assert gunzip_capped(gzip.compress(data), 1000) == data
+    with pytest.raises(UploadTooLarge):
+        gunzip_capped(gzip.compress(data + b"x"), 1000)
+
+
+def test_gunzip_capped_bomb_stays_small():
+    bomb = zlib.compressobj(9, zlib.DEFLATED, 31)
+    body = b"".join(bomb.compress(b"\0" * 2**20) for _ in range(256)) + bomb.flush()  # 256 MiB of zeros
+    tracemalloc.start()
+    try:
+        with pytest.raises(UploadTooLarge):
+            gunzip_capped(body, 10 * 2**20)
+        assert tracemalloc.get_traced_memory()[1] < 40 * 2**20
+    finally:
+        tracemalloc.stop()
+
+
+@pytest.mark.parametrize("body", [b"not gzip", gzip.compress(b"x" * 100)[:-8], gzip.compress(b"x") + b"junk",
+                                  gzip.compress(b"a") + gzip.compress(b"b"), b""],
+                         ids=["garbage", "truncated", "trailing", "two members", "empty"])
+def test_gunzip_capped_refuses_bad_gzip(body):
+    with pytest.raises(ValueError):
+        gunzip_capped(body, 10**6)
+
+
+def test_gzip_uploads_give_the_same_run(tmp_path):
+    jobs = []
+
+    class Watch(NetClient):
+        async def on_job(self, msg):
+            jobs.append(msg)
+            await super().on_job(msg)
+
+    cz, sz = asyncio.run(run_with(F16Z, tmp_path / "gz", [Watch("", "dev-a"), NetClient("", "dev-b")]))
+    c, s = asyncio.run(run_with(F16, tmp_path / "plain", [NetClient("", "dev-a"), NetClient("", "dev-b")]))
+    assert jobs and all(m["upload_encoding"] == "gzip" and m["result_kind"] == "change" for m in jobs)
+    ev = events(sz)
+    assert sz.rounds == 3 and not any(e["event"] in ("dropped", "upload_rejected") for e in ev)
+    assert all(v["ok"] for v in (e for e in ev if e["event"] == "verify"))
+    ups = [e for e in ev if e["event"] == "uploaded"]
+    assert ups and all(e["wire_bytes"] < e["bytes"] for e in ups)
+    assert all(torch.equal(cz.weights[k], c.weights[k]) for k in c.weights)  # lossless: the same training
+
+
+class GzipUploader(NetClient):
+    """Round 1: posts bad gzip bodies and a gzipped plain (unshuffled) change set before its real upload."""
+    replies = []
+
+    async def on_job(self, msg):
+        if msg["round"] == 1:
+            plain = gzip.compress(encode_change({k: torch.zeros_like(v) for k, v in self.weights.items()}))
+            full = gzip.compress(encode_change({k: torch.zeros_like(v) for k, v in self.weights.items()}, shuffle=True))
+            for body in (gzip.compress(b"\0" * 10**7), b"not gzip", full[:-8], plain):
+                self.replies.append(await self.post_upload(1, body, content_type="application/gzip"))
+            self.replies.append(await self.post_upload(1, encode_change(  # an uncompressed upload in the same run
+                {k: torch.zeros_like(v) for k, v in self.weights.items()}, shuffle=True)))
+        await super().on_job(msg)
+
+
+def test_bad_gzip_uploads_are_refused(tmp_path):  # Review Focus 4: a plain change set is accepted
+    GzipUploader.replies = []
+    c, s = asyncio.run(run_with(F16Z, tmp_path, [NetClient("", "dev-a"), GzipUploader("", "dev-b")]))
+    statuses = [st for st, _ in GzipUploader.replies]
+    assert statuses == [413, 422, 422, 200, 200]
+    assert "inflates" in GzipUploader.replies[0][1]["error"]
+    assert all("gzip" in GzipUploader.replies[i][1]["error"] for i in (1, 2))
+    ev = events(s)
+    assert [e["status"] for e in ev if e["event"] == "upload_rejected"] == [413, 422, 422]
+    assert s.rounds == 3 and sum(e["event"] == "result" for e in ev) == 6

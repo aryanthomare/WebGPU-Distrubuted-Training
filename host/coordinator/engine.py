@@ -112,6 +112,7 @@ class Coordinator:
         self.model, self.loss_fn, self.x, self.y = setup.model, setup.loss_fn, setup.x, setup.y
         self.ir, self.weights, self.consts = setup.ir, setup.weights, setup.consts
         self.half = cfg.weights == "float16"  # devices get float16 weights and send back their change
+        self.compress = cfg.compress_uploads  # ... gzipped (protocol 5)
         if self.half:
             start_weights(self.weights)  # weights float16 can't hold are refused now, not in round 1
         self.test_x, self.test_y = self.x[setup.test_idx], self.y[setup.test_idx]
@@ -347,7 +348,7 @@ class Coordinator:
         # train every surviving device at once
         tids = list(probes)
         outs = await asyncio.gather(*(self._phase(
-            lambda d=devs[did], i=chunk_idx[did], h=hyper[did]: d.train(r, self._batch(i), h, change=self.half),
+            lambda d=devs[did], i=chunk_idx[did], h=hyper[did]: d.train(r, self._batch(i), h, change=self.half, compress=self.compress),
             deadline) for did in tids))
         results, final = [], {}
         for did, t in zip(tids, outs):

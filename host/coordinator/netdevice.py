@@ -151,7 +151,7 @@ class NetDevice:
             raise DeviceDropped(f"{self.device_id}: probe_result has no valid loss")
         return ProbeResult(loss=float(reply["loss"]), seconds=seconds, gpu_ms=_gpu_ms(reply), matmul=_matmul(reply))
 
-    async def train(self, rnd: int, chunk: dict, hyper: dict, change: bool = False) -> TrainResult:
+    async def train(self, rnd: int, chunk: dict, hyper: dict, change: bool = False, compress: bool = False) -> TrainResult:
         pre = self._pre if self._pre and self._pre["round"] == rnd else None
         if pre:  # encoded when it was prefetched; the device already has the first part
             cids, sizes = pre["parts"]
@@ -167,7 +167,8 @@ class NetDevice:
         self.wants_change = change
         reply, seconds = await self._exchange("result", rnd, {
             "type": "job", "round": rnd, "chunk_ids": cids, "steps": steps, "hyper": hyper,
-            **({"result_kind": "change"} if change else {})})
+            **({"result_kind": "change"} if change else {}),
+            **({"upload_encoding": "gzip"} if change and compress else {})})
         wid = reply.get("weights_id")
         upload = self._uploads.pop(wid, None) if isinstance(wid, str) else None
         if upload is None:

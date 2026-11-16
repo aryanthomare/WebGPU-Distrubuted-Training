@@ -176,7 +176,7 @@ class AsyncCoordinator(Coordinator):
             rows = len(chunk_idx)
             self.log.event("job", job=j, device=did, samples=chunk_idx, steps=rows // b)
             self._reserve_next(did, dev, p, deadline)
-            t = await self._phase(lambda: dev.train(j, self._batch(chunk_idx), hyper, change=self.half), deadline)
+            t = await self._phase(lambda: dev.train(j, self._batch(chunk_idx), hyper, change=self.half, compress=self.compress), deadline)
             if isinstance(t, str):
                 return self._drop_job(j, did, dev, t, "train")
             if p.seconds + t.seconds > deadline:

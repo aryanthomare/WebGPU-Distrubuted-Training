@@ -66,8 +66,9 @@ class SimDevice:
             await asyncio.sleep(seconds)
         return ProbeResult(loss=losses[0], seconds=seconds, gpu_ms=seconds * 1000)  # simulated: all GPU
 
-    async def train(self, rnd: int, chunk: dict, hyper: dict, change: bool = False) -> TrainResult:
-        """change: return the round's change put through float16 (sim_change), as a float16 upload would be."""
+    async def train(self, rnd: int, chunk: dict, hyper: dict, change: bool = False, compress: bool = False) -> TrainResult:
+        """change: return the round's change put through float16 (sim_change), as a float16 upload would be.
+        compress: ignored (gzip is lossless and only the wire sees it)."""
         self._maybe_drop(rnd, "train")
         # continues from the probe's weights and optimizer state
         weights, losses = run_chunk(self._ir, {**self._weights, **self._consts}, chunk, hyper, state=self._state)

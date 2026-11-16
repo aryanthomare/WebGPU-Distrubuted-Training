@@ -23,7 +23,7 @@ function schedule() {
 
 function connect() {
   ws = new WebSocket(`wss://${location.host}/ws`);
-  ws.onopen = () => ws.send(JSON.stringify({ type: 'hello', role: 'dashboard', protocol: 4 }));
+  ws.onopen = () => ws.send(JSON.stringify({ type: 'hello', role: 'dashboard', protocol: 5 }));
   ws.onmessage = (m) => {
     const msg = JSON.parse(m.data);
     if (msg.type === 'snapshot') { // also sent when a new run starts: the page rebuilds from it

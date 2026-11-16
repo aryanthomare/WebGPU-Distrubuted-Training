@@ -11,7 +11,8 @@ Everything else follows decisions already in [docs/assumptions.md](../docs/assum
    and otherwise uses its cached copy.
 3. **Per-step losses come back in `result`** (one number per local step), because they're cheap and useful research data.
 4. **A failed download is retried once,** then reported as an `error`; the host drops the device from that round.
-5. **Uploads have a size cap:** the expected weights size plus 10%. Anything bigger gets `413`.
+5. **Uploads have a size cap:** the expected weights size plus 10% plus 4 KiB (header slack for a tiny model's change
+   set), applied after a gzip upload is inflated. Anything bigger gets `413`.
 
 ## Endpoints (one host process, HTTPS, port 8443 by default)
 | Path | What |
@@ -34,12 +35,12 @@ client hashes (browsers decompress before the page sees the body). Uploads are n
 
 **Shuffled tensor sets (protocol 3).** The tensor sets the host serves (weights, probe batches, chunk parts) store their
 float32 tensors byte-shuffled ([encoding.md](encoding.md), "Byte shuffle"), which is lossless and compresses better.
-Devices upload unshuffled sets.
+Devices upload float32 sets unshuffled; change sets (float16) go up as byte planes (protocol 5).
 
 **Float16 weights (protocol 4).** In a run with `[network] weights = "float16"` the weights set of a `probe` holds its
 params as float16 tensors ([encoding.md](encoding.md), "Float16"): tensors whose values are all exactly float16 values
-travel as wire float16 (the set is version 2). A device decodes them to float32 as for any other set. In a float32 run
-the weights are sent as before.
+travel as wire float16 (the set is version 2), as 2 byte planes (`"shuffle": 2`, protocol 5). A device decodes them to
+float32 as for any other set. In a float32 run the weights are sent as before.
 
 ## Messages
 Every WebSocket message is a JSON object with a `type` field. Unknown fields are ignored, so fields can be added
@@ -94,14 +95,18 @@ The host times `probe` sent → `probe_result` received. Together with the previ
 ```json
 {"type": "job", "round": 12, "chunk_ids": ["f9…", "0b…"], "steps": 40, "hyper": {"lr": 0.1}}
 ```
-and in a float16 run (protocol 4):
+and in a float16 run (protocol 4; `upload_encoding` with `compress_uploads`, protocol 5):
 ```json
-{"type": "job", "round": 12, "chunk_ids": ["f9…", "0b…"], "steps": 40, "hyper": {"lr": 0.1}, "result_kind": "change"}
+{"type": "job", "round": 12, "chunk_ids": ["f9…", "0b…"], "steps": 40, "hyper": {"lr": 0.1}, "result_kind": "change",
+ "upload_encoding": "gzip"}
 ```
 `result_kind` (protocol 4) is absent in a float32 run: the device uploads its final weights. It is `"change"` in a
 float16 run: the device uploads the **change**, its final params minus the params it was sent at `probe` (computed in
 float32 on the device), as a tensor set whose every tensor is wire float16 with its own `scale_exp`
-([encoding.md](encoding.md), "Float16"). The change holds exactly the graph's params (no consts, no optimizer state),
+([encoding.md](encoding.md), "Float16"), stored as 2 byte planes (`"shuffle": 2`, protocol 5; the host accepts it either
+way). `upload_encoding` (protocol 5) is present only in a float16 run with `[network] compress_uploads = true`, and is
+`"gzip"`: the device gzips the set before uploading it (below). A device that does not know the value uploads the set
+uncompressed. The change holds exactly the graph's params (no consts, no optimizer state),
 each in its own shape. The host adds it to its master weights.
 `hyper` has one value per `hyper` input of the graph. A graph with dropout (version 4) also has an integer `seed`, in
 the int32 range and the same in the round's probe and job, e.g. `{"lr": 0.001, "seed": -1834712207}`.
@@ -111,7 +116,11 @@ over the parts in order, **continuing from its probe weights**, and fetches the 
 one (prefetch), so download and training overlap.
 
 The device then uploads its result (its final weights, or its change if `result_kind` says so): `POST /upload/12` with `X-Session-Token` and the tensor set as the body.
-The response is `{"id": "<sha256>"}`.
+With `upload_encoding: "gzip"` the body is the set as one gzip member (`CompressionStream("gzip")`) and the request
+says `Content-Type: application/gzip`; the host inflates it before anything else, under the size cap, and everything
+after (decode, checks, the content ID) uses the inflated set. Not `Content-Encoding`: the host's HTTP server would
+inflate that itself, outside the cap. Any other `Content-Type` is taken as the set itself.
+The response is `{"id": "<sha256>"}` (of the inflated set).
 
 **`result`** (device → host)
 ```json
@@ -187,8 +196,8 @@ The run log's events (`job_start`, `apply`, ...) are not part of the protocol.
 | `200 {"id": …}` | stored |
 | `401` | unknown session token |
 | `409` | the round isn't the current one, or this device isn't in it |
-| `413` | bigger than the expected weights size + 10% |
-| `422` | not a valid tensor set, or (a weights upload) its tensors don't match the graph's params |
+| `413` | bigger than the expected weights size + 10% + 4 KiB, or (gzip) inflates past it |
+| `422` | not a valid tensor set, or (a weights upload) its tensors don't match the graph's params, or (gzip) not exactly one complete gzip member (corrupt, truncated, trailing bytes) |
 
 A change upload (protocol 4) whose float16 data is non-finite (infinity or NaN patterns) does not decode: the upload
 is answered `422`. The device reports nothing to the host (its page shows the refused upload) and sends no `result`,
@@ -263,7 +272,7 @@ bad uploads (401 / 409 / 413 / 422); a hash mismatch; `unsupported_ops`; the das
 M8 is tested against a stub host that replays recorded messages.
 
 ## Versioning
-`protocol` in `hello`/`welcome` is 4. It changes only when an existing message's meaning changes. Adding fields or
+`protocol` in `hello`/`welcome` is 5. It changes only when an existing message's meaning changes. Adding fields or
 new message types doesn't change it (unknown ones are ignored). Version 2: `job` carries `chunk_ids` (the chunk in
 parts) instead of `chunk_id`, and `/obj` may be gzip-encoded. The host refuses a device on another version
 (`protocol_version`). Version 3: tensor sets from the host may be byte-shuffled, `/obj` may be zstd-encoded, `hello`
@@ -271,3 +280,6 @@ carries `cache_bytes` and both sides follow the weights-cache rule, and the host
 Version 4: a `probe`'s weights set may hold float16 tensors (a float16 run), the `job` may carry `result_kind: "change"`
 (the upload is then a change set, not weights), and the error code `non_finite` exists. Float32 runs differ from version
 3 only in the number.
+Version 5: float16 tensors in a float16 run's sets travel as 2 byte planes (`"shuffle": 2`, [encoding.md](encoding.md)),
+which a version-4 page cannot decode; the `job` may carry `upload_encoding: "gzip"`, and uploads may be gzip
+(`Content-Type: application/gzip`). Float32 runs differ from version 4 only in the number.

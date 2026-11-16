@@ -36,7 +36,7 @@ class NetClient:
         self.stay = stay
 
     def hello(self) -> dict:
-        return {"type": "hello", "role": "device", "protocol": 4, "device_id": self.device_id, "name": self.name,
+        return {"type": "hello", "role": "device", "protocol": 5, "device_id": self.device_id, "name": self.name,
                 "gpu": {"vendor": "python", "architecture": "m3", "description": "reference interpreter",
                         "is_fallback": False},
                 "limits": {"max_buffer_size": 2**31, "max_storage_buffer_binding_size": 2**31},
@@ -92,8 +92,9 @@ class NetClient:
         for oid in (msg["batch_id"], msg["chunk_ids"][0]):
             self._held[oid] = (msg["round"], await self.get(oid))
 
-    async def post_upload(self, rnd, body: bytes, token: str | None = None) -> tuple[int, dict]:
-        headers = {"X-Session-Token": self.token if token is None else token}
+    async def post_upload(self, rnd, body: bytes, token: str | None = None,
+                          content_type: str = "application/octet-stream") -> tuple[int, dict]:
+        headers = {"X-Session-Token": self.token if token is None else token, "Content-Type": content_type}
         async with self.http.post(f"{self.base}/upload/{rnd}", data=body, headers=headers, ssl=self.ssl) as r:
             return r.status, (await r.json() if r.content_type == "application/json" else {})
 
@@ -126,9 +127,12 @@ class NetClient:
             await self.ws.send_json({"type": "error", "code": "non_finite", "round": msg["round"],
                                      "message": "the weights or their change are not finite"})
             return
-        upload = encode_change({k: self.weights[k] - self.start[k] for k in self.start}) \
+        # a change goes up as 2 byte planes, gzipped when the job asks (protocol 5), as agent.js does
+        upload = encode_change({k: self.weights[k] - self.start[k] for k in self.start}, shuffle=True) \
             if msg.get("result_kind") == "change" else encode_tensor_set(self.weights)
-        status, body = await self.post_upload(msg["round"], upload)
+        gz = msg.get("upload_encoding") == "gzip"
+        status, body = await self.post_upload(msg["round"], gzip.compress(upload, mtime=0) if gz else upload,
+                                              content_type="application/gzip" if gz else "application/octet-stream")
         if status != 200:  # refused (a force stop or a missed deadline): the host no longer wants it, as agent.js
             return
         await self.ws.send_json({"type": "result", "round": msg["round"], "weights_id": body["id"],

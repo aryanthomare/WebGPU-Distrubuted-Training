@@ -287,3 +287,24 @@ def test_an_async_version_is_encoded_once_and_never_reused_for_another(tmp_path,
         by_version.setdefault(versions[m["round"]], set()).add(m["weights_id"])
     assert all(len(ids) == 1 for ids in by_version.values())  # a version's jobs all get the same bytes
     assert len(set().union(*by_version.values())) == len(by_version)  # different versions, different bytes
+
+
+def test_async_float16_run_with_gzip_uploads(tmp_path):  # lossless float16 plan, Review Focus 5
+    cfg = replace(NET, weights="float16", compress_uploads=True, mode="async", buffer=2, max_rounds=4, min_devices=2)
+
+    async def main():
+        c, server, base = await start(cfg, tmp_path)
+        clients = [NetClient(base, d) for d in ("dev-a", "dev-b")]
+        tasks = [asyncio.create_task(cl.run()) for cl in clients]
+        s = await c.run_async()
+        await asyncio.wait_for(asyncio.gather(*tasks), 10)
+        await server.close()
+        return s, clients
+
+    s, clients = asyncio.run(main())
+    ev = events(s)
+    jobs = [m for cl in clients for m in cl.received if m.get("type") == "job"]
+    assert jobs and all(m.get("upload_encoding") == "gzip" for m in jobs)
+    assert not any(e["event"] in ("dropped", "upload_rejected") for e in ev)
+    assert all(v["ok"] for v in (e for e in ev if e["event"] == "verify"))
+    assert any(e["event"] == "uploaded" and e["wire_bytes"] < e["bytes"] for e in ev)

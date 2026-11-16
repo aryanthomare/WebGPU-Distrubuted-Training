@@ -53,6 +53,7 @@ class RunConfig:
     mode: str = "sync"  # "sync": rounds; "async": results applied as they arrive, every `buffer` of them
     buffer: int | None = None  # async only: results per host update (default: min_devices)
     weights: str = "float32"  # "float16": devices download float16 weights and upload their change as float16
+    compress_uploads: bool = False  # float16 runs: devices gzip their change uploads (protocol 5)
 
 
 # TOML layout: top-level keys plus these sections, flattened into RunConfig fields
@@ -66,7 +67,7 @@ SECTIONS = {
                "buffer"},
     "timing_override": {"enabled", "fixed_s", "per_sample_s"},
     "server": {"port"},
-    "network": {"weights"},
+    "network": {"weights", "compress_uploads"},
 }
 TOP = {"name", "seed", "model"}
 
@@ -165,6 +166,10 @@ def _check_mode(cfg: RunConfig) -> None:
 def _check_weights(cfg: RunConfig) -> None:
     if cfg.weights not in ("float32", "float16"):
         raise ValueError(f"unknown weights {cfg.weights!r} (float32 or float16)")
+    if type(cfg.compress_uploads) is not bool:
+        raise ValueError(f"compress_uploads must be true or false, not {cfg.compress_uploads!r}")
+    if cfg.compress_uploads and cfg.weights != "float16":
+        raise ValueError('compress_uploads needs weights = "float16" (only change uploads are compressed)')
 
 
 def load_config(path: Path) -> RunConfig:

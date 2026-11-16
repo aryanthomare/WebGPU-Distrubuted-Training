@@ -456,8 +456,9 @@ def test_async_dropout_replays(tmp_path):
     assert all(torch.equal(replayed[k], c.weights[k]) for k in c.weights)
 
 
-def test_async_float16_replays_exactly(tmp_path):
+@pytest.mark.parametrize("compress", [False, True], ids=["plain", "compress_uploads"])
+def test_async_float16_replays_exactly(tmp_path, compress):
     from host.experiments.replay import replay_async
-    c, s, ev = run(replace(A, weights="float16", max_rounds=6), [dev("a"), dev("b")], tmp_path)
+    c, s, ev = run(replace(A, weights="float16", max_rounds=6, compress_uploads=compress), [dev("a"), dev("b")], tmp_path)
     replayed = replay_async(s.run_dir)
     assert all(torch.equal(replayed[k], c.weights[k]) for k in c.weights)

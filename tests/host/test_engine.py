@@ -607,10 +607,11 @@ def test_evaluation_has_dropout_off(tmp_path):                             # Rev
 F16 = replace(BASE, weights="float16")
 
 
-def test_float16_run_trains_from_float16_weights_and_replays_exactly(tmp_path):
+@pytest.mark.parametrize("compress", [False, True], ids=["plain", "compress_uploads"])
+def test_float16_run_trains_from_float16_weights_and_replays_exactly(tmp_path, compress):
     from host.experiments.replay import replay
     from host.transfer import representable
-    c = Coordinator(replace(F16, max_rounds=4, checkpoint_every=1), devices(), tmp_path)
+    c = Coordinator(replace(F16, max_rounds=4, checkpoint_every=1, compress_uploads=compress), devices(), tmp_path)
     s = c.run()
     assert all(v["ok"] for v in (e for e in events(s) if e["event"] == "verify"))
     replayed = replay(s.run_dir)
@@ -635,10 +636,11 @@ def test_float16_resume_and_fedopt_replay_exactly(tmp_path):
     assert all(torch.equal(replayed[k], a.weights[k]) for k in a.weights)
 
 
-@pytest.mark.parametrize("was, now", [(F16, BASE), (BASE, F16)], ids=["float16 -> float32", "float32 -> float16"])
+@pytest.mark.parametrize("was, now", [(F16, BASE), (BASE, F16), (F16, replace(F16, compress_uploads=True))],
+                         ids=["float16 -> float32", "float32 -> float16", "compress_uploads off -> on"])
 def test_resume_refuses_a_changed_weights_setting(tmp_path, was, now):  # Review Focus 4; final review, Minor 5
     s = Coordinator(replace(was, max_rounds=2), devices(), tmp_path).run()
-    with pytest.raises(ValueError, match="weights"):
+    with pytest.raises(ValueError, match="config differs from the run.s config.json in (weights|compress_uploads)"):
         Coordinator(replace(now, max_rounds=4), devices(), tmp_path, resume_from=s.run_dir)
 
 

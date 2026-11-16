@@ -14,7 +14,7 @@ from aiohttp import WSMsgType, web
 from host.coordinator.bench_queue import BenchQueue
 from host.coordinator.netdevice import NetDevice
 from host.coordinator.runs import NextRun
-from host.coordinator.store import ObjectStore, gzip_if_smaller
+from host.coordinator.store import ObjectStore, UploadTooLarge, gunzip_capped, gzip_if_smaller
 from host.coordinator.views import VIEWS
 from host.encoding import EncodingError, all_float16, content_id, decode_tensor_set, encode_tensor_set
 
@@ -26,8 +26,9 @@ DASHBOARD_DIR = Path(__file__).resolve().parents[2] / "dashboard"
 BENCH_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "bench"
 DEVICE_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 REFUSALS = {"no_webgpu", "fallback_adapter"}
-PROTOCOL = 4  # 2: job.chunk_ids (chunks in parts), gzip on /obj; 3: shuffled sets, zstd, weights cache, prefetch;
-#               4: float16 weights down, change sets up (job.result_kind), error code non_finite
+PROTOCOL = 5  # 2: job.chunk_ids (chunks in parts), gzip on /obj; 3: shuffled sets, zstd, weights cache, prefetch;
+#               4: float16 weights down, change sets up (job.result_kind), error code non_finite;
+#               5: float16 byte planes, job.upload_encoding, gzip uploads (Content-Type: application/gzip)
 
 
 def strip(event: dict) -> dict:
@@ -312,10 +313,20 @@ class Server:
             return reject(401, "unknown session token")
         if rnd is None or not dev.expects_upload(rnd):
             return reject(409, "not the current round, or this device is not in it")
-        body = await request.read()
+        wire = await request.read()
         ref = self.c.weights
-        if len(body) > 1.1 * len(encode_tensor_set(ref)):
-            return reject(413, "bigger than the expected weights size + 10%")
+        # + 4 KiB: a change set's header (scale_exp, shuffle) can push a tiny model's data one alignment step further
+        limit = int(1.1 * len(encode_tensor_set(ref))) + 4096
+        body = wire
+        if request.content_type == "application/gzip":  # protocol 5: inflated here, under the same limit
+            try:
+                body = gunzip_capped(wire, limit)
+            except UploadTooLarge:
+                return reject(413, "inflates past the expected weights size + 10% + 4 KiB")
+            except ValueError as e:
+                return reject(422, f"not valid gzip: {e}")
+        if len(body) > limit:
+            return reject(413, "bigger than the expected weights size + 10% + 4 KiB")
         try:
             weights = decode_tensor_set(body)
         except EncodingError as e:
@@ -327,7 +338,7 @@ class Server:
             return reject(422, "weights contain NaN or infinity")
         wid = content_id(body)
         dev.accept_upload(rnd, weights, wid, all_float16(body))
-        self._event("uploaded", device=dev.device_id, round=rnd, bytes=len(body))
+        self._event("uploaded", device=dev.device_id, round=rnd, bytes=len(body), wire_bytes=len(wire))
         return web.json_response({"id": wid})
 
     async def _hello(self, ws: web.WebSocketResponse, msg: dict, accepts: str = "") -> NetDevice | None:

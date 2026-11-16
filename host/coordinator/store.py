@@ -4,6 +4,7 @@ Each object may also have a gzip and a zstd copy, served to clients that accept 
 import asyncio
 import compression.zstd
 import gzip
+import zlib
 
 from host.encoding import content_id
 
@@ -18,6 +19,31 @@ def compress_if_smaller(data: bytes) -> tuple[bytes | None, bytes | None]:
     """(gzip level 1, zstd level 3), each kept only if it saves at least 10%."""
     zst = compression.zstd.compress(data, 3)
     return gzip_if_smaller(data), zst if len(zst) <= 0.9 * len(data) else None
+
+
+class UploadTooLarge(Exception):
+    """A gzip upload that inflates past its limit (spec/protocol.md, upload: 413)."""
+
+
+def gunzip_capped(data: bytes, limit: int) -> bytes:
+    """Inflate one complete gzip member (a protocol 5 change upload) to at most `limit` bytes, never holding more than
+    `limit + 1` inflated bytes: UploadTooLarge past it, ValueError for anything but exactly one complete member."""
+    d, out, rest = zlib.decompressobj(wbits=31), bytearray(), data
+    try:
+        while not d.eof:
+            want = limit + 1 - len(out)
+            chunk = d.decompress(rest, want)
+            out += chunk
+            if len(out) > limit:
+                raise UploadTooLarge(f"inflates past {limit} bytes")
+            rest = d.unconsumed_tail
+            if not rest and len(chunk) < want:  # all input read and nothing held back: the member is cut short
+                break
+    except zlib.error as e:
+        raise ValueError(str(e)) from None
+    if not d.eof or d.unused_data:
+        raise ValueError("not one complete gzip member")
+    return bytes(out)
 
 
 class ObjectStore:
