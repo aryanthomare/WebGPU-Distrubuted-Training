@@ -4,8 +4,11 @@ import struct
 import pytest
 import torch
 
-from host.encoding import EncodingError, content_id, decode_tensor_set, encode_change, encode_tensor_set
-from host.transfer import start_weights
+import numpy as np
+
+from host.encoding import (EncodingError, all_float16, content_id, decode_tensor_set, encode_change,
+                           encode_tensor_set)
+from host.transfer import f16_values, start_weights
 
 
 def probe():
@@ -214,7 +217,7 @@ def test_half_shuffles_the_float32_tensors_it_keeps():
     data = encode_tensor_set({"w": w, "odd": odd}, shuffle=True, half=True)
     header, _ = _header(data)
     assert {e["name"]: (e["wire_dtype"], e.get("shuffle")) for e in header["tensors"]} == {
-        "w": ("float16", None), "odd": ("float32", 4)}
+        "w": ("float16", 2), "odd": ("float32", 4)}
     assert struct.unpack_from("<I", data, 4)[0] == 2
     out = decode_tensor_set(data)
     assert torch.equal(out["w"], w) and torch.equal(out["odd"], odd)
@@ -324,3 +327,51 @@ def test_change_that_cannot_round_trip_is_refused():  # fix round 1, finding 2
         encode_change({"c": torch.tensor([3.4028235e38, 1.0])})
     big = torch.tensor([3.0e38, -1.0])  # largest scale that still round-trips
     assert torch.isfinite(decode_tensor_set(encode_change({"c": big}))["c"]).all()
+
+
+# ---- two-plane shuffle of float16 tensors (spec/encoding.md, "Byte shuffle"; lossless float16 plan, Task 1) ----
+
+def _data(data, n_bytes):
+    _, hlen = _header(data)
+    start = (12 + hlen + 255) // 256 * 256
+    return data[start:start + n_bytes]
+
+
+@pytest.mark.parametrize("n", [0, 1, 2, 3, 1025])
+def test_f16_shuffle_round_trip(n):
+    bits = (np.arange(n, dtype=np.uint32) * 7919 % 0x7BFF).astype(np.uint16)
+    w = {"w": torch.from_numpy(f16_values(bits)), "i": torch.arange(3)}
+    plain, shuffled = encode_tensor_set(w, half=True), encode_tensor_set(w, shuffle=True, half=True)
+    entry = _header(shuffled)[0]["tensors"][0]
+    assert (entry["shuffle"], entry["wire_dtype"], entry["nbytes"]) == (2, "float16", 2 * n)
+    raw = np.frombuffer(_data(plain, 2 * n), np.uint8)
+    assert _data(shuffled, 2 * n) == raw.reshape(-1, 2).T.tobytes()  # plane 0: low bytes, plane 1: high bytes
+    for k in w:
+        assert torch.equal(decode_tensor_set(shuffled)[k], decode_tensor_set(plain)[k])
+    assert shuffled == encode_tensor_set(w, shuffle=True, half=True) and shuffled != plain
+
+
+def test_change_shuffle_round_trip():
+    torch.manual_seed(1)
+    change = {"a": torch.randn(5, 3) * 1e-3, "b": torch.zeros(4), "c": torch.randn(1) * 5}
+    plain, shuffled = encode_change(change), encode_change(change, shuffle=True)
+    assert all(e["shuffle"] == 2 and "scale_exp" in e for e in _header(shuffled)[0]["tensors"])
+    assert all(torch.equal(decode_tensor_set(shuffled)[k], decode_tensor_set(plain)[k]) for k in change)
+    assert all_float16(shuffled) and content_id(shuffled) != content_id(plain)
+
+
+@pytest.mark.parametrize("which,planes", [(0, 2), (1, 4), (1, 3), (1, True)])
+def test_shuffle_on_wrong_wire_dtype_is_refused(which, planes):
+    data = encode_tensor_set({"f32": torch.tensor([0.1, 0.2]), "f16": torch.tensor([1.0, 2.0])}, half=True)
+    assert [e["wire_dtype"] for e in _header(data)[0]["tensors"]] == ["float32", "float16"]
+    with pytest.raises(EncodingError, match="shuffle"):
+        decode_tensor_set(_patch_header(data, lambda ts: ts[which].update(shuffle=planes)))
+
+
+def test_float32_sets_unchanged():
+    torch.manual_seed(0)
+    w = {"w": torch.randn(4, 3), "i": torch.arange(3)}
+    assert encode_tensor_set(w, shuffle=True) == encode_tensor_set(w, shuffle=True, half=False)
+    # pinned on the base commit (c7b8c96), before float16 planes existed
+    assert content_id(encode_tensor_set(w, shuffle=True)) == \
+        "d38b5b2518ff0b913a58f27f5c862505eb73fa8069a9e75b2a57e71a312f7ca0"

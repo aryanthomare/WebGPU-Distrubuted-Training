@@ -56,13 +56,17 @@ def _wire_bytes(name: str, t: torch.Tensor) -> tuple[str, bytes]:
     return logical, arr.astype(arr.dtype.newbyteorder("<")).tobytes()
 
 
-def _shuffle(raw: bytes) -> bytes:
-    """4 byte planes: byte 0 of every value, then byte 1, 2, 3 (spec/encoding.md, "Byte shuffle")."""
-    return np.frombuffer(raw, np.uint8).reshape(-1, 4).T.tobytes()
+def _shuffle(raw: bytes, planes: int) -> bytes:
+    """Byte planes: byte 0 of every value, then byte 1, ... (spec/encoding.md, "Byte shuffle"); 4 for float32 values,
+    2 for float16 ones."""
+    return np.frombuffer(raw, np.uint8).reshape(-1, planes).T.tobytes()
 
 
-def _unshuffle(raw: bytes) -> bytes:
-    return np.frombuffer(raw, np.uint8).reshape(4, -1).T.tobytes()
+def _unshuffle(raw: bytes, planes: int) -> bytes:
+    return np.frombuffer(raw, np.uint8).reshape(planes, -1).T.tobytes()
+
+
+_PLANES = {"float32": 4, "float16": 2}  # the shuffle each wire dtype may carry
 
 
 def _entry(name, logical, wire, nbytes, offset, t) -> dict:
@@ -108,10 +112,11 @@ def _pack(entries: list[dict], blobs: list[tuple[int, bytes]], version: int) -> 
 
 
 def encode_tensor_set(tensors: Mapping[str, torch.Tensor], shuffle: bool = False, half: bool = False) -> bytes:
-    """shuffle: store float32 tensors as byte planes (lossless; compresses better). Decoders undo it.
+    """shuffle: store float tensors as byte planes (lossless; compresses better): 4 for wire float32, 2 for wire
+    float16. Decoders undo it.
 
-    half: float32 tensors whose values are all exactly float16 values go as wire float16 (lossless, scale 0, no
-    shuffle); the rest stay float32. The file is version 2 if any tensor is float16, else version 1 (the same bytes
+    half: float32 tensors whose values are all exactly float16 values go as wire float16 (lossless, scale 0); the rest
+    stay float32. The file is version 2 if any tensor is float16, else version 1 (the same bytes
     as without `half`)."""
     entries, blobs, offset, any_f16 = [], [], 0, False
     for name, t in tensors.items():
@@ -119,25 +124,32 @@ def encode_tensor_set(tensors: Mapping[str, torch.Tensor], shuffle: bool = False
         if raw is not None:
             entries.append(_entry(name, "float32", "float16", len(raw), offset, t))
             any_f16 = True
+            if shuffle:
+                entries[-1]["shuffle"] = 2
+                raw = _shuffle(raw, 2)
         else:
             logical, raw = _wire_bytes(name, t)
             entries.append(_entry(name, logical, DTYPES[logical][1], len(raw), offset, t))
             if shuffle and logical == "float32":
                 entries[-1]["shuffle"] = 4
-                raw = _shuffle(raw)
+                raw = _shuffle(raw, 4)
         blobs.append((offset, raw))
         offset = _align(offset + len(raw))
     return _pack(entries, blobs, VERSION_F16 if any_f16 else VERSION)
 
 
-def encode_change(change: Mapping[str, torch.Tensor]) -> bytes:
-    """A round's change: every tensor as wire float16, scaled by its own power of two (`scale_exp`, always written)."""
+def encode_change(change: Mapping[str, torch.Tensor], shuffle: bool = False) -> bytes:
+    """A round's change: every tensor as wire float16, scaled by its own power of two (`scale_exp`, always written).
+    shuffle: as 2 byte planes (`"shuffle": 2`), as devices upload them."""
     entries, blobs, offset = [], [], 0
     for name, t in change.items():
         if t.dtype != torch.float32:
             raise EncodingError(f"tensor {name!r}: a change must be float32, not {t.dtype}")
         s, raw = _f16_wire(name, t, None)
         entries.append(_entry(name, "float32", "float16", len(raw), offset, t) | {"scale_exp": s})
+        if shuffle:
+            entries[-1]["shuffle"] = 2
+            raw = _shuffle(raw, 2)
         blobs.append((offset, raw))
         offset = _align(offset + len(raw))
     return _pack(entries, blobs, VERSION_F16)
@@ -185,8 +197,8 @@ def decode_tensor_set(data: bytes) -> dict[str, torch.Tensor]:
         if start + nbytes > len(data):
             raise EncodingError(f"tensor {name!r}: data runs past the end of the file")
         planes = e.get("shuffle")
-        if planes is not None and (planes != 4 or type(planes) is not int or wire_name != "float32"):
-            raise EncodingError(f"tensor {name!r}: shuffle {planes!r} is not allowed (4, on float32 only)")
+        if planes is not None and (type(planes) is not int or _PLANES.get(wire_name) != planes):
+            raise EncodingError(f"tensor {name!r}: shuffle {planes!r} is not allowed (4 on float32, 2 on float16)")
         scale = e.get("scale_exp")
         if f16 and version == VERSION:
             raise EncodingError(f"tensor {name!r}: float16 needs version {VERSION_F16}, the file says version {version}")
@@ -197,12 +209,13 @@ def decode_tensor_set(data: bytes) -> dict[str, torch.Tensor]:
                 raise EncodingError(f"tensor {name!r}: scale_exp {scale!r} must be an integer in "
                                     f"[-{SCALE_EXP_LIMIT}, {SCALE_EXP_LIMIT}]")
             try:
-                bits = np.frombuffer(data, "<u2", count=nbytes // 2, offset=start)
+                raw = data[start:start + nbytes]
+                bits = np.frombuffer(_unshuffle(raw, 2) if planes else raw, "<u2")
                 out[name] = torch.from_numpy(f16_values(bits, scale or 0).reshape(shape))
             except ValueError as err:
                 raise EncodingError(f"tensor {name!r}: bad float16 data: {err}") from None
             continue
-        raw = _unshuffle(data[start:start + nbytes]) if planes else data[start:start + nbytes]
+        raw = _unshuffle(data[start:start + nbytes], 4) if planes else data[start:start + nbytes]
         wire = torch.frombuffer(bytearray(raw), dtype=DTYPES[logical][2]) if nbytes else \
             torch.empty(0, dtype=DTYPES[logical][2])
         t = wire.reshape(shape)

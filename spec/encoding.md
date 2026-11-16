@@ -63,7 +63,7 @@ A `float32` tensor may be stored as wire `float16` (2 bytes per value, little-en
 odd element count leaves the last 2 bytes of its word unused, and the next tensor still starts on a 256-byte
 boundary). Its header entry reads `"dtype":"float32","wire_dtype":"float16","nbytes":2*numel` and may carry an
 integer `"scale_exp": s` (default 0; |s| <= 255). The decoded value is `float16 value * 2^-s`, a `float32`.
-`scale_exp` on any other wire dtype, and `shuffle` on a float16 tensor, are decode errors.
+`scale_exp` on any other wire dtype is a decode error. A float16 tensor may carry `"shuffle": 2` (Byte shuffle).
 
 **Rounding (float32 x, scale s -> float16 bits).** Let `y = x * 2^s` (exact: a power of two only moves the exponent).
 - Round to nearest, ties to even, to float16's spacing at that magnitude: 2^(k-10) for 2^k <= |y| < 2^(k+1) with
@@ -102,16 +102,22 @@ subnormal maximum. Host and device must reproduce every entry.
 ## Byte shuffle (lossless, optional per tensor)
 Float weights barely compress as they are: the bytes of neighbouring values look unrelated. Grouping the bytes by
 position makes the sign/exponent bytes of all values sit together, which a compressor can use (measured on nanoGPT
-weights with zstd: 92.7% -> 85.8% of raw).
+weights with zstd: 92.7% -> 85.8% of raw). Float16 values likewise: their high byte (sign, exponent, top two mantissa
+bits) compresses to about 66% of its size because exponents cluster within a tensor, while the low byte is noise
+(measured 2026-11-16 on Baby GPT and `nanogpt-char` weights and changes: 92% -> 85-87% of raw with zstd).
 
 - A header entry may carry `"shuffle": 4`. It is allowed only on tensors whose wire dtype is `float32`. The
   tensor's `nbytes` bytes are then stored as 4 planes of `nbytes / 4` bytes each: plane k (k = 0..3) holds byte k of
   every value, in element order. So value i's little-endian bytes are `data[i]`, `data[n + i]`, `data[2n + i]`,
   `data[3n + i]` with n = the element count.
+- A header entry may carry `"shuffle": 2`. It is allowed only on tensors whose wire dtype is `float16`. The tensor's
+  `2n` bytes are then stored as plane 0 (the low byte of every value, in element order) then plane 1 (the high
+  bytes): value i's little-endian bytes are `data[i]`, `data[n + i]`. `scale_exp` is unaffected.
 - Decoders undo it; the decoded tensor is bit-identical to the unshuffled one. Any other `shuffle` value, or
   `shuffle` on another wire dtype, is a decode error.
-- The host shuffles the float tensors of the sets it serves (weights, probe batches, chunk parts). Devices upload
-  unshuffled sets; the host decodes both.
+- The host shuffles the float tensors of the sets it serves (weights, probe batches, chunk parts), float16 ones
+  included. Devices upload float32 sets unshuffled and change sets (float16) with `"shuffle": 2`; the host decodes
+  every form.
 - A shuffled set is a different byte string, so it has its own content ID. An encoder is still deterministic: the
   same tensors and the same shuffle choice give the same bytes.
 
@@ -131,7 +137,8 @@ A decoder must reject the file, with an error naming the problem, if any of thes
 - A name appears twice, a dtype/wire-dtype pair isn't in the table above, or `nbytes` doesn't match the shape.
 - An `offset` isn't a multiple of 256, or a tensor's data runs past the end of the file.
 - `scale_exp` is present on a tensor whose wire dtype isn't float16, or isn't an integer with |s| <= 255; `shuffle` is
-  present on a float16 tensor; a float16 tensor is in a version 1 file; a float16 value is infinity or NaN.
+  present with any value other than 4 on a float32 tensor or 2 on a float16 tensor (or on any other wire dtype); a
+  float16 tensor is in a version 1 file; a float16 value is infinity or NaN.
 
 ## Examples
 A probe batch for the spiral MLP (B = 8): `x` is `float32 [8,2]` (64 bytes at offset 0), `y` is logical `int64`,
