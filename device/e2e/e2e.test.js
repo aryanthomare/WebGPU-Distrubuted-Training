@@ -236,7 +236,7 @@ test('two Chrome clients train the spiral in async mode', { timeout: 300_000 }, 
   assert.ok(Math.max(...Object.values(rep.per_round)) <= 0.05, `per-version error ${JSON.stringify(rep.per_round)}`);
 });
 
-test('two Chrome clients train the spiral with float16 weights down and float16 changes up (protocol 4)', { timeout: 300_000 }, async () => {
+test('two Chrome clients train the spiral with float16 weights down and float16 changes up, gzipped (protocol 5)', { timeout: 300_000 }, async () => {
   const h = await startHost(['--once'], 'configs/spiral-e2e-f16.toml');
   await openPage(h, '', 'device 0');
   await openPage(h, '', 'device 1');
@@ -250,6 +250,8 @@ test('two Chrome clients train the spiral with float16 weights down and float16 
   // a weights upload where the job asked for a change, or a change that doesn't decode, drops the device
   assert.deepEqual(ev.filter((e) => e.event === 'dropped'), []);
   assert.deepEqual(ev.filter((e) => e.event === 'upload_rejected'), []);
+  const uploads = ev.filter((e) => e.event === 'uploaded'); // CompressionStream gzip, inflated by the host
+  assert.ok(uploads.length === 10 && uploads.every((e) => e.wire_bytes < e.bytes), JSON.stringify(uploads));
   const verifies = ev.filter((e) => e.event === 'verify'); // M3 from the same float16 start, the change put through float16
   console.log(`float16 verify errors: ${JSON.stringify(verifies.map((e) => [e.level, e.error]))}`);
   assert.ok(verifies.length >= 12 && verifies.every((e) => e.ok), `verify: ${JSON.stringify(verifies.filter((e) => !e.ok))}`);

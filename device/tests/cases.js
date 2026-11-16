@@ -667,11 +667,13 @@ export async function transferNonFinite() {
  * Decode and encode time for a model's params (median of 5, ms): `fixture` is a fixtures/ir name or a graph path
  * (e.g. 'fixtures/bench/nanogpt-baby_b12.json'); random float16 weights of its param shapes. decodeMs: upload the
  * float16 words and decode them (as setWeights does); encodeMs: encodeChanges of every param (one readback);
- * jsDecodeMs: decodeTensorSet of the float16 set on the CPU (its checks). For bench `call` jobs on phones.
+ * jsDecodeMs: decodeTensorSet of the float16 set on the CPU (its checks); planesDecodeMs: decodeMs for the same words
+ * as 2 byte planes (protocol 5's layout); gzipMs: gzip of the encoded change set (an upload with upload_encoding
+ * "gzip"), with setBytes and gzipBytes. For bench `call` jobs on phones.
  */
 export async function transferTiming(fixture) {
   const { decodeF16, encodeChanges } = await import('../transfer.js');
-  const { decodeTensorSet: decode, encodeTensorSet, float16Values } = await import('../encoding.js');
+  const { decodeTensorSet: decode, encodeTensorSet, float16Values, gzip } = await import('../encoding.js');
   const { median } = await import('../autotune.js');
   const ir = await json(fixture.endsWith('.json') ? `/${fixture}` : `/fixtures/ir/${fixture}/graph.json`);
   const device = await getDevice();
@@ -684,10 +686,12 @@ export async function transferTiming(fixture) {
   }));
   const bufs = params.map((p) => {
     const t = sets.get(p.state_dict), start = float16Values(t.data), trained = start.map((v) => v + ((rand() / 2 ** 32) - 0.5) * 1e-3);
-    return { name: p.state_dict, n: t.data.length, words: t.data, start: gpuBuffer(device, start), trained: gpuBuffer(device, trained) };
+    return { name: p.state_dict, n: t.data.length, words: t.data, start: gpuBuffer(device, start), trained: gpuBuffer(device, trained),
+      scratch: gpuBuffer(device, new Uint32Array(t.data.length)) };
   });
   const bytes = encodeTensorSet(sets);
-  const decodeRuns = [], encodeRuns = [], jsRuns = [];
+  const decodeRuns = [], encodeRuns = [], jsRuns = [], planesRuns = [], gzipRuns = [];
+  let setBytes = 0, gzipBytes = 0;
   try {
     for (let rep = 0; rep < 5; rep++) {
       let t0 = performance.now();
@@ -700,15 +704,30 @@ export async function transferTiming(fixture) {
       await device.queue.onSubmittedWorkDone();
       decodeRuns.push(performance.now() - t0);
       t0 = performance.now();
-      await encodeChanges(device, bufs);
+      for (const b of bufs) {
+        if (!b.n) continue;
+        const src = gpuBuffer(device, b.words); // the same words read as planes: the kernel's cost, not its values
+        decodeF16(device, src, b.scratch, b.n, { planes: true }); // not into start: planes of these words aren't its values
+        src.destroy();
+      }
+      await device.queue.onSubmittedWorkDone();
+      planesRuns.push(performance.now() - t0);
+      t0 = performance.now();
+      const changes = await encodeChanges(device, bufs);
       encodeRuns.push(performance.now() - t0);
+      const set = encodeTensorSet(new Map([...changes].map(([name, c]) => [name, { dtype: 'float32', wire: 'float16', shape: sets.get(name).shape, ...c }])));
+      t0 = performance.now();
+      const gz = await gzip(set);
+      gzipRuns.push(performance.now() - t0);
+      setBytes = set.length; gzipBytes = gz.length;
       t0 = performance.now();
       decode(bytes);
       jsRuns.push(performance.now() - t0);
     }
-  } finally { for (const b of bufs) { b.start.destroy(); b.trained.destroy(); } }
+  } finally { for (const b of bufs) { b.start.destroy(); b.trained.destroy(); b.scratch.destroy(); } }
   return { params: params.length, values: bufs.reduce((a, b) => a + b.n, 0), decodeMs: median(decodeRuns), encodeMs: median(encodeRuns),
-    jsDecodeMs: median(jsRuns), runs: { decode: decodeRuns, encode: encodeRuns, jsDecode: jsRuns } };
+    jsDecodeMs: median(jsRuns), planesDecodeMs: median(planesRuns), gzipMs: median(gzipRuns), setBytes, gzipBytes,
+    runs: { decode: decodeRuns, encode: encodeRuns, jsDecode: jsRuns, planesDecode: planesRuns, gzip: gzipRuns } };
 }
 
 /**

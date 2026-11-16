@@ -182,6 +182,12 @@ export function encodeTensorSet(tensors) {
   return out;
 }
 
+/** The bytes as one gzip member (CompressionStream): a change upload when the job asks (spec/protocol.md, protocol 5). */
+export async function gzip(bytes) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
 /** Content ID: lowercase hex SHA-256 of the bytes (spec/protocol.md). */
 export async function contentId(bytes) {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));

@@ -1,6 +1,6 @@
 // M8 device agent, protocol logic (spec/protocol.md). Network and GPU are injected, so Node tests can drive it;
 // worker.js wires it to a real WebSocket, fetch and the M5 runtime.
-import { contentId, decodeTensorSet, encodeTensorSet } from '../encoding.js';
+import { contentId, decodeTensorSet, encodeTensorSet, gzip } from '../encoding.js';
 
 function codeFor(message) {
   if (message.startsWith('unsupported ops')) return 'unsupported_ops';
@@ -19,7 +19,7 @@ export class Agent {
   /**
    * @param send (msg) => void                          JSON message to the host
    * @param getObject (id) => Promise<Uint8Array>       raw GET /obj/<id>
-   * @param upload (round, bytes) => Promise<string>    POST /upload/<round>, returns the weights ID
+   * @param upload (round, bytes, { contentType }) => Promise<string>  POST /upload/<round>, returns the weights ID
    * @param loadRuntime (ir) => Promise<Runtime>        M5 runtime: setWeights (async: GPU out of memory rejects with a
    *                                                    RangeError), runChunk, readWeights, readChanges, destroy
    * @param status (obj) => void                        progress for the page
@@ -147,7 +147,11 @@ export class Agent {
     const changes = msg.result_kind === 'change' ? await this.runtime.readChanges() : null;
     let weightsId;
     try {
-      weightsId = await this.upload(msg.round, encodeTensorSet(changes ?? await this.runtime.readWeights()));
+      const set = encodeTensorSet(changes ?? await this.runtime.readWeights());
+      // protocol 5: gzipped when the job asks; any other value (unknown to this page) goes up as it is
+      weightsId = msg.upload_encoding === 'gzip'
+        ? await this.upload(msg.round, await gzip(set), { contentType: 'application/gzip' })
+        : await this.upload(msg.round, set, {});
     } catch (e) {
       // the host refused it (e.g. we missed the deadline): it no longer wants this result; not a GPU fault
       this.status({ type: 'upload_failed', round: msg.round, message: e.message });

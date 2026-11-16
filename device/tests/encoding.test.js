@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 
-import { contentId, decodeTensorSet, encodeTensorSet, float16Bits } from '../encoding.js';
+import { contentId, decodeTensorSet, encodeTensorSet, float16Bits, gzip } from '../encoding.js';
 import { requireRealAdapter } from '../gpu.js';
 import { closeBrowser, evaluate } from './browser.js';
 import { fixture, loadEnv } from './helpers.js';
@@ -240,4 +240,13 @@ test('an infinity pattern in the high plane of a shuffled tensor is refused', ()
   bytes[Math.ceil((12 + hlen) / 256) * 256 + 32 + 5] = 0x7C;
   bytes[Math.ceil((12 + hlen) / 256) * 256 + 5] = 0x00;
   assert.throws(() => decodeTensorSet(bytes), /infinity or NaN/);
+});
+
+test('gzip gives one gzip member of the bytes (an upload with upload_encoding "gzip")', async () => {
+  const inflate = async (b) => new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  const set = tx('spiral_change.wgts');
+  const gz = await gzip(set);
+  assert.deepEqual([gz[0], gz[1]], [0x1f, 0x8b]);
+  assert.deepEqual(await inflate(gz), new Uint8Array(set));
+  assert.deepEqual(await inflate(await gzip(new Uint8Array(0))), new Uint8Array(0));
 });

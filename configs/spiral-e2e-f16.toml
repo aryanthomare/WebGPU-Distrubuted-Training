@@ -1,5 +1,6 @@
 # End-to-end test (device/e2e/e2e.test.js) of a float16 run: as spiral-e2e.toml, with float16 weights down and
-# float16 changes up (protocol 4, docs/superpowers/specs/2026-11-13-float16-transfer-design.md).
+# float16 changes up (protocol 4, docs/superpowers/specs/2026-11-13-float16-transfer-design.md), as byte planes and
+# gzipped (protocol 5, docs/superpowers/specs/2026-11-16-lossless-float16-design.md).
 name = "e2e-f16"
 seed = 0
 model = "spiral"
@@ -30,3 +31,4 @@ per_sample_s = 0.001
 
 [network]
 weights = "float16"
+compress_uploads = true

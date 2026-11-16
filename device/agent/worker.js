@@ -22,8 +22,9 @@ const agent = new Agent({ // one agent across reconnects, so the compiled graph 
     if (!r.ok) throw new Error(`GET /obj/${id}: ${r.status}`);
     return new Uint8Array(await r.arrayBuffer());
   },
-  upload: async (round, bytes) => {
-    const r = await fetch(`/upload/${round}`, { method: 'POST', headers: { 'X-Session-Token': token ?? '' }, body: bytes });
+  upload: async (round, bytes, { contentType } = {}) => {
+    const headers = { 'X-Session-Token': token ?? '', ...(contentType && { 'Content-Type': contentType }) };
+    const r = await fetch(`/upload/${round}`, { method: 'POST', headers, body: bytes });
     if (!r.ok) throw new Error(`upload for round ${round}: ${r.status} ${await r.text()}`);
     return (await r.json()).id;
   },

@@ -49,4 +49,6 @@ test('transferTiming gives decode and encode times for a model', async () => {
   const r = await inPage('transferTiming', 'spiral_mlp');
   assert.equal(r.values, 99);
   assert.ok(r.decodeMs > 0 && r.encodeMs > 0, JSON.stringify(r));
+  assert.ok(r.planesDecodeMs > 0 && r.gzipMs > 0, JSON.stringify(r));
+  assert.ok(r.gzipBytes > 0 && r.setBytes > 0, JSON.stringify(r));
 });

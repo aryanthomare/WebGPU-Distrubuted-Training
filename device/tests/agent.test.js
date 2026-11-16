@@ -16,7 +16,7 @@ async function setup({ corrupt = 0, loadError, runError, uploadError, badPart = 
   const ids = { graph: await add(fx('graph.json')), weights: await add(fx('weights.wgts')),
     probe: await add(fx('probe.wgts')), chunk: await add(fx('chunk.wgts')) };
   ids.parts = [await add(rows(fx('chunk.wgts'), 0, 16)), await add(rows(fx('chunk.wgts'), 16, CHUNK_ROWS))];
-  const sent = [], fetched = [], uploads = [], log = [];
+  const sent = [], fetched = [], uploads = [], uploadOpts = [], log = [];
   const weights = decodeTensorSet(fx('after_chunk.wgts'));
   const changes = decodeTensorSet(fixture('fixtures/transfer/spiral_change.wgts'));
   const reads = { weights: 0, changes: 0 };
@@ -57,15 +57,16 @@ async function setup({ corrupt = 0, loadError, runError, uploadError, badPart = 
       if (corruptLeft-- > 0) { const bad = new Uint8Array(bytes); bad[bad.length - 1] ^= 1; return bad; }
       return bytes;
     },
-    upload: async (round, bytes) => {
+    upload: async (round, bytes, opts) => {
       if (uploadError) throw new Error(uploadError);
       uploads.push(bytes);
+      uploadOpts.push(opts);
       return `w${round}`;
     },
     loadRuntime: async () => { loads++; if (loadError) throw new Error(loadError); return runtime; },
     cacheBytes,
   });
-  return { agent, ids, sent, fetched, uploads, weights, log, reads, loads: () => loads };
+  return { agent, ids, sent, fetched, uploads, uploadOpts, weights, log, reads, loads: () => loads };
 }
 
 const probe = (ids, round) => ({ type: 'probe', round, graph_id: ids.graph, weights_id: ids.weights,
@@ -110,6 +111,28 @@ test('a job with result_kind "change" uploads the runtime\'s change set, not its
   await plain.agent.handle(probe(plain.ids, 1));
   await plain.agent.handle(job(plain.ids, 1));
   assert.deepEqual(plain.reads, { weights: 1, changes: 0 });
+});
+
+const inflate = async (bytes) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+
+test('a job with upload_encoding "gzip" uploads the change set gzipped, as application/gzip (protocol 5)', async () => {
+  const { agent, ids, sent, uploads, uploadOpts } = await setup();
+  await agent.handle(probe(ids, 1));
+  await agent.handle({ ...job(ids, 1), result_kind: 'change', upload_encoding: 'gzip' });
+  assert.deepEqual(uploadOpts[0], { contentType: 'application/gzip' });
+  assert.deepEqual(await inflate(uploads[0]), new Uint8Array(fixture('fixtures/transfer/spiral_change.wgts')));
+  assert.ok(uploads[0].length < fixture('fixtures/transfer/spiral_change.wgts').length);
+  assert.equal(sent.at(-1).type, 'result');
+});
+
+test('an unknown upload_encoding, or none, uploads the set as it is', async () => {
+  for (const extra of [{ upload_encoding: 'zstd' }, {}]) {
+    const { agent, ids, uploads, uploadOpts } = await setup();
+    await agent.handle(probe(ids, 1));
+    await agent.handle({ ...job(ids, 1), result_kind: 'change', ...extra });
+    assert.deepEqual(uploads[0], new Uint8Array(fixture('fixtures/transfer/spiral_change.wgts')));
+    assert.deepEqual(uploadOpts[0], {}, JSON.stringify(extra));
+  }
 });
 
 test('a non-finite change is reported as non_finite, uploads nothing and keeps the runtime', async () => {
