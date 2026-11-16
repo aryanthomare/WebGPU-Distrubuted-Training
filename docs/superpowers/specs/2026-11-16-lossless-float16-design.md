@@ -52,11 +52,13 @@ weights (the GPU decode reads the planes, or the planes go to the GPU and a kern
 
 **Uploads.** In a float16 run the device's change set is always 2-plane shuffled (lossless, same size; it is what
 makes gzip worth it). If the `job` says `"upload_encoding": "gzip"`, the device compresses the set with
-`CompressionStream("gzip")` and posts it with `Content-Encoding: gzip`. The host inflates the body before anything
-else, refusing (413) once the inflated bytes pass today's limit (1.1x the expected weights size), so a small body
-cannot inflate without bound; a body that isn't valid gzip is a 422. Everything after that (decode, the change
-checks, the content ID, which is taken from the inflated set) is as today. An upload without `Content-Encoding` is
-accepted as now.
+`CompressionStream("gzip")` and posts it with `Content-Type: application/gzip` (revised 2026-11-16 from
+`Content-Encoding: gzip`: aiohttp inflates a `Content-Encoding` body itself, before the handler, accepting a truncated
+gzip and refusing other encodings with its own 400, so the host could neither cap it nor answer as below). The host
+inflates the body before anything else, refusing (413) once the inflated bytes pass today's limit (1.1x the expected
+weights size), so a small body cannot inflate without bound; a body that isn't one complete gzip member (corrupt,
+truncated, trailing bytes) is a 422. Everything after that (decode, the change checks, the content ID, which is
+taken from the inflated set) is as today. An upload with any other `Content-Type` is accepted as now.
 
 **Config.** `[network] compress_uploads = true | false`, default `false`; `true` requires `weights = "float16"` (a
 config error otherwise) and may not change on resume. When `true`, every float16 `job` carries
@@ -77,7 +79,7 @@ skipped: it is lossless and only the wire sees it). Replay decodes the same tens
 - Device: decoding shuffled weights gives the same float32 buffers as decoding the unshuffled set; the change set
   uploaded with and without gzip decodes on the host to identical tensors.
 - Host upload path: a gzip body inflates and decodes; a body that inflates past the limit is 413 without inflating
-  all of it; corrupt gzip is 422; an uncompressed upload still works.
+  all of it; corrupt, truncated or trailing-byte gzip is 422; an uncompressed upload still works.
 - Config: `compress_uploads` without float16 is refused; a resume that changes it is refused.
 - Simulated float16 runs (sync, async) with `compress_uploads` replay bit for bit; an end-to-end headless Chrome run
   passes its live checks with `compress_uploads` on; a version-4 page is refused.
