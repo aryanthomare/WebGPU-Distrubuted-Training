@@ -14,6 +14,7 @@ It also prints the host's time to encode a round's weights (once per round, shar
 start_weights included) and, with float16, to decode one uploaded change.
 """
 import gzip
+import struct
 import sys
 import time
 from dataclasses import replace
@@ -37,6 +38,11 @@ def after(data: bytes) -> int:
     """Wire bytes for a client that accepts zstd: the zstd copy if kept, else gzip if kept, else raw."""
     gz, zst = compress_if_smaller(data)
     return len(zst or gz or data)
+
+
+def data_bytes(data: bytes) -> int:
+    """A tensor set's bytes after its header and the padding to the first 256-byte boundary (spec/encoding.md)."""
+    return len(data) - -(-(12 + struct.unpack_from("<I", data, 8)[0]) // 256) * 256
 
 
 def _timed(fn):
@@ -74,6 +80,7 @@ def measure(model: str, batch: int, steps: int, weights: str = "float32", config
             "chunk_before": sum(before(encode_tensor_set(p)) for p in parts),
             "chunk_after": sum(after(encode_tensor_set(p, shuffle=True)) for p in parts),
             "upload": len(up),  # raw: a run without compress_uploads
+            "upload_data": data_bytes(up),
             "upload_zstd": after(up),  # for comparison: browsers cannot send zstd
             "upload_gzip": len(gzip.compress(up, 6, mtime=0)),  # a run with compress_uploads
             "upload_bytes": up,
@@ -90,6 +97,7 @@ def measure(model: str, batch: int, steps: int, weights: str = "float32", config
         "chunk_before": sum(before(encode_tensor_set(p)) for p in parts),
         "chunk_after": sum(after(encode_tensor_set(p, shuffle=True)) for p in parts),
         "upload": len(encode_tensor_set(setup.weights)),  # devices upload raw, unshuffled
+        "upload_data": data_bytes(encode_tensor_set(setup.weights)),
     }
 
 
