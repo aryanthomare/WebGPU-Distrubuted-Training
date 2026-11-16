@@ -761,3 +761,50 @@ of long jobs, the known issue in docs/issues.md; they are not shown to be float1
 Open: a float32 against float16 comparison on Windows alone would tell whether float16 changes those failures.
 The spec's success rule holds, so `configs/nanogpt-baby-lan.toml` (and its async twin) and
 `configs/nanogpt-char-lan.toml` now set `weights = "float16"`.
+
+## Lossless coding of float16 transfers (2026-11-16)
+
+Spec: docs/superpowers/specs/2026-11-16-lossless-float16-design.md (branch `lossless-f16`). Protocol 5: float16 tensors
+travel as 2 byte planes (low bytes, then high bytes), which zstd can now compress on downloads, and with
+`[network] compress_uploads = true` devices gzip their change uploads (`CompressionStream`). Every value is
+bit-identical to the float16 path before it.
+
+### Bytes per job
+
+`python -m scripts.measure_network <model> <batch> <steps> --weights float16 --config <LAN config>`, against the
+float16 figures above (weights as served, chunk as served, upload raw or gzip level 6, `CompressionStream`'s level).
+
+| Job | Float16 before | Planes (downloads) | Planes + `compress_uploads` | Weights down | Upload |
+|---|---|---|---|---|---|
+| `nanogpt-baby`, batch 12, 200 steps, `nanogpt-baby-lan.toml` | 3.304 MB | 3.060 MB (-7.4%) | 2.858 MB (-13.5%) | 1.645 -> 1.401 MB | 1.612 -> 1.411 MB gzip |
+| `nanogpt-char`, batch 64, 54 steps, `nanogpt-char-lan.toml` | 41.952 MB | 40.384 MB (-3.7%) | 36.985 MB (-11.8%) | 19.744 -> 18.176 MB | 21.496 -> 18.096 MB gzip |
+
+All the saving is in the high byte (sign, exponent, top mantissa bits): the low byte compresses to 100%. A tiny model
+gains nothing: on the spiral MLP the planes' longer header costs ~11 B on the weights and ~250 B on an uncompressed
+upload (one more 256-byte alignment step), which is also why the upload cap gained 4 KiB of slack.
+
+### Device timings
+
+`transferTiming` bench case (headless Chrome), median of 5. Decode: the weights as element-order words, then as planes.
+Encode: `encodeChanges`, which now writes planes. gzip: `CompressionStream` on the encoded change set.
+
+| Device | Baby GPT decode / planes / encode / gzip (ms) | `nanogpt-char` decode / planes / encode / gzip (ms) |
+|---|---|---|
+| Mac M4 | 1.8 / 1.6 / 2.0 / 20.9 | 9.4 / 8.1 / 18.9 / 270.8 |
+| RTX 5080 (Windows) | pending (bench jobs queued; the PC was not available) | pending |
+| iPhone | pending (could not join) | pending |
+
+Planes decode no slower than before. The planes encode is about twice the element-order encode (9.3 -> 18.9 ms for
+`nanogpt-char` on the M4: each value is rounded twice, once per plane), still far under 150 ms. gzip runs at ~78 MB/s
+on the M4.
+
+### Configs
+
+The rule: a LAN config turns `compress_uploads` on only if gzip takes under 300 ms (2% of a 15 s round) on the slowest
+device it uses. The iPhone is that device in `nanogpt-baby-lan.toml`, `nanogpt-baby-lan-async.toml` and
+`nanogpt-char-lan.toml`, and it is not measured yet, so all three stay `compress_uploads = false` for now. Baby GPT is
+likely to pass (21 ms on the M4); `nanogpt-char` is close on the M4 alone (271 ms).
+
+Test suites at the end of the build, on the Mac: Python 502 passed (the MNIST fixture test excluded: fails on the Mac
+before this branch too); `npm run test:all` 267 of 270 (the 3 Mac-only failures from before: fused gpt_tiny AdamW and
+Muon, softmax of a float32-min row); the float16 e2e ran with gzip uploads, every check passed, replay within 5.6e-5.

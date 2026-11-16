@@ -140,8 +140,10 @@ coding, syncing part of the model each round, longer rounds, and peer-to-peer di
 **Idea:** split each float16 value into its two bytes (the byte shuffle float32 already uses) before zstd, so the
 sign and exponent bytes sit together; and compress uploads in the browser (`CompressionStream`, gzip/deflate) after
 the same shuffle. Changes cluster near zero, so their high bytes repeat. Exactly lossless.
-**Status:** being measured 2026-11-16 (first of the structure ideas).
-**Brings it back (if parked):** a measured saving worth a protocol change, e.g. 10% or more of a job's bytes.
+**Status:** built 2026-11-16 (protocol 5, branch `lossless-f16`): float16 as 2 byte planes, gzip uploads with
+`[network] compress_uploads`. Per job -7.4% (Baby GPT) and -3.7% (`nanogpt-char`) from the planes, -13.5% and -11.8%
+with gzip uploads (docs/benchmarks.md, "Lossless coding of float16 transfers"). Not yet on in any LAN config: waits for
+the iPhone's gzip time.
 
 ### Syncing part of the model each round (Streaming DiLoCo)
 **Idea:** split the weights into F groups; each round, devices upload the change of one group and the host sends that

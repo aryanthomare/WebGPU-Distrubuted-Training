@@ -18,11 +18,13 @@ Benchmark: 6,811 GFLOP/s on the RTX 5080, 1,114 on the M4 (target 400: met); `na
 Async mode (`mode = "async"` in `[rounds]`, branch `async`): results applied as they arrive, every `buffer`
 of them, scaled by staleness; `configs/lenet5-lan-async.toml`, `configs/nanogpt-baby-lan-async.toml`. Simulated
 comparison: `python -m host.experiments.compare <config> --profile lan`.
-Network (protocol 4): byte-shuffled float tensors and zstd on downloads, a weights cache within the memory
+Network (protocol 5): byte-shuffled float tensors (float16 too, as 2 byte planes) and zstd on downloads, a weights cache within the memory
 budget a device reports, and in async mode the next job's data fetched while the current job trains
 (`python -m scripts.measure_network nanogpt-baby 12 200`; docs/benchmarks.md, "Network"). Float16 transfers
 (`[network] weights = "float16"`: weights down and changes up as float16, training stays float32; 52-55% of the bytes
-per job; docs/benchmarks.md, "Float16 transfers"); Baby GPT and nanogpt-char use it.
+per job; docs/benchmarks.md, "Float16 transfers"); Baby GPT and nanogpt-char use it. `[network] compress_uploads = true`
+(float16 runs): devices gzip their change uploads, -12 to -14% of a job's bytes with the planes (docs/benchmarks.md,
+"Lossless coding of float16 transfers"); off in every config until the iPhone's gzip time is measured.
 Matmul kernel per device: `tiled` or `reg8`, chosen from warmed-up, paired timing of whole steps when a graph loads (`device/autotune.js`;
 the iPhone picks `reg8`, 16-29% faster there; the RTX and the Mac keep `tiled`). Each device reports its kernel in
 `probe_result` (in the run log's `probe` events) and remembers the choice per graph and GPU (IndexedDB).
