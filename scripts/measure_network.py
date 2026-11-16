@@ -5,13 +5,15 @@ python -m scripts.measure_network <model> <batch> <steps> [--weights float16] [-
 e.g. nanogpt-baby 12 200
 
 --weights float16: weights down as float16 (start_weights, encode_tensor_set(half=True)), results up as
-encode_change of a real trained - start (M3 runs the job's chunk from start). Uploads are not compressed today, so the
-raw size is the one that counts; the zstd size is what a browser that compressed them would send.
+encode_change of a real trained - start (M3 runs the job's chunk from start), as 2 byte planes as devices send it
+(protocol 5). The raw size is what a run without `compress_uploads` sends; gzip (level 6, zlib's default, which the
+browser's CompressionStream uses) is what a run with it sends.
 --config: take the optimizer and lr (and data windows) from a run config, so the change is a real one; without it the
 default RunConfig (SGD, lr 0.1) trains the chunk.
 It also prints the host's time to encode a round's weights (once per round, shared by every device; with float16,
 start_weights included) and, with float16, to decode one uploaded change.
 """
+import gzip
 import sys
 import time
 from dataclasses import replace
@@ -58,7 +60,7 @@ def measure(model: str, batch: int, steps: int, weights: str = "float32", config
         down = {**start, **setup.consts}
         _, t_encode = _timed(lambda: encode_tensor_set(down, shuffle=True, half=True))
         trained, _ = run_chunk(setup.ir, down, chunk, {"lr": cfg.lr})  # the job's chunk with M3, from start
-        up = encode_change({k: trained[k] - start[k] for k in start})
+        up = encode_change({k: trained[k] - start[k] for k in start}, shuffle=True)
         _, t_decode = _timed(lambda: decode_tensor_set(up))  # per result: the host decodes the uploaded change
         return {
             "steps": len(idx) // batch,
@@ -71,8 +73,10 @@ def measure(model: str, batch: int, steps: int, weights: str = "float32", config
             "chunk_raw": sum(len(encode_tensor_set(p)) for p in parts),
             "chunk_before": sum(before(encode_tensor_set(p)) for p in parts),
             "chunk_after": sum(after(encode_tensor_set(p, shuffle=True)) for p in parts),
-            "upload": len(up),  # raw: uploads are not compressed today
-            "upload_zstd": after(up),  # what a browser that compressed them would send
+            "upload": len(up),  # raw: a run without compress_uploads
+            "upload_zstd": after(up),  # for comparison: browsers cannot send zstd
+            "upload_gzip": len(gzip.compress(up, 6, mtime=0)),  # a run with compress_uploads
+            "upload_bytes": up,
         }
     weights = {**setup.weights, **setup.consts}
     _, t_encode = _timed(lambda: encode_tensor_set(weights, shuffle=True))
@@ -111,10 +115,14 @@ if __name__ == "__main__":
     else:
         print(f"  host     encode {m['encode_seconds']:.3f} s per round, once for every device")
     if half:
-        print(f"  upload   {mb(m['upload'])} raw (counts: uploads are not compressed)   zstd would give {mb(m['upload_zstd'])}")
+        print(f"  upload   {mb(m['upload'])} raw   gzip {mb(m['upload_gzip'])} ({m['upload_gzip'] / m['upload']:.1%}, "
+              f"compress_uploads)   zstd {mb(m['upload_zstd'])}")
     else:
         print(f"  upload   {mb(m['upload'])} (unchanged)")
     old = m["weights_before"] + m["chunk_before"] + m["upload"]
     new = m["weights_after"] + m["chunk_after"] + m["upload"]
     hit = m["chunk_after"] + m["upload"]
     print(f"  per job: before {mb(old)}   after {mb(new)} ({new / old:.1%})   after, weights cached {mb(hit)} ({hit / old:.1%})")
+    if half:
+        gz = m["weights_after"] + m["chunk_after"] + m["upload_gzip"]
+        print(f"  per job with compress_uploads: {mb(gz)} ({gz / old:.1%})")

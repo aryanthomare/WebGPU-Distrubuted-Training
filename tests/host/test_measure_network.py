@@ -17,3 +17,15 @@ def test_reports_the_host_time_to_encode_a_rounds_weights():  # final review, Im
     f16 = measure("spiral", 16, 3, weights="float16")
     assert f32["encode_seconds"] > 0 and f16["encode_seconds"] > 0
     assert f16["decode_seconds"] > 0  # the host decodes each uploaded change
+
+
+def test_float16_reports_the_gzip_upload():  # lossless float16 plan, Task 5
+    import gzip
+    from host.encoding import decode_tensor_set
+    f16 = measure("spiral", 16, 3, weights="float16")
+    assert 0 < f16["upload_gzip"] < f16["upload"]  # CompressionStream's level (zlib's default, 6)
+    # the upload is measured as devices send it: 2 byte planes (a tiny model's sizes don't show the planes' gain;
+    # Baby GPT's and nanogpt-char's are in docs/benchmarks.md)
+    assert f16["upload_gzip"] == len(gzip.compress(f16["upload_bytes"], 6, mtime=0))
+    assert '"shuffle":2' in f16["upload_bytes"][:2000].decode("latin-1")
+    assert set(decode_tensor_set(f16["upload_bytes"]))
