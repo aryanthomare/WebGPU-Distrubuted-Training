@@ -681,3 +681,83 @@ outer step is parked in docs/future.md.
 RTX alone for comparison (the same day, dropout 0.1, against the 3-device dropout 0.1 run 20261112-203305): validation
 1.45 at 379 s against 245 s with three devices, best 1.448 against 1.436 (runs 20261113-132742). The extra devices pay
 off after the first minute.
+
+## Float16 transfers (2026-11-14)
+
+Spec: docs/superpowers/specs/2026-11-13-float16-transfer-design.md (merged as 56f4043, code at db0247a).
+`[network] weights = "float16"`: weights go down as float16 (the host's float32 master rounded), changes come up as
+float16 with a per-tensor power-of-two scale, training stays float32. All measured 2026-11-13 and 2026-11-14.
+
+### Bytes per job
+
+`python -m scripts.measure_network <model> <batch> <steps> [--weights float16] [--config ...]`. Downloads as served
+(zstd); uploads raw (uploads aren't compressed).
+
+| Job | float32 | float16 | Share | Weights down, float32 -> float16 | Upload, float32 -> float16 |
+|---|---|---|---|---|---|
+| `nanogpt-baby`, batch 12, 200 steps (default RunConfig) | 6.128 MB | 3.386 MB | 55.3% | 2.778 -> 1.645 MB | 3.220 -> 1.612 MB |
+| `nanogpt-baby`, `configs/nanogpt-baby-lan.toml` | | | 54.6% | | |
+| `nanogpt-char`, batch 64, 54 steps | 80.479 MB | 41.952 MB | 52.1% | 36.781 -> 19.744 MB | 42.985 -> 21.496 MB |
+
+zstd saves almost nothing on float16 weights, and about 10% on `nanogpt-char` uploads (AdamW changes), so uploads stay
+raw at about half. Host cost after the final-review fix: `nanogpt-char` is encoded once per round, 0.18 s
+(`start_weights` 0.09 s on the event loop, encode 0.09 s on a worker thread), where it was 0.73 s per device per
+round; decoding an uploaded change takes 0.035 s.
+
+### Device checks and timings
+
+The checks in `device/tests/cases.js` ran as bench `call` jobs from a Mac host (the RTX 5080 headless through
+`device/tests/browser.js` on Windows). Medians of 5.
+
+| Device | `transferVectors` (159 cases) | `transferSizes` decode / encode (1, 2, 3, 1,025 values) | `runtimeChangeScenario` (spiral float16 change vs M3) | Decode / encode ms, `nanogpt-baby` (804,096 values) | Decode / encode ms, `nanogpt-char` (10,745,088 values) |
+|---|---|---|---|---|---|
+| Mac M4 (headless Chrome) | 0 mismatches | (npm tests pass) | error 0 (device tests) | 1.6 / 1.5 | 8.2 / 9.3 |
+| RTX 5080 (headless Chrome, Windows) | 0 mismatches | not run | not run | 5.3 / 4.8 | 11.9 / 13.0 |
+| Windows PC, Chrome page (RTX 5080) | 0 mismatches | 0 / 0 | error 2.1e-6 | 7.8 / 4.6 | 15.6 / 12.9 |
+| iPhone | 0 mismatches | 0 / 0 | error 0 | 3 / 3 | 22 / 34 |
+
+The old JavaScript byte unshuffle of float32 weights wasn't measured, so there is no before/after for decoding. The
+JavaScript float16 decode (`jsDecode`) takes 0.6-1 ms (Baby GPT) and 8-10 ms (`nanogpt-char`) where measured. The
+largest encode + decode on any device is the iPhone's `nanogpt-char`, 22 + 34 ms.
+
+### Quality, Mac only
+
+`scripts.lan_series`, Mac host, 2 headless Chrome clients on the M4 (localhost, so no Wi-Fi time), Baby GPT,
+`configs/nanogpt-baby-lan.toml`, 300 s per run, float32 and float16 alternating:
+
+| Variant | Run | t(val ≤ 1.50) | t(val ≤ 1.45) | Best val (round) | Test at best | Rounds | MB down | MB up | Checks |
+|---|---|---|---|---|---|---|---|---|---|
+| float32 | 20261113-213008 | 108.2 s | 236.8 s | 1.439 (19) | 1.579 | 19 | 146.3 | 122.3 | 41/41 |
+| float16 | 20261113-213526 | 120.9 s | 233.5 s | 1.439 (20) | 1.573 | 20 | 108.3 | 64.5 | 44/44 |
+| float32 | 20261113-214122 | 116.1 s | 228.4 s | 1.437 (18) | 1.565 | 20 | 153.5 | 128.8 | 44/44 |
+| float16 | 20261113-214725 | 117.0 s | 198.7 s | 1.433 (20) | 1.557 | 20 | 107.7 | 64.5 | 44/44 |
+
+Uploads halve; downloads fall to ~70% because each job's data (~1 MB of ~3.8 MB) is unchanged. No drops. The planned
+series (3 devices, 8 minutes per run, two runs each) was not run: this one is Mac only and shorter. Its times don't
+include any network time, so they can't show a speed gain from the smaller transfers.
+
+### Three devices, float16
+
+Run 20261114-125117-baby-f16-quick: Mac host; Windows PC Chrome, iPhone and Mac Chrome as clients; Baby GPT LAN
+config with `weights = "float16"`, `max_rounds = 10`, `verify_every = 3`.
+- Validation loss by round: 2.303, 1.644, 1.520, 1.465, 1.459, 1.452, 1.445, 1.441, 1.430 (round 9), 1.481 (round 10).
+  The PC and the iPhone dropped and rejoined at the start of round 10 (12:55:46); the run finished all 10 rounds.
+- Weights per probe: 1.64 MB (float32: 2.78 MB).
+- Quick checks: 28/28, largest error 4.3e-7.
+- Full checks: Mac join (701 steps) 3.5e-4 ok, Mac join (962 steps) 1.9e-4 ok, iPhone join (188 steps) 2.1e-4 ok,
+  iPhone periodic (425 steps) 2.4e-4 ok; Windows join (1,028 steps) 0.064 **failed**, Windows periodic (6,664 steps)
+  0.548 **failed** (limit 0.05). These match the known Windows long-job failures (docs/issues.md; float32 runs: 0.06-0.41
+  at ~1,500-2,900 steps); the 1,028-step one is shorter than the earlier failures.
+
+Test suites at 8173dc2, on Windows: Python 477 passed; `npm run test:all` 263 of 264 (the gpt-e2e first-round probes
+dropped at the 6 s deadline under load; the float16 e2e passed).
+
+**Float16 halves the bytes and costs little time.** Per job, Baby GPT moves 54.6% of float32's bytes with its LAN
+config (55.3% with `measure_network`'s default RunConfig) and `nanogpt-char` 52.1%. Encode and decode stay under
+150 ms on every device (the largest, the iPhone's `nanogpt-char`, is 22 + 34 ms), 1% of a 15 s round. On the Mac-only
+series float16's best validation loss (1.433-1.439) is no worse than float32's (1.437-1.439), and its time to 1.45
+(233.5 and 198.7 s) is not slower than float32's (236.8 and 228.4 s). Every check passed except the Windows full checks
+of long jobs, the known issue in docs/issues.md; they are not shown to be float16-related, and not ruled out either.
+Open: a float32 against float16 comparison on Windows alone would tell whether float16 changes those failures.
+The spec's success rule holds, so `configs/nanogpt-baby-lan.toml` (and its async twin) and
+`configs/nanogpt-char-lan.toml` now set `weights = "float16"`.

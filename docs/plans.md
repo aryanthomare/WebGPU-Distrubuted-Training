@@ -229,3 +229,7 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   (`compare --set`, `lan_series` variants), `lan_series` on validation loss with failed runs as rows. On the LAN, 15 s
   rounds reached validation 1.45 ~25% sooner than 5 s (Baby GPT's config now 15 s); Nesterov never reached it
   (docs/benchmarks.md "DiLoCo outer optimizer and round length").
+- [x] Float16 transfers (2026-11-14): `[network] weights = "float16"`, weights down and changes up as float16 (encoding
+  version 2, protocol version 4; training stays float32). 52.1-55.3% of the float32 bytes per job, encode + decode
+  under 150 ms on every device; Baby GPT and `nanogpt-char` configs use it. Windows full checks of long jobs still
+  fail, as with float32 (docs/benchmarks.md "Float16 transfers").

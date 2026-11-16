@@ -37,5 +37,8 @@ enabled = false
 fixed_s = 0.05
 per_sample_s = 0.001
 
+[network]
+weights = "float16"   # weights down and changes up as float16: ~52-55% of the bytes per job (docs/benchmarks.md, "Float16 transfers")
+
 [server]
 port = 8443

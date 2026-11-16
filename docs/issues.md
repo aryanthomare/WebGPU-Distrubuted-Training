@@ -103,6 +103,11 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   Recurring (2026-11-12): run 20261112-001450, all 3 Windows full checks failed (2,820-2,860 steps, errors 0.06-0.41);
   run 20261112-192139 (dropout 0.2), 1 of 3 (2,760 steps, 0.34). Every failure is a Windows job of ~1,500 or more
   AdamW steps; the Mac's 600-800-step jobs always pass.
+  Float16 run (2026-11-14, `weights = "float16"`, run 20261114-125117-baby-f16-quick, docs/benchmarks.md "Float16
+  transfers"): both Windows full checks failed, the join check (1,028 steps, error 0.064) and the periodic check
+  (6,664 steps, error 0.548); the Mac's and iPhone's four full checks passed (1.9e-4 to 3.5e-4). The 1,028-step
+  failure is shorter than the earlier ones. Open: does float16 change the Windows failures? Not shown to be
+  float16-related, not ruled out; a float32 against float16 run on Windows alone would tell.
 
 - **The iPhone trained on wrong matmuls while it ran `reg8`** (2026-11-11, closed): every live check of the phone
   failed (errors 0.067-1.06) from the robust matmul choice on, because reg8 raced on WebKit. Fixed in

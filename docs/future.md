@@ -28,15 +28,15 @@ noise), so it would need its own learning-rate rule per device and is an experim
 ## float16
 **Idea:** float16 tensors for weights, data and compute.
 
-**Why it's interesting:** halves transfer size and GPU memory, and can be faster on GPUs with fast half precision.
+**Why it's interesting:** halves GPU memory, and can be faster on GPUs with fast half precision.
 
 **Why it's parked:** WebGPU's `shader-f16` is an optional feature not every device has; training in float16
 needs loss scaling or mixed precision to stay accurate; and the GPU-vs-PyTorch check needs looser tolerances.
 The proof of concept and MNIST CNN are small enough that float32 is fine.
 
-**Brings it back:** the performance sub-project, or transfer/memory showing up as the bottleneck in M11 logs.
-Could start as float16 *transfer only* (encode weights as float16 on the wire, compute in float32), which avoids
-the device-feature and accuracy problems.
+**Brings it back:** the performance sub-project, or memory or GPU time showing up as the bottleneck in M11 logs.
+Float16 *transfer only* (float16 on the wire, compute in float32) is built (2026-11-14; assumptions.md, "Float16
+transfers"); only float16 compute stays parked.
 
 ## Non-parameter state (batchnorm)
 **Idea:** support layers that aren't a pure function of params + batch. (Dropout, the random half of this idea, was
@@ -129,22 +129,28 @@ while the current one trains (assumptions.md, "Moving less data"). Still parked:
 (sending the next round's data, or its probe, while the current chunk trains).
 
 ## Further transfer savings
-(zstd downloads were built 2026-11-11: assumptions.md, "Less waiting on the network".)
-**Idea:** compressing uploads
-(`CompressionStream`); narrower floats or quantized updates for weights (float16, 8-bit deltas).
+(zstd downloads were built 2026-11-11 and float16 weights down and changes up 2026-11-14: assumptions.md, "Less waiting
+on the network" and "Float16 transfers". Compressing uploads is below, under "Network: compressing uploads".)
 
-**Why it's parked:** gzip works in every browser and gives most of the gain on compressible data; weights are small
-for current models and don't compress.
+### Stage 2: 8-bit downloads as changes
+**Idea:** send weights down as 8-bit changes from the copy a device already holds. The host tracks that copy `V`
+(what the device reconstructed, not the host's master), so rounding errors don't drift. Power-of-two block scales,
+one per block of values.
 
-**Brings it back:** models whose weights dominate a round's transfer, or measurements showing gzip is the limit.
+**Why it's parked:** float16 weights already halve downloads (`nanogpt-char` 36.781 -> 19.744 MB, docs/benchmarks.md);
+a device must hold exactly the copy the host thinks it holds, which needs per-device state and a fallback to a full
+download after a drop or a cache miss.
 
-**Outline for weights (2026-11-10, to do before nanoGPT):** at 10.7M weights each device moves ~43 MB down and
-~43 MB up per round (~172 MB each way through the host with 4 devices); Adam state averaged on the host would add
-~86 MB each way. Plain fp32 deltas are the same size as weights. Plan: uploads as 8-bit deltas with one scale per
-block (~4x smaller; deterministic, so live verification and replay still match); downloads as float16 global
-weights (2x, no per-device state). Download deltas only if logs show downloads are the limit: a device must hold
-exactly last round's weights, and lossy download deltas drift unless the host tracks the same rounded copy.
-Changes protocol and encoding (protocol 3).
+**Brings it back:** downloads still the limit after stage 1, for example `nanogpt-char` on the LAN.
+
+### Stage 3: 8-bit uploads with error feedback
+**Idea:** send each round's change as 8-bit values with power-of-two block scales. The device keeps what rounding
+lost and adds it to the next change (error feedback).
+
+**Why it's parked:** float16 changes already halve uploads (`nanogpt-char` 42.985 -> 21.496 MB); 8-bit rounding is
+large enough that it needs the error feedback, which needs per-device state that survives drops.
+
+**Brings it back:** uploads still the limit after stage 2.
 
 ## Untrusted devices
 **Idea:** let devices you don't own join (friends, volunteers, the internet).
@@ -221,7 +227,8 @@ that round's probe, so it needs its own design. Async mode has it.
 
 ## Network: compressing uploads
 **Idea:** byte-shuffle + gzip in the browser (`CompressionStream`) for weight uploads.
-**Why it's parked:** about 4% smaller, measured; not worth the CPU time on the device.
+**Why it's parked:** about 4% smaller, measured; not worth the CPU time on the device. For float16 changes zstd
+saves about 10% (`nanogpt-char` uploads, 2026-11-14), still not much for a browser-side cost.
 **Brings it back:** a browser zstd encoder, or models whose uploaded weights compress better.
 
 ## Network: peer-to-peer weight sharing
