@@ -149,9 +149,19 @@ the iPhone's gzip time.
 **Idea:** split the weights into F groups; each round, devices upload the change of one group and the host sends that
 group back, rotating, so every group is averaged every F rounds while devices keep training all weights. Bytes per
 round fall about F times, and transfers spread out instead of all landing at the round boundary.
-**Why it's parked:** a change to how averaging works (each group syncs less often), so it needs its own design and a
-quality test; the paper's evidence is at large scale.
-**Brings it back:** next after lossless coding, or `nanogpt-char` on the LAN still limited by transfers.
+**Why it was parked:** a change to how averaging works (each group syncs less often), so it needs its own design and
+a quality test; the paper's evidence is at large scale.
+**Status:** design approved 2026-11-17, with devices also training through the transfer and the averaging
+(docs/superpowers/specs/2026-11-17-streaming-diloco-design.md). Stage 1: the host engine on simulated devices and a
+quality experiment. Stage 2 (protocol 6, the browser agent, the LAN) only if streaming needs at most 10% more rows
+than sync to reach validation 1.45 on Baby GPT.
+
+### Streaming without a barrier
+**Idea:** in streaming mode, apply each device's group change when it arrives and reply with the current global
+group, as async mode does, instead of waiting for every device's upload before averaging.
+**Why it's parked:** the user chose the barrier first (2026-11-17): it averages devices of the same round, and async
+lost to sync on Baby GPT (docs/benchmarks.md, "LAN series"). No slow device holds up the others' merges without it.
+**Brings it back:** streaming with the barrier works, and a slow or flaky device delays merges for the rest.
 
 ### Longer rounds with plain averaging
 **Idea:** 30-60 s rounds with `fedavg` (15 s beat 5 s: docs/benchmarks.md, "DiLoCo outer optimizer and round
