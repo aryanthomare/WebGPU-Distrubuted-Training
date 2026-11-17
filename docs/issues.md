@@ -117,10 +117,18 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   transfers"): on `nanogpt-char` all four Windows join checks failed at 52-138 steps (errors 0.27-0.56), with and
   without gzip, while the Mac's 13-16-step join checks gave 7.6e-5; on Baby GPT the four Windows periodic checks
   failed (~9,200 steps, 0.82-0.88) and two of four join checks (1,154-1,705 steps). The Mac's Baby GPT errors also
-  grow with steps (494 steps 3.5e-3, 1,028 steps 0.033), so AdamW amplification explains part of it, but 0.27 after
-  52 steps on the bigger model is hard to put down to that alone. Open: a Mac job of the same length (~100 steps of
-  `nanogpt-char`), or a bench `call` check of `gpt_tiny_adamw` on the RTX, would say whether the RTX computes
-  something wrong.
+  grow with steps (494 steps 3.5e-3, 1,028 steps 0.033).
+  **Answered for `nanogpt-char` (2026-11-16, runs in `runs/rtx-check/`): not a GPU fault; the full check can't tell
+  devices apart after ~25 steps of this model.** The PC alone passed every short join check (5, 6, 12, 17 steps:
+  6.2e-5 to 1.0e-4); the Mac alone failed a 56-step one (0.375), as the PC does. Replaying that job twice in M3, the
+  second time from start weights nudged by one float32 rounding step (x(1 + 2^-24 randn)), gives the same curve with
+  no GPU at all: 3e-5 to 1.5e-4 up to step 24, 8.6e-4 at 25, then a loss spike at step 27 (3.31 in one replay, 3.87
+  in the other, 3.72 on the device) and 0.146 at step 30, 0.342 at 40, 0.492 at 55. Before the spike the device's
+  losses agree with M3's to ~1e-5. lr 1e-3 with no warmup is unstable this early, so any float difference is
+  amplified. Baby GPT's long-job failures are probably the same thing (not yet shown).
+  Open: a full check that still means something here, e.g. compare the losses over the steps before M3's own
+  nudged replay leaves the exact one, or check the first K steps of a long job; and an lr warm-up, which might also
+  avoid the spike (nanoGPT warms up over 100 steps).
 
 - **The iPhone trained on wrong matmuls while it ran `reg8`** (2026-11-11, closed): every live check of the phone
   failed (errors 0.067-1.06) from the robust matmul choice on, because reg8 raced on WebKit. Fixed in
