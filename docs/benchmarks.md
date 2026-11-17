@@ -801,10 +801,40 @@ Planes decode is within a few ms of before (the RTX: +1.1 and +3.5 ms; the M4 sl
 `nanogpt-char` on the M4: each value is rounded twice, once per plane), still far under 150 ms. gzip runs at ~78 MB/s
 on the M4 and ~75 MB/s on the PC (gzip runs on the CPU, not the GPU).
 
+### LAN A/B, Windows RTX 5080 + Mac M4
+
+`python -m scripts.lan_series configs/nanogpt-baby-lan.toml --devices 2 --repeat 2 --seconds 180 --variants sync
+"sync,compress_uploads=true" "sync,model=nanogpt-char,batch_size=64,target_seconds=30,test_fraction=0.1,val_fraction=0.0,window_stride=0"
+(the same + compress_uploads=true)`; host on the Mac, which also trained (headless Chrome, `device/join.js`); the PC over
+Wi-Fi. Runs in `runs/lossless-ab/` (table: `series-20261116-190210.md`). Two runs per variant; a job's overhead is the
+time from the `job` message to its result, minus the training time (download of the chunk, encode, gzip, upload).
+
+| Variant | Upload per job (wire) | Median round | Job overhead (median) | Final test loss | Drops |
+|---|---|---|---|---|---|
+| Baby GPT, 15 s rounds | 1.612 MB | 16.4 / 16.1 s | 0.46 / 0.39 s | 1.576 / 1.557 | 0 / 0 |
+| Baby GPT + `compress_uploads` | 1.403 MB (-13%) | 16.4 / 16.2 s | 0.46 / 0.39 s | 1.560 / 1.579 | 0 / 0 |
+| `nanogpt-char`, 30 s rounds | 21.496 MB | 55.1 / 55.1 s | 3.0 / 4.7 s | 2.082* / 1.733 | 1* / 0 |
+| `nanogpt-char` + `compress_uploads` | 18.17 MB (-15.5%) | 53.6 / 54.6 s | 4.2 / 4.5 s | 1.740 / 1.676 | 0 / 0 |
+
+\* The PC dropped and rejoined in round 4 of that run, so that round has no PC result.
+
+On this LAN, gzip saves its bytes without a measurable cost: round lengths and job overheads are within run-to-run
+noise (the ~0.3 s of gzip per `nanogpt-char` job is less than the spread between repeats), and losses are as noisy
+as before. The upload saving matches `measure_network` (1.411 and 18.096 MB predicted).
+
+Every Mac check passed. The PC's full checks failed as in earlier runs (docs/issues.md, "Live verification"), with or
+without gzip: on Baby GPT its four periodic checks (9,101-9,324 steps, errors 0.82-0.88) and two of four join checks
+(1,154 and 1,705 steps, 0.059 and 0.073); on `nanogpt-char` all four join checks, at only 52-138 steps (0.27-0.56),
+while the Mac's 13-16-step join checks gave 7.6e-5.
+
+`nanogpt-char` rounds take ~55 s, not 30: about 3.5 s for the round's probes, ~28 s training, then ~22 s on the host
+after the last upload arrives (run 20261116-185407): each device's quick check (6.6-8.3 s) runs one after the other,
+then evaluation (~6.3 s). Gzip cannot move this; it is the larger lever on round time (docs/issues.md, M7).
+
 ### Configs
 
 The rule: a LAN config turns `compress_uploads` on only if gzip takes under 300 ms (2% of a 15 s round) on the slowest
-device it uses. The iPhone is that device in `nanogpt-baby-lan.toml`, `nanogpt-baby-lan-async.toml` and
+device it uses. On the Mac and the PC the LAN A/B above shows no round-time cost for either model. The iPhone is that device in `nanogpt-baby-lan.toml`, `nanogpt-baby-lan-async.toml` and
 `nanogpt-char-lan.toml`, and it is not measured yet, so all three stay `compress_uploads = false` for now. Baby GPT is
 likely to pass (21 ms on the M4, 22 ms on the PC); `nanogpt-char` is close on the M4 (271 ms) and the PC (285 ms) already.
 

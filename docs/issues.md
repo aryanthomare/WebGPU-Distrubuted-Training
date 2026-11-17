@@ -83,6 +83,11 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   first 30 s GPU round is ~150 steps, so its join check takes ~8 minutes in the background, and stopping a run waits
   for queued checks. Join checks are decided as always on; options when this bites: check the probe plus the first
   K steps, or let a config turn join checks off. Quick checks and evaluation now run off the event loop.
+- **Host work after the uploads is ~40% of a `nanogpt-char` round** (2026-11-16, LAN A/B, docs/benchmarks.md
+  "Lossless coding of float16 transfers"): with 30 s rounds a round takes ~55 s; ~22 s of it comes after the last
+  upload, as each device's quick check (6.6-8.3 s) runs after the previous one's, then evaluation (~6.3 s). The host
+  was the Mac, which was also training. Open: run the quick checks in parallel or as each upload lands (not after
+  the round's last), evaluate while the next round trains, or check a sample of devices per round.
 - **Sizing: first rounds.** A device's first chunk is now sized from the probe's GPU time (assumptions.md, sizing
   model), so chunks should be full size by about round 3 (PoC criterion 3 says "from round 2"; the growth cap holds
   round 2 back on purpose). Not yet confirmed on a LAN run. Still open: a device that stalls and comes back is
@@ -108,6 +113,14 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   (6,664 steps, error 0.548); the Mac's and iPhone's four full checks passed (1.9e-4 to 3.5e-4). The 1,028-step
   failure is shorter than the earlier ones. Open: does float16 change the Windows failures? Not shown to be
   float16-related, not ruled out; a float32 against float16 run on Windows alone would tell.
+  Short jobs too (2026-11-16, LAN A/B of `compress_uploads`, docs/benchmarks.md "Lossless coding of float16
+  transfers"): on `nanogpt-char` all four Windows join checks failed at 52-138 steps (errors 0.27-0.56), with and
+  without gzip, while the Mac's 13-16-step join checks gave 7.6e-5; on Baby GPT the four Windows periodic checks
+  failed (~9,200 steps, 0.82-0.88) and two of four join checks (1,154-1,705 steps). The Mac's Baby GPT errors also
+  grow with steps (494 steps 3.5e-3, 1,028 steps 0.033), so AdamW amplification explains part of it, but 0.27 after
+  52 steps on the bigger model is hard to put down to that alone. Open: a Mac job of the same length (~100 steps of
+  `nanogpt-char`), or a bench `call` check of `gpt_tiny_adamw` on the RTX, would say whether the RTX computes
+  something wrong.
 
 - **The iPhone trained on wrong matmuls while it ran `reg8`** (2026-11-11, closed): every live check of the phone
   failed (errors 0.067-1.06) from the robust matmul choice on, because reg8 raced on WebKit. Fixed in
