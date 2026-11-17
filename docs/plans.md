@@ -233,3 +233,8 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   version 2, protocol version 4; training stays float32). 52.1-55.3% of the float32 bytes per job, encode + decode
   under 150 ms on every device; Baby GPT and `nanogpt-char` configs use it. Windows full checks of long jobs still
   fail, as with float32 (docs/benchmarks.md "Float16 transfers").
+- [x] Lossless coding of float16 transfers (2026-11-16): float16 tensors as 2 byte planes (protocol 5), and
+  `[network] compress_uploads = true` gzips change uploads: -12 to -14% of a job's bytes, bit-identical values, no
+  measurable round-time cost on the Mac + PC LAN. Off in every config until the iPhone's gzip time is measured
+  (docs/benchmarks.md "Lossless coding of float16 transfers"). The `nanogpt-char` full-check failures turned out to
+  be float noise amplified by an early loss spike, not a GPU fault (docs/issues.md, "Live verification").
