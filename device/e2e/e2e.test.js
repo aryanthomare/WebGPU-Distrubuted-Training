@@ -119,9 +119,9 @@ test('two Chrome clients train with the real host while the dashboard watches', 
   assert.ok(probes.length && probes.every((e) => ['tiled', 'reg8'].includes(e.matmul?.kernel)), JSON.stringify(probes.map((e) => e.matmul)));
   const verifies = ev.filter((e) => e.event === 'verify'); // live verification against M3 on this GPU
   assert.ok(verifies.every((e) => e.ok && e.error < 1e-4), `verify: ${JSON.stringify(verifies.filter((e) => !e.ok))}`);
-  assert.equal(verifies.filter((e) => e.level === 'quick').length, results.length);
-  assert.deepEqual(verifies.filter((e) => e.level === 'join').map((e) => e.device).sort(),
-    [...new Set(results.map((e) => e.device))].sort());
+  // by default each device is checked once, when it joins (its first steps' losses against M3)
+  assert.ok(verifies.every((e) => e.level === 'join'), JSON.stringify(verifies));
+  assert.deepEqual(verifies.map((e) => e.device).sort(), [...new Set(results.map((e) => e.device))].sort());
   const evals = ev.filter((e) => e.event === 'eval');
   assert.ok(evals.at(-1).loss < evals[0].loss, `loss ${evals[0].loss} -> ${evals.at(-1).loss}`);
   const rep = JSON.parse(execFileSync(python(), ['-m', 'host.experiments.replay', runDir], { cwd: ROOT, encoding: 'utf8' }));
@@ -202,7 +202,7 @@ test('two Chrome clients train a GPT with AdamW through the real host (graph ver
   assert.deepEqual(ev.filter((e) => e.event === 'dropped'), []);
   const verifies = ev.filter((e) => e.event === 'verify');
   console.log(`GPT verify errors: ${JSON.stringify(verifies.map((e) => [e.level, e.steps, e.error]))}`);
-  assert.ok(verifies.length >= 8 && verifies.every((e) => e.ok), `verify: ${JSON.stringify(verifies.filter((e) => !e.ok))}`);
+  assert.ok(verifies.length === 2 && verifies.every((e) => e.ok && e.level === 'join'), `verify: ${JSON.stringify(verifies)}`);
   const evals = ev.filter((e) => e.event === 'eval');
   assert.ok(evals.at(-1).loss < evals[0].loss, `loss ${evals[0].loss} -> ${evals.at(-1).loss}`);
   const rep = JSON.parse(execFileSync(python(), ['-m', 'host.experiments.replay', runDir], { cwd: ROOT, encoding: 'utf8' }));
@@ -227,7 +227,8 @@ test('two Chrome clients train the spiral in async mode', { timeout: 300_000 }, 
   assert.ok(sends.some((e) => e.what === 'prefetch'), 'no prefetch was sent');
   const verifies = ev.filter((e) => e.event === 'verify');
   console.log(`async verify errors: ${JSON.stringify(verifies.map((e) => [e.level, e.job, e.error]))}`);
-  assert.ok(verifies.length > 0 && verifies.every((e) => e.ok), `verify: ${JSON.stringify(verifies.filter((e) => !e.ok))}`);
+  assert.ok(verifies.every((e) => e.ok && e.level === 'join'), `verify: ${JSON.stringify(verifies)}`);
+  assert.deepEqual(verifies.map((e) => e.device).sort(), [...new Set(ev.filter((e) => e.event === 'result').map((e) => e.device))].sort());
   const evals = ev.filter((e) => e.event === 'eval');
   assert.ok(evals.at(-1).loss < evals[0].loss, `loss ${evals[0].loss} -> ${evals.at(-1).loss}`);
   const rep = JSON.parse(execFileSync(python(), ['-m', 'host.experiments.replay', runDir], { cwd: ROOT, encoding: 'utf8' }));
@@ -254,7 +255,7 @@ test('two Chrome clients train the spiral with float16 weights down and float16 
   assert.ok(uploads.length === 10 && uploads.every((e) => e.wire_bytes < e.bytes), JSON.stringify(uploads));
   const verifies = ev.filter((e) => e.event === 'verify'); // M3 from the same float16 start, the change put through float16
   console.log(`float16 verify errors: ${JSON.stringify(verifies.map((e) => [e.level, e.error]))}`);
-  assert.ok(verifies.length >= 12 && verifies.every((e) => e.ok), `verify: ${JSON.stringify(verifies.filter((e) => !e.ok))}`);
+  assert.ok(verifies.length === 2 && verifies.every((e) => e.ok && e.level === 'join'), `verify: ${JSON.stringify(verifies)}`);
   const evals = ev.filter((e) => e.event === 'eval');
   assert.ok(evals.at(-1).loss < evals[0].loss, `loss ${evals[0].loss} -> ${evals.at(-1).loss}`);
   const rep = JSON.parse(execFileSync(python(), ['-m', 'host.experiments.replay', runDir], { cwd: ROOT, encoding: 'utf8' }));
