@@ -17,7 +17,7 @@ from host.coordinator.simclock import offload
 from host.coordinator.sim import DeviceDropped
 from host.coordinator.sizing import chunk_rows, first_round, fit_timing
 from host.coordinator.strategy import Result, make_strategy
-from host.coordinator.verify import Check, check, full_check, pick_checks, verdict
+from host.coordinator.verify import Check, check, pick_checks, verdict
 from host.data import SamplePool, split_by_position, split_train_test
 from host.experiments.config import RunConfig, _check_held_out, _check_weights, buffer_size, lr_at, optimizer_spec
 from host.experiments.runlog import RunLog, load_optimizer
@@ -268,21 +268,6 @@ class Coordinator:
         if not getattr(dev, "alive", False) and self.devices.get(did) is dev:
             self.active.discard(did)
         self.log.event("dropped", device=did, reason=reason, phase=phase)
-
-    def _log_verify(self, r: int, did: str, level: str, steps: int, error: float) -> None:
-        error, ok = verdict(error, self.cfg.verify_tolerance if level == "quick" else self.cfg.round_tolerance)
-        self.log.event("verify", round=r, device=did, level=level, steps=steps, error=error, ok=ok)
-
-    async def _full_check(self, r: int, did: str, level: str, start: dict, probe: torch.Tensor,
-                          chunk: torch.Tensor, final: dict) -> None:
-        """Off the event loop (a full replay can take longer than a round); the event is logged on the loop."""
-        hyper = self.hyper_for(r, did, lr_at(self.cfg, r))  # the round's lr and seed, as the device trained with
-        try:
-            error = await offload(self._verifier, full_check, self.ir, start, self._batch(probe), self._batch(chunk),
-                                  hyper, final, self.half)
-        except Exception:  # a failed check is a failed verification, never the end of the run
-            error = float("nan")
-        self._log_verify(r, did, level, 1 + len(chunk) // self.cfg.batch_size, error)
 
     def _log_check(self, r: int, did: str, level: str, c: Check, job: int | None = None) -> None:
         """The verify event: passes when every comparison the check made passed."""

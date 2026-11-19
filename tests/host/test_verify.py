@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from host.coordinator.engine import build_run
-from host.coordinator.verify import Check, check, full_check, pick_checks, quick_check, verdict
+from host.coordinator.verify import Check, check, pick_checks, verdict
 from host.experiments.config import RunConfig, load_config
 from host.interp import run_chunk
 
@@ -19,46 +19,6 @@ def setup():
 def _batch(s, start, rows):
     idx = s.train_idx[start:start + rows]
     return {"x": s.x[idx], "y": s.y[idx]}
-
-
-def test_quick_check_matches_m3(setup):
-    probe, first = _batch(setup, 0, 8), _batch(setup, 8, 8)
-    w, (probe_loss,) = run_chunk(setup.ir, setup.weights, probe, HYPER)
-    _, (first_loss,) = run_chunk(setup.ir, w, first, HYPER)
-    assert quick_check(setup.ir, setup.weights, probe, first, HYPER, probe_loss, first_loss) == 0.0
-
-
-def test_quick_check_catches_wrong_loss(setup):
-    probe, first = _batch(setup, 0, 8), _batch(setup, 8, 8)
-    w, (probe_loss,) = run_chunk(setup.ir, setup.weights, probe, HYPER)
-    _, (first_loss,) = run_chunk(setup.ir, w, first, HYPER)
-    assert quick_check(setup.ir, setup.weights, probe, first, HYPER, probe_loss + 0.01, first_loss) > 1e-3
-    assert quick_check(setup.ir, setup.weights, probe, first, HYPER, probe_loss, first_loss + 1e-3) > 1e-4
-
-
-def test_full_check_matches_and_catches(setup):
-    probe, chunk = _batch(setup, 0, 8), _batch(setup, 8, 24)
-    w, _ = run_chunk(setup.ir, setup.weights, probe, HYPER)
-    final, _ = run_chunk(setup.ir, w, chunk, HYPER)
-    assert full_check(setup.ir, setup.weights, probe, chunk, HYPER, final) == 0.0
-    # the share of the round's update the device got wrong: ||got - ref|| / ||ref - start||
-    over = {k: setup.weights[k] + 1.02 * (final[k] - setup.weights[k]) for k in final}  # 2% too far
-    assert full_check(setup.ir, setup.weights, probe, chunk, HYPER, over) == pytest.approx(0.02, rel=1e-3)
-    move = torch.stack([(final[k] - setup.weights[k]).double().norm() for k in final]).norm().item()
-    bad = {k: v.clone() for k, v in final.items()}
-    bad[next(iter(bad))].view(-1)[0] += 1e-2
-    assert full_check(setup.ir, setup.weights, probe, chunk, HYPER, bad) == pytest.approx(1e-2 / move, rel=1e-3)
-
-
-def test_full_check_of_a_float16_change(setup):
-    from host.transfer import sim_change, start_weights
-    start = start_weights(setup.weights)
-    probe, chunk = _batch(setup, 0, 8), _batch(setup, 8, 24)
-    w, _ = run_chunk(setup.ir, start, probe, HYPER)
-    trained, _ = run_chunk(setup.ir, w, chunk, HYPER)
-    sent = {k: start[k] + c for k, c in sim_change(trained, start).items()}  # what the host makes of the upload
-    assert full_check(setup.ir, start, probe, chunk, HYPER, sent, True) == 0.0  # M3's change rounded the same way
-    assert 0 < full_check(setup.ir, start, probe, chunk, HYPER, sent) < 1e-3  # float16's rounding alone
 
 
 def _dev(s, rows, start=None):

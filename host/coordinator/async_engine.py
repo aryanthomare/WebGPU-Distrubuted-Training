@@ -9,9 +9,8 @@ from dataclasses import dataclass
 import torch
 
 from host.coordinator.engine import Coordinator, RunSummary
-from host.coordinator.simclock import offload
 from host.coordinator.strategy import Result
-from host.coordinator.verify import quick_check, verdict
+from host.coordinator.verify import pick_checks
 from host.experiments.config import RunConfig, buffer_size
 
 
@@ -35,7 +34,9 @@ class _Done:
     weights: dict  # what the device trained to (start + change in float16 runs)
     samples: int
     losses: list
+    probe_loss: float
     change: dict | None = None  # float16 runs: the job's change, as the host decoded it
+    joined: bool = False  # this job got its device's join check
 
 
 class AsyncCoordinator(Coordinator):
@@ -89,14 +90,9 @@ class AsyncCoordinator(Coordinator):
         pending = [i for idx in self._inflight.values() for i in idx.tolist()]
         return {**state, "remaining": pending + state["remaining"]}
 
-    def _log_verify(self, job: int, did: str, level: str, steps: int, error: float) -> None:
-        error, ok = verdict(error, self.cfg.verify_tolerance if level == "quick" else self.cfg.round_tolerance)
-        self.log.event("verify", job=job, round=self.round, device=did, level=level, steps=steps, error=error, ok=ok)
-
-    def _full(self, d: _Done, level: str) -> None:
-        task = asyncio.create_task(self._full_check(d.job, d.device, level, d.start, d.probe, d.chunk, d.weights))
-        self._checks.add(task)
-        task.add_done_callback(self._checks.discard)
+    def _check(self, d: _Done, level: str, steps: int) -> None:
+        self._queue_check(self.round, d.device, level, steps, self.hyper_for(d.job, d.device, self.cfg.lr), d.start,
+                          d.probe, d.chunk, d.probe_loss, d.losses, d.weights, job=d.job)
 
     def _drop_job(self, j: int, did: str, dev, reason: str, phase: str) -> None:
         self.pool.give_back(self._inflight.pop(j))
@@ -186,16 +182,13 @@ class AsyncCoordinator(Coordinator):
             self.log.event("result", job=j, device=did, samples_trained=t.samples, losses=t.losses,
                            seconds=t.seconds, gpu_ms=t.gpu_ms)
             self.last_chunk[did] = (rows, t.seconds)
-            try:  # 2 M3 steps off the event loop; a failed check never ends the run
-                error = await offload(None, quick_check, self.ir, start, self._batch(probe_idx),
-                                      self._batch(chunk_idx[:b]), hyper, p.loss, t.losses[0])
-            except Exception:
-                error = float("nan")
-            self._log_verify(j, did, "quick", 2, error)
-            d = _Done(j, did, v, start, probe_idx, chunk_idx, t.weights, t.samples, t.losses, t.change)
-            if did not in self._checked:
-                self._checked.add(did)
-                self._full(d, "join")
+            d = _Done(j, did, v, start, probe_idx, chunk_idx, t.weights, t.samples, t.losses, p.loss, t.change)
+            # the rules per job: join on a device's first job, quick on every job (periodic: when results apply)
+            picks = pick_checks(j, [did], {did} - self._checked, 0, cfg.quick_checks, cfg.verify_steps)
+            self._checked.add(did)
+            for level, steps in picks.values():
+                d.joined = level == "join"
+                self._check(d, level, steps)
             if self._end is not None and self._end != "stop":
                 return self._discard(d, "run_end")
             self._buffer.append(d)
@@ -223,11 +216,12 @@ class AsyncCoordinator(Coordinator):
                 self._metrics = metrics
                 self.log.event("eval", round=self.round, **metrics)
                 self._note(metrics)
-                kv = self.cfg.verify_every
-                if kv and self.round % kv == 0:
-                    ids = sorted({d.device for d in done})
-                    pick = ids[(self.round // kv) % len(ids)]
-                    self._full(next(d for d in done if d.device == pick), "periodic")
+                ids = sorted({d.device for d in done})
+                joined = {d.device for d in done if d.joined}  # a pick on a join-checked job is skipped
+                for did, (level, steps) in pick_checks(self.round, ids, joined, self.cfg.verify_every, False,
+                                                       self.cfg.verify_steps).items():
+                    if level == "periodic":  # the joins were queued when their results came in
+                        self._check(next(d for d in done if d.device == did), level, steps)
                 if self.round % self.cfg.checkpoint_every == 0:
                     self._checkpoint()
                 self._check_end(metrics)

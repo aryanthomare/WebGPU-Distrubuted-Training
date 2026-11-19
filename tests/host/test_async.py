@@ -178,13 +178,30 @@ def test_target_stop_discards_in_flight(tmp_path):
 
 
 def test_verification_per_job(tmp_path):
-    c, s, ev = run(replace(A, max_rounds=4), [dev("a"), dev("b")], tmp_path)
+    c, s, ev = run(replace(A, max_rounds=4), [dev("a"), dev("b")], tmp_path / "rules")
     verifies = of(ev, "verify")
+    first_job = {}
+    for e in of(ev, "result"):
+        first_job.setdefault(e["device"], e["job"])
+    joins = [e for e in verifies if e["level"] == "join"]
+    assert sorted((e["device"], e["job"]) for e in joins) == sorted(first_job.items())
+    assert [e["round"] for e in verifies if e["level"] == "periodic"] == [2, 4]
+    assert [e for e in verifies if e["level"] == "quick"] == []
+    assert all("job" in e and e["ok"] for e in verifies)
+
+    c, s, ev = run(replace(A, max_rounds=4, quick_checks=True), [dev("a"), dev("b")], tmp_path / "quick")
+    verifies = of(ev, "verify")
+    joined = {e["job"] for e in verifies if e["level"] == "join"}
     quick = [e for e in verifies if e["level"] == "quick"]
-    assert sorted(e["job"] for e in quick) == sorted(e["job"] for e in of(ev, "result"))
-    assert sorted(e["device"] for e in verifies if e["level"] == "join") == ["a", "b"]
-    assert len([e for e in verifies if e["level"] == "periodic"]) == 2  # versions 2 and 4
-    assert all(e["ok"] for e in verifies)
+    assert sorted(e["job"] for e in quick) == sorted(e["job"] for e in of(ev, "result") if e["job"] not in joined)
+    assert all(e["steps"] == 2 for e in quick) and all(e["ok"] for e in verifies)
+
+
+def test_async_periodic_skips_a_join_checked_job(tmp_path):         # Review Focus 5
+    c, s, ev = run(replace(A, verify_every=1, max_rounds=1), [dev("a"), dev("b")], tmp_path)
+    (apply,) = of(ev, "apply")
+    assert sorted(j["device"] for j in apply["jobs"]) == ["a", "b"]  # version 1 holds both first jobs
+    assert sorted((e["level"], e["device"]) for e in of(ev, "verify")) == [("join", "a"), ("join", "b")]
 
 
 class Rejoiner(SimDevice):
