@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from host.coordinator.engine import build_run
-from host.coordinator.verify import full_check, quick_check, verdict
+from host.coordinator.verify import Check, check, full_check, quick_check, verdict
 from host.experiments.config import RunConfig, load_config
 from host.interp import run_chunk
 
@@ -59,6 +59,71 @@ def test_full_check_of_a_float16_change(setup):
     sent = {k: start[k] + c for k, c in sim_change(trained, start).items()}  # what the host makes of the upload
     assert full_check(setup.ir, start, probe, chunk, HYPER, sent, True) == 0.0  # M3's change rounded the same way
     assert 0 < full_check(setup.ir, start, probe, chunk, HYPER, sent) < 1e-3  # float16's rounding alone
+
+
+def _dev(s, rows, start=None):
+    """A correct device's round: M3 over an 8-row probe, then a `rows`-row chunk (the probe's optimizer state kept).
+    Returns (probe batch, chunk batch, probe loss, chunk losses, final weights)."""
+    probe, chunk = _batch(s, 0, 8), _batch(s, 8, rows)
+    state = {}
+    w, (probe_loss,) = run_chunk(s.ir, s.weights if start is None else start, probe, HYPER, state=state)
+    final, losses = run_chunk(s.ir, w, chunk, HYPER, state=state)
+    return probe, chunk, probe_loss, list(losses), final
+
+
+def test_check_correct_losses_pass(setup):
+    probe, chunk, pl, losses, final = _dev(setup, 24)
+    c = check(setup.ir, setup.weights, probe, chunk, HYPER, pl, losses, 16, 1e-4, final)
+    assert c == Check(steps=4, error=0.0, first_bad_step=None, weights_error=0.0)
+    assert check(setup.ir, setup.weights, probe, chunk, HYPER, pl, losses, 16, 1e-4).weights_error is None
+
+
+@pytest.mark.parametrize("k", [0, 2])
+def test_check_loss_off_at_step_k(setup, k):
+    probe, chunk, pl, losses, final = _dev(setup, 24)
+    got = [pl] + losses
+    got[k] += 1e-3
+    c = check(setup.ir, setup.weights, probe, chunk, HYPER, got[0], got[1:], 16, 1e-4, final)
+    assert c.first_bad_step == k and c.error > 1e-4
+
+
+def test_check_weights_only_when_the_round_fits(setup):
+    probe, chunk, pl, losses, final = _dev(setup, 160)
+    c = check(setup.ir, setup.weights, probe, chunk, HYPER, pl, losses, 16, 1e-4, final)
+    assert c.steps == 16 and c.weights_error is None and c.error == 0.0
+    c = check(setup.ir, setup.weights, probe, chunk, HYPER, pl, losses, 21, 1e-4, final)
+    assert c.steps == 21 and c.weights_error == 0.0
+    bad = {k: v.clone() for k, v in final.items()}
+    bad[next(iter(bad))].view(-1)[0] += 1.0
+    c = check(setup.ir, setup.weights, probe, chunk, HYPER, pl, losses, 21, 1e-4, bad)
+    assert c.weights_error > 0.05 and c.first_bad_step is None
+
+
+def test_check_steps_larger_than_the_round(setup):
+    probe, chunk, pl, losses, final = _dev(setup, 24)
+    assert check(setup.ir, setup.weights, probe, chunk, HYPER, pl, losses, 100, 1e-4, final).steps == 4
+
+
+def test_check_non_finite_device_loss(setup):
+    probe, chunk, pl, losses, final = _dev(setup, 24)
+    losses[1] = float("nan")
+    c = check(setup.ir, setup.weights, probe, chunk, HYPER, pl, losses, 16, 1e-4, final)
+    assert verdict(c.error, 1e-4) == (None, False) and c.first_bad_step == 2
+
+
+def test_check_short_losses_fail_at_the_missing_step(setup):          # Review Focus 1
+    probe, chunk, pl, losses, final = _dev(setup, 24)
+    c = check(setup.ir, setup.weights, probe, chunk, HYPER, pl, losses[:1], 16, 1e-4, final)
+    assert c.first_bad_step == 2 and verdict(c.error, 1e-4)[1] is False
+
+
+def test_check_compares_float16_weights_through_the_change(setup):   # Review Focus 4
+    from host.transfer import sim_change, start_weights
+    start = start_weights(setup.weights)
+    probe, chunk, pl, losses, trained = _dev(setup, 24, start)
+    sent = {k: start[k] + c for k, c in sim_change(trained, start).items()}  # what the host makes of the upload
+    assert check(setup.ir, start, probe, chunk, HYPER, pl, losses, 16, 1e-4, sent, True).weights_error == 0.0
+    assert 0 < check(setup.ir, start, probe, chunk, HYPER, pl, losses, 16, 1e-4, sent).weights_error < 1e-3
 
 
 def test_round_err_edge_cases():

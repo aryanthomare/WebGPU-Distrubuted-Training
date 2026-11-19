@@ -1,7 +1,9 @@
-"""Live verification (build step 5b): redo a device's GPU work with M3 and measure how far apart they are.
-Quick checks (losses): max |gpu - ref| / (1 + |ref|) against verify_tolerance. Full checks (a whole round's weights):
-||gpu - ref|| / ||ref - start|| against round_tolerance (docs/assumptions.md, "Live verification")."""
+"""Live verification: redo the first steps of a device's round with M3 and measure how far apart they are
+(docs/superpowers/specs/2026-11-16-verification-on-join-design.md). Each replayed step's loss:
+max |gpu - ref| / (1 + |ref|) against verify_tolerance. A check that replays the whole round also compares the final
+weights: ||gpu - ref|| / ||ref - start|| against round_tolerance (docs/assumptions.md, "Live verification")."""
 import math
+from dataclasses import dataclass
 
 import torch
 
@@ -49,6 +51,51 @@ def full_check(ir: dict, weights: dict, probe_batch: dict, chunk_batch: dict, hy
     if change:
         ref = {k: weights[k] + c for k, c in sim_change(ref, weights).items()}
     return round_err(final_weights, ref, weights)
+
+
+@dataclass
+class Check:
+    steps: int  # steps replayed, the probe step included
+    error: float  # loss error, max over the replayed steps (NaN if any is not finite)
+    first_bad_step: int | None  # first step (0 = probe) whose loss error is above tolerance or not finite
+    weights_error: float | None  # None when weights weren't compared; NaN when compared and not finite
+
+
+def _loss_err(got: float, ref: float) -> float:
+    if not (math.isfinite(got) and math.isfinite(ref)):
+        return math.nan
+    return abs(got - ref) / (1 + abs(ref))
+
+
+def check(ir: dict, weights: dict, probe_batch: dict, chunk_batch: dict, hyper: dict, probe_loss: float,
+          losses: list[float], steps: int, tolerance: float, final_weights: dict | None = None,
+          change: bool = False) -> Check:
+    """Replay the probe and the chunk's first steps - 1 steps (continuing the probe's params and optimizer state) and
+    compare each step's loss with the device's. When the whole round fits in `steps`, final_weights (start + the
+    device's change in float16 runs, `change`) is compared too. `weights` holds the start params and the consts."""
+    b = len(next(iter(probe_batch.values())))
+    n = len(next(iter(chunk_batch.values()))) // b
+    k = min(steps - 1, n)
+    state = {}  # zeros: the device starts every round's optimizer state from zero (spec/ir.md)
+    w, ref = run_chunk(ir, weights, probe_batch, hyper, state=state)
+    ref = list(ref)
+    whole = 1 + n <= steps and final_weights is not None
+    if k:
+        consts = {name: v for name, v in weights.items() if name not in w}
+        w, chunk_ref = run_chunk(ir, {**w, **consts}, {name: v[:k * b] for name, v in chunk_batch.items()}, hyper,
+                                 state=state)
+        ref += list(chunk_ref)
+    got = [probe_loss] + list(losses[:k])
+    got += [math.nan] * (len(ref) - len(got))  # a loss the device didn't report fails
+    errs = [_loss_err(float(g), float(r)) for g, r in zip(got, ref)]
+    first_bad = next((i for i, e in enumerate(errs) if not e <= tolerance), None)
+    error = math.nan if any(math.isnan(e) for e in errs) else max(errs)
+    weights_error = None
+    if whole:
+        if change:
+            w = {name: weights[name] + c for name, c in sim_change(w, weights).items()}
+        weights_error = round_err(final_weights, w, weights)
+    return Check(1 + k, error, first_bad, weights_error)
 
 
 def verdict(error: float, tolerance: float) -> tuple[float | None, bool]:
