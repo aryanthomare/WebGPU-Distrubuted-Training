@@ -21,9 +21,8 @@ min_devices = 2
 max_rounds = 60  # versions in async mode
 target_accuracy = 0.98  # 0 = off
 checkpoint_every = 10
-verify_every = 10      # full M3 check of one device (rotating) every K rounds; 0 = off
-verify_tolerance = 1e-4 # quick checks (every round): max |gpu - ref| / (1 + |ref|) on the 2 checked losses
-round_tolerance = 0.05  # full checks (on join, every verify_every rounds): ||gpu - ref|| / ||ref - start|| on the weights
+verify_tolerance = 1e-4 # each check: max |gpu - ref| / (1 + |ref|) over the replayed steps' losses
+round_tolerance = 0.05  # a check that replays a whole round also compares its weights: ||gpu - ref|| / ||ref - start||
 
 [timing_override]       # deterministic mode: size chunks from these instead of measured timings
 enabled = false

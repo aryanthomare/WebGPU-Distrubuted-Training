@@ -142,12 +142,25 @@ def test_verdict_nan():
     assert verdict(2e-4, 1e-4)[1] is False
 
 
+VERIFY_FIELDS = ("verify_steps", "quick_checks", "verify_every", "verify_tolerance", "round_tolerance")
+
+
 def test_config_verify_keys(tmp_path):
     p = tmp_path / "c.toml"
-    p.write_text("[rounds]\nverify_every = 0\nverify_tolerance = 2e-4\nround_tolerance = 0.1\n", encoding="utf-8")
+    p.write_text("[rounds]\nverify_steps = 8\nquick_checks = true\nverify_every = 0\nverify_tolerance = 2e-4\n"
+                 "round_tolerance = 0.1\n", encoding="utf-8")
     cfg = load_config(p)
-    assert (cfg.verify_every, cfg.verify_tolerance, cfg.round_tolerance) == (0, 2e-4, 0.1)
-    assert (RunConfig().verify_every, RunConfig().verify_tolerance, RunConfig().round_tolerance) == (10, 1e-4, 0.05)
+    assert tuple(getattr(cfg, k) for k in VERIFY_FIELDS) == (8, True, 0, 2e-4, 0.1)
+    assert tuple(getattr(RunConfig(), k) for k in VERIFY_FIELDS) == (16, False, 0, 1e-4, 0.05)
+
+
+@pytest.mark.parametrize("line", ["verify_steps = 1", "verify_steps = 2.5", "verify_steps = true", "quick_checks = 1",
+                                  "verify_every = -1", "verify_every = 1.5"])
+def test_config_verify_values_refused(tmp_path, line):
+    p = tmp_path / "c.toml"
+    p.write_text(f"[rounds]\n{line}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=f"{line.split()[0]} must be"):
+        load_config(p)
 
 
 def test_full_checks_use_the_round_tolerance(tmp_path, monkeypatch):
@@ -352,3 +365,11 @@ def test_host_cpu_work_does_not_block_the_event_loop(tmp_path, monkeypatch):  # 
 
     asyncio.run(main())
     assert max(gaps) < 0.3, max(gaps)  # heartbeats and the dashboard keep running while M3 works
+
+
+def test_verify_settings_may_change_on_resume(tmp_path):
+    first = Coordinator(replace(BASE, max_rounds=2, checkpoint_every=1), _devices(), tmp_path).run()
+    changed = replace(BASE, max_rounds=3, checkpoint_every=1, verify_steps=4, quick_checks=True, verify_every=1,
+                      verify_tolerance=1e-3, round_tolerance=0.1)
+    s = Coordinator(changed, _devices(), tmp_path, resume_from=first.run_dir).run()
+    assert s.rounds == 3 and s.stopped_by == "max_rounds"

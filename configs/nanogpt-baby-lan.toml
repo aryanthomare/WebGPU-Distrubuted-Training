@@ -28,9 +28,8 @@ min_devices = 2
 max_rounds = 200
 patience = 15           # stop after 15 rounds without a better validation loss (best round ~16-32 on the LAN)
 checkpoint_every = 10
-verify_every = 10
-verify_tolerance = 1e-4 # quick checks: max |gpu - ref| / (1 + |ref|) on the 2 checked losses
-round_tolerance = 0.05  # full checks: ||gpu - ref|| / ||ref - start|| on a round's weights (AdamW: float noise ~2%, mistakes >10%)
+verify_tolerance = 1e-4 # each check: max |gpu - ref| / (1 + |ref|) over the replayed steps' losses
+round_tolerance = 0.05  # a check that replays a whole round also compares its weights: ||gpu - ref|| / ||ref - start||
 
 [timing_override]
 enabled = false

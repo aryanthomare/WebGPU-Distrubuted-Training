@@ -47,9 +47,11 @@ class RunConfig:
     fixed_s: float = 0.05
     per_sample_s: float = 0.001
     port: int = 8443  # HTTPS port of the host server (build step 3b)
-    verify_every: int = 10  # full M3 check of one device every K rounds; 0 = off (build step 5b)
-    verify_tolerance: float = 1e-4  # quick checks (losses): max |gpu - ref| / (1 + |ref|)
-    round_tolerance: float = 0.05  # full checks (a round's weights): ||gpu - ref|| / ||ref - start||
+    verify_every: int = 0  # M3 check of one device, rotating, every K rounds; 0 = off (each device is checked on join)
+    verify_steps: int = 16  # steps each check replays (the probe, then the first job steps)
+    quick_checks: bool = False  # a 2-step check of every device every round
+    verify_tolerance: float = 1e-4  # each replayed step's loss: max |gpu - ref| / (1 + |ref|)
+    round_tolerance: float = 0.05  # a check that replays a whole round, its weights: ||gpu - ref|| / ||ref - start||
     mode: str = "sync"  # "sync": rounds; "async": results applied as they arrive, every `buffer` of them
     buffer: int | None = None  # async only: results per host update (default: min_devices)
     weights: str = "float32"  # "float16": devices download float16 weights and upload their change as float16
@@ -63,7 +65,7 @@ SECTIONS = {
               "server_beta2", "server_tau", "optimizer", "beta1", "beta2", "eps", "weight_decay", "momentum", "ns_steps",
               "muon_weight_decay"},
     "rounds": {"target_seconds", "deadline_factor", "min_devices", "max_rounds", "target_accuracy", "target_loss", "patience",
-               "checkpoint_every", "verify_every", "verify_tolerance", "round_tolerance", "mode",
+               "checkpoint_every", "verify_every", "verify_steps", "quick_checks", "verify_tolerance", "round_tolerance", "mode",
                "buffer"},
     "timing_override": {"enabled", "fixed_s", "per_sample_s"},
     "server": {"port"},
@@ -163,6 +165,15 @@ def _check_mode(cfg: RunConfig) -> None:
             raise ValueError(f"buffer must be an integer >= 1, not {cfg.buffer!r}")
 
 
+def _check_verify(cfg: RunConfig) -> None:
+    if type(cfg.verify_steps) is not int or cfg.verify_steps < 2:
+        raise ValueError(f"verify_steps must be an integer >= 2, not {cfg.verify_steps!r}")
+    if type(cfg.quick_checks) is not bool:
+        raise ValueError(f"quick_checks must be true or false, not {cfg.quick_checks!r}")
+    if type(cfg.verify_every) is not int or cfg.verify_every < 0:
+        raise ValueError(f"verify_every must be an integer >= 0, not {cfg.verify_every!r}")
+
+
 def _check_weights(cfg: RunConfig) -> None:
     if cfg.weights not in ("float32", "float16"):
         raise ValueError(f"unknown weights {cfg.weights!r} (float32 or float16)")
@@ -213,6 +224,7 @@ def check_config(cfg: RunConfig) -> None:
     _check_held_out(cfg)
     _check_patience(cfg)
     _check_weights(cfg)
+    _check_verify(cfg)
 
 
 def with_overrides(cfg: RunConfig, pairs: list[str]) -> RunConfig:

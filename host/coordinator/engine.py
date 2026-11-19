@@ -37,7 +37,8 @@ class RunSummary:
 
 
 STOP_FIELDS = {"max_rounds", "target_accuracy", "target_loss", "patience"}  # may change on resume (e.g. to extend a run)
-RESUME_FREE = STOP_FIELDS | {"port"}  # the only fields allowed to differ on resume
+# the only fields allowed to differ on resume (checks only read, so their settings don't change training)
+RESUME_FREE = STOP_FIELDS | {"port", "verify_steps", "quick_checks", "verify_every", "verify_tolerance", "round_tolerance"}
 
 
 def decision(metrics: dict) -> tuple[float, float]:
