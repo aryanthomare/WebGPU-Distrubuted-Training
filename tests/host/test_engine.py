@@ -35,7 +35,7 @@ def test_runs_rounds_and_logs(tmp_path):
     kinds = Counter(e["event"] for e in events(s))
     assert 1 <= kinds.pop("best") <= 4  # round 0, then each round that improved
     assert kinds == {"run_start": 1, "round_start": 3, "eval": 3, "probe": 6, "job": 6, "result": 6,
-                     "checkpoint": 2, "verify": 8, "run_end": 1}  # verify: 6 quick + 2 join
+                     "checkpoint": 2, "verify": 2, "run_end": 1}  # verify: 2 join
     assert (s.run_dir / "checkpoints" / "round-00002.wgts").exists()
     assert (s.run_dir / "checkpoints" / "round-00003.wgts").exists()
 
@@ -391,7 +391,7 @@ def test_cosine_lr_reaches_devices_checks_and_replay(tmp_path):
     ev = events(s)
     assert [e["lr"] for e in ev if e["event"] == "round_start"] == [lr_at(COSINE, r) for r in range(1, 5)]
     checks = [e for e in ev if e["event"] == "verify"]
-    assert {e["level"] for e in checks} >= {"quick", "periodic"} and all(e["ok"] for e in checks)
+    assert {e["level"] for e in checks} >= {"join", "periodic"} and all(e["ok"] for e in checks)
     replayed = replay(s.run_dir)
     assert all(torch.equal(replayed[k], c.weights[k]) for k in c.weights)
 
@@ -577,7 +577,7 @@ def test_build_run_checks_the_held_out_fractions():  # a config built in code sk
             build_run(replace(BASE, **bad))
 
 
-DROP = RunConfig(name="d", model="gpt-tiny", optimizer="adamw", lr=1e-3, dropout=0.2, max_rounds=3, verify_every=1,
+DROP = RunConfig(name="d", model="gpt-tiny", optimizer="adamw", lr=1e-3, dropout=0.2, max_rounds=3, verify_every=1, quick_checks=True,
                  target_seconds=0.3, min_devices=2, test_fraction=0.1)
 
 

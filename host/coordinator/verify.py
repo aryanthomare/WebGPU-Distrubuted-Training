@@ -98,6 +98,27 @@ def check(ir: dict, weights: dict, probe_batch: dict, chunk_batch: dict, hyper: 
     return Check(1 + k, error, first_bad, weights_error)
 
 
+QUICK_STEPS = 2  # the every-round check: the probe step and the first job step
+LEVELS = ("join", "periodic", "quick")  # a device picked by several rules is checked once, at the first of these
+
+
+def pick_checks(r: int, ids: list[str], new: set[str], every: int, quick: bool, steps: int) -> dict[str, tuple[str, int]]:
+    """Which devices to check in round r, and how: device -> (level, steps). ids: the devices with a result; new: those
+    not yet join-checked. Join: every new device. Periodic: in rounds divisible by `every`, one device in rotation
+    (none if that device is new). Quick: every device, 2 steps. Each device once, at the most steps asked for."""
+    asks: dict[str, list[tuple[str, int]]] = {}
+    for did in sorted(new):
+        asks.setdefault(did, []).append(("join", steps))
+    if every and ids and r % every == 0:
+        pick = sorted(ids)[(r // every) % len(ids)]
+        if pick not in new:
+            asks.setdefault(pick, []).append(("periodic", steps))
+    if quick:
+        for did in sorted(ids):
+            asks.setdefault(did, []).append(("quick", QUICK_STEPS))
+    return {did: (min(a, key=lambda x: LEVELS.index(x[0]))[0], max(n for _, n in a)) for did, a in sorted(asks.items())}
+
+
 def verdict(error: float, tolerance: float) -> tuple[float | None, bool]:
     """(error, passed); a non-finite error becomes None (events.jsonl must stay valid JSON) and fails."""
     return (error, error <= tolerance) if math.isfinite(error) else (None, False)

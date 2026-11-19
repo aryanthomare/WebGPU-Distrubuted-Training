@@ -4,6 +4,7 @@ SimDevice in-process, NetDevice over the network."""
 import asyncio
 import hashlib
 import json
+import math
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -16,7 +17,7 @@ from host.coordinator.simclock import offload
 from host.coordinator.sim import DeviceDropped
 from host.coordinator.sizing import chunk_rows, first_round, fit_timing
 from host.coordinator.strategy import Result, make_strategy
-from host.coordinator.verify import full_check, quick_check, verdict
+from host.coordinator.verify import Check, check, full_check, pick_checks, verdict
 from host.data import SamplePool, split_by_position, split_train_test
 from host.experiments.config import RunConfig, _check_held_out, _check_weights, buffer_size, lr_at, optimizer_spec
 from host.experiments.runlog import RunLog, load_optimizer
@@ -131,8 +132,8 @@ class Coordinator:
         self.state: str | None = None
         self._stop = False
         self._wake = asyncio.Event()  # set by join() and stop() to end a wait for devices
-        self._checked: set[str] = set()  # devices whose join check (full M3 replay of their first round) is scheduled
-        self._checks: set[asyncio.Task] = set()  # full checks still running
+        self._checked: set[str] = set()  # devices whose join check is queued (a resumed run checks them again)
+        self._checks: set[asyncio.Task] = set()  # checks queued or running on the verify worker
         self._verifier: ThreadPoolExecutor | None = None
         self.log = RunLog(runs_root, cfg, run_dir=resume_from)
         if resume_from is not None:
@@ -283,19 +284,34 @@ class Coordinator:
             error = float("nan")
         self._log_verify(r, did, level, 1 + len(chunk) // self.cfg.batch_size, error)
 
-    def _schedule_full_checks(self, r: int, start: dict, final: dict, probe_idx: dict, chunk_idx: dict) -> None:
-        """Join check for each device's first round; every verify_every rounds, one more device in rotation.
-        final: device -> the weights it trained to (start + change in float16 runs)."""
-        levels = {did: "join" for did in final if did not in self._checked}
-        k, ids = self.cfg.verify_every, sorted(final)
-        if k and ids and r % k == 0:
-            levels.setdefault(ids[(r // k) % len(ids)], "periodic")
-        for did, level in sorted(levels.items()):
-            self._checked.add(did)
-            task = asyncio.create_task(self._full_check(r, did, level, start, probe_idx[did], chunk_idx[did],
-                                                        final[did]))
-            self._checks.add(task)
-            task.add_done_callback(self._checks.discard)
+    def _log_check(self, r: int, did: str, level: str, c: Check, job: int | None = None) -> None:
+        """The verify event: passes when every comparison the check made passed."""
+        error, ok = verdict(c.error, self.cfg.verify_tolerance)
+        extra = {}
+        if c.weights_error is not None:  # the whole round was replayed, so its weights were compared too
+            extra["weights_error"], weights_ok = verdict(c.weights_error, self.cfg.round_tolerance)
+            ok = ok and weights_ok
+        if c.first_bad_step is not None:
+            extra["first_bad_step"] = c.first_bad_step
+        self.log.event("verify", **({"job": job} if job is not None else {}), round=r, device=did, level=level,
+                       steps=c.steps, error=error, ok=ok, **extra)
+
+    def _queue_check(self, r: int, did: str, level: str, steps: int, hyper: dict, start: dict, probe: torch.Tensor,
+                     chunk: torch.Tensor, probe_loss: float, losses: list[float], final: dict,
+                     job: int | None = None) -> None:
+        """Queue a check of a device's round on the verify worker (one at a time, in request order); nothing waits
+        for it before the round ends. final: what the device trained to (start + change in float16 runs)."""
+        async def run():
+            try:
+                c = await offload(self._verifier, check, self.ir, start, self._batch(probe), self._batch(chunk), hyper,
+                                  probe_loss, losses, steps, self.cfg.verify_tolerance, final, self.half)
+            except Exception:  # a failed check is a failed verification, never the end of the run
+                c = Check(min(steps, 1 + len(chunk) // self.cfg.batch_size), math.nan, None, None)
+            self._log_check(r, did, level, c, job)
+
+        task = asyncio.create_task(run())
+        self._checks.add(task)
+        task.add_done_callback(self._checks.discard)
 
     def hyper_for(self, n: int, did: str, lr: float) -> dict:
         """A job's hyper object: the lr, plus the device's dropout seed when the graph has one (version 4)."""
@@ -351,7 +367,7 @@ class Coordinator:
         outs = await asyncio.gather(*(self._phase(
             lambda d=devs[did], i=chunk_idx[did], h=hyper[did]: d.train(r, self._batch(i), h, change=self.half, compress=self.compress),
             deadline) for did in tids))
-        results, final = [], {}
+        results, final, losses = [], {}, {}
         for did, t in zip(tids, outs):
             served = torch.cat([probe_idx[did], chunk_idx[did]])
             if isinstance(t, str):
@@ -364,16 +380,14 @@ class Coordinator:
                            gpu_ms=t.gpu_ms)
             self.last_chunk[did] = (len(chunk_idx[did]), t.seconds)
             results.append(Result(did, self._moved(t), t.samples, t.losses))
-            final[did] = t.weights
-            try:  # 2 M3 steps off the event loop (seconds for a big GPT); a failed check never ends the run
-                error = await offload(
-                    None, quick_check, self.ir, start, self._batch(probe_idx[did]), self._batch(chunk_idx[did][:b]),
-                    hyper[did], probes[did].loss, t.losses[0])
-            except Exception:
-                error = float("nan")
-            self._log_verify(r, did, "quick", 2, error)
+            final[did], losses[did] = t.weights, t.losses
 
-        self._schedule_full_checks(r, start, final, probe_idx, chunk_idx)
+        new = {did for did in final if did not in self._checked}
+        self._checked |= new
+        for did, (level, steps) in pick_checks(r, sorted(final), new, cfg.verify_every, cfg.quick_checks,
+                                               cfg.verify_steps).items():
+            self._queue_check(r, did, level, steps, hyper[did], start, probe_idx[did], chunk_idx[did],
+                              probes[did].loss, losses[did], final[did])
 
         self.weights = self.strategy.combine(self.weights, results)
         metrics = await self._evaluate()
@@ -396,8 +410,7 @@ class Coordinator:
         return asyncio.run(self.run_async())
 
     async def run_async(self) -> RunSummary:
-        # shortcut: one worker, so full checks queue if they take longer than K rounds; parallelize or sample when
-        # models grow (issues.md)
+        # one worker: checks run one at a time in request order, and queue if they take longer than rounds
         self._verifier = ThreadPoolExecutor(max_workers=1, thread_name_prefix="verify")
         try:
             return await self._run()

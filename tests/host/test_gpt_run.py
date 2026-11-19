@@ -33,7 +33,7 @@ def tiny_model(monkeypatch):
 
 BASE = RunConfig(name="gpt", model="gpt-test", batch_size=4, lr=3e-3, optimizer="adamw", beta1=0.9, beta2=0.99,
                  weight_decay=0.1, target_seconds=0.3, max_rounds=6, checkpoint_every=2, timing_override=True,
-                 fixed_s=0.05, per_sample_s=2e-3, verify_every=2, test_fraction=0.2)
+                 fixed_s=0.05, per_sample_s=2e-3, verify_every=2, quick_checks=True, test_fraction=0.2)
 
 
 def devices():

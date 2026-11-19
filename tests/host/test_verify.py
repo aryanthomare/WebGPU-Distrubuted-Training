@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from host.coordinator.engine import build_run
-from host.coordinator.verify import Check, check, full_check, quick_check, verdict
+from host.coordinator.verify import Check, check, full_check, pick_checks, quick_check, verdict
 from host.experiments.config import RunConfig, load_config
 from host.interp import run_chunk
 
@@ -163,13 +163,25 @@ def test_config_verify_values_refused(tmp_path, line):
         load_config(p)
 
 
-def test_full_checks_use_the_round_tolerance(tmp_path, monkeypatch):
-    monkeypatch.setattr(engine, "full_check", lambda *a: 0.03)  # above verify_tolerance, below round_tolerance
-    ev = _events(Coordinator(BASE, _devices(), tmp_path / "a").run())
-    assert [(e["error"], e["ok"]) for e in _verifies(ev, "join")] == [(0.03, True)] * 2
-    ev = _events(Coordinator(replace(BASE, round_tolerance=0.02), _devices(), tmp_path / "b").run())
+def test_pick_checks():
+    ids = ["a", "b"]
+    assert pick_checks(1, ids, {"a", "b"}, 0, False, 16) == {"a": ("join", 16), "b": ("join", 16)}
+    assert pick_checks(2, ids, set(), 0, False, 16) == {}
+    assert pick_checks(2, ids, set(), 2, False, 16) == {"b": ("periodic", 16)}
+    assert pick_checks(4, ids, set(), 2, False, 16) == {"a": ("periodic", 16)}
+    assert pick_checks(2, ids, {"b"}, 2, False, 16) == {"b": ("join", 16)}  # the pick is new: no periodic check
+    assert pick_checks(3, ids, set(), 0, True, 16) == {"a": ("quick", 2), "b": ("quick", 2)}
+    assert pick_checks(2, ids, {"a"}, 2, True, 16) == {"a": ("join", 16), "b": ("periodic", 16)}
+
+
+def test_weights_use_the_round_tolerance(tmp_path, monkeypatch):
+    # losses exact, weights off by 3%: above verify_tolerance, below round_tolerance
+    monkeypatch.setattr(engine, "check", lambda *a, **kw: Check(a[7], 0.0, None, 0.03))
+    cfg = replace(BASE, verify_steps=1000)  # the whole round fits: weights are compared
+    ev = _events(Coordinator(cfg, _devices(), tmp_path / "a").run())
+    assert [(e["error"], e["weights_error"], e["ok"]) for e in _verifies(ev, "join")] == [(0.0, 0.03, True)] * 2
+    ev = _events(Coordinator(replace(cfg, round_tolerance=0.02), _devices(), tmp_path / "b").run())
     assert [e["ok"] for e in _verifies(ev, "join")] == [False] * 2
-    assert all(e["ok"] for e in _verifies(ev, "quick"))
 
 
 # ---- the engine runs the three levels (sim devices train with M3, so their errors are exactly 0) ----
@@ -199,18 +211,33 @@ def _verifies(ev, level):
     return [e for e in ev if e["event"] == "verify" and e["level"] == level]
 
 
-def test_every_result_gets_a_quick_check(tmp_path):
-    ev = _events(Coordinator(BASE, _devices(), tmp_path).run())
-    quick = _verifies(ev, "quick")
-    assert len(quick) == 6
-    assert all(e["steps"] == 2 and e["error"] == 0.0 and e["ok"] for e in quick)
-    results = []
+def _job_steps(ev):
+    """(round, device) -> the job's chunk steps."""
+    steps = {}
     for e in ev:
         if e["event"] == "round_start":
             rnd = e["round"]
-        elif e["event"] == "result":
-            results.append((rnd, e["device"]))
-    assert [(e["round"], e["device"]) for e in quick] == results
+        elif e["event"] == "job":
+            steps[(rnd, e["device"])] = e["steps"]
+    return steps
+
+
+def test_defaults_check_each_device_once_on_join(tmp_path):
+    ev = _events(Coordinator(BASE, _devices(), tmp_path).run())
+    checks = [e for e in ev if e["event"] == "verify"]
+    steps = _job_steps(ev)
+    assert sorted((e["level"], e["round"], e["device"]) for e in checks) == [("join", 1, "a"), ("join", 1, "b")]
+    assert all(e["steps"] == min(16, 1 + steps[(1, e["device"])]) and e["error"] == 0.0 and e["ok"] for e in checks)
+    assert all("first_bad_step" not in e for e in checks)
+
+
+def test_quick_checks_every_round(tmp_path):
+    ev = _events(Coordinator(replace(BASE, quick_checks=True), _devices(), tmp_path).run())
+    checks = sorted((e["round"], e["device"], e["level"], e["steps"]) for e in ev if e["event"] == "verify")
+    assert checks == [(1, "a", "join", min(16, 1 + _job_steps(ev)[(1, "a")])),
+                      (1, "b", "join", min(16, 1 + _job_steps(ev)[(1, "b")])),
+                      (2, "a", "quick", 2), (2, "b", "quick", 2), (3, "a", "quick", 2), (3, "b", "quick", 2)]
+    assert all(e["ok"] for e in ev if e["event"] == "verify")
 
 
 class JoinTrigger(SimDevice):                            # in round 1, device "c" joins (it trains from round 2)
@@ -229,13 +256,9 @@ def test_join_check_once_per_device(tmp_path):
     ev = _events(c.run())
     joins = _verifies(ev, "join")
     assert sorted((e["device"], e["round"]) for e in joins) == [("a", 1), ("b", 1), ("c", 2)]
-    steps = {}
-    for e in ev:
-        if e["event"] == "round_start":
-            rnd = e["round"]
-        elif e["event"] == "job":
-            steps[(rnd, e["device"])] = e["steps"]
-    assert all(e["steps"] == 1 + steps[(e["round"], e["device"])] and e["ok"] for e in joins)
+    steps = _job_steps(ev)
+    assert all(e["steps"] == min(16, 1 + steps[(e["round"], e["device"])]) and e["ok"] for e in joins)
+    assert [e for e in ev if e["event"] == "verify" and e["level"] != "join"] == []
 
 
 def test_periodic_rotates(tmp_path):
@@ -269,34 +292,36 @@ def test_wrong_gpu_is_flagged_not_dropped(tmp_path):
     ev = _events(s)
     assert s.rounds == 3 and not [e for e in ev if e["event"] == "dropped"]
     flags = {(e["level"], e["device"], e["ok"]) for e in ev if e["event"] == "verify" and e["round"] == 1}
-    assert flags == {("quick", "a", True), ("join", "a", True), ("quick", "b", False), ("join", "b", False)}
+    assert flags == {("join", "a", True), ("join", "b", False)}
+    assert next(e for e in _verifies(ev, "join") if e["device"] == "b")["first_bad_step"] == 1  # its losses[0]
     expected = FedAvg().combine(start, [Result(d.device_id, d.sent[1].weights, d.sent[1].samples,
                                                              d.sent[1].losses) for d in (good, bad)])
     got = decode_tensor_set((s.run_dir / "checkpoints" / "round-00001.wgts").read_bytes())
     assert all(torch.equal(got[k], expected[k]) for k in expected)   # the bad update was still averaged
 
 
-def _slow_full_check(monkeypatch, seconds=1.0):
-    real = engine.full_check
+def _slow_check(monkeypatch, seconds=1.0):
+    real = engine.check
 
-    def slow(*a):
+    def slow(*a, **kw):
         time.sleep(seconds)
-        return real(*a)
+        return real(*a, **kw)
 
-    monkeypatch.setattr(engine, "full_check", slow)
+    monkeypatch.setattr(engine, "check", slow)
 
 
-def test_slow_full_check_does_not_hold_rounds(tmp_path, monkeypatch):   # Review Focus 1 + 2
-    _slow_full_check(monkeypatch)
+def test_slow_check_does_not_hold_rounds(tmp_path, monkeypatch):   # Review Focus 1 + 2
+    _slow_check(monkeypatch)
     ev = _events(Coordinator(BASE, _devices(), tmp_path).run())
-    first_join = next(e for e in ev if e["event"] == "verify" and e["level"] == "join")
-    assert all(e["t"] < first_join["t"] for e in ev if e["event"] == "eval")
+    first = next(e for e in ev if e["event"] == "verify")
+    round2 = next(e for e in ev if e["event"] == "round_start" and e["round"] == 2)
+    assert round2["t"] < first["t"] and all(e["t"] < first["t"] for e in ev if e["event"] == "eval")
     assert ev[-1]["event"] == "run_end"
     assert len(_verifies(ev, "join")) == 2
 
 
 def test_force_stop_with_pending_check(tmp_path, monkeypatch):          # Review Focus 2
-    _slow_full_check(monkeypatch, 0.5)
+    _slow_check(monkeypatch, 0.5)
     errors = []
 
     async def main():
@@ -324,36 +349,26 @@ def test_rel_err_keeps_nan_from_any_tensor():                   # final review I
     assert verdict(err, 1e-4) == (None, False)
 
 
-def test_crashing_full_check_is_logged_not_fatal(tmp_path, monkeypatch):   # final review: a check must not end the run
-    def boom(*a):
-        raise RuntimeError("M3 failed")
+def test_crashing_check_is_logged_not_fatal(tmp_path, monkeypatch):  # a check must not end the run (host out of memory)
+    def boom(*a, **kw):
+        raise RuntimeError("not enough memory")
 
-    monkeypatch.setattr(engine, "full_check", boom)
-    s = Coordinator(BASE, _devices(), tmp_path).run()
+    monkeypatch.setattr(engine, "check", boom)
+    s = Coordinator(replace(BASE, quick_checks=True), _devices(), tmp_path).run()
     ev = _events(s)
     assert s.rounds == 3 and ev[-1]["event"] == "run_end"
     assert [(e["error"], e["ok"]) for e in _verifies(ev, "join")] == [(None, False), (None, False)]
-
-
-def test_crashing_quick_check_is_logged_not_fatal(tmp_path, monkeypatch):  # final review Critical 1 (host out of memory)
-    def boom(*a):
-        raise RuntimeError("not enough memory")
-
-    monkeypatch.setattr(engine, "quick_check", boom)
-    s = Coordinator(BASE, _devices(), tmp_path).run()
-    ev = _events(s)
-    assert s.rounds == 3 and ev[-1]["event"] == "run_end"
-    assert {(e["error"], e["ok"]) for e in _verifies(ev, "quick")} == {(None, False)}
+    assert {(e["error"], e["ok"], e["steps"]) for e in _verifies(ev, "quick")} == {(None, False, 2)}
 
 
 def test_host_cpu_work_does_not_block_the_event_loop(tmp_path, monkeypatch):  # final review Important 2
     slow = lambda f: lambda *a: (time.sleep(0.4), f(*a))[1]  # noqa: E731
     monkeypatch.setattr(engine, "evaluate", slow(engine.evaluate))
-    monkeypatch.setattr(engine, "quick_check", slow(engine.quick_check))
+    monkeypatch.setattr(engine, "check", slow(engine.check))
     gaps = []
 
     async def main():
-        c = Coordinator(replace(BASE, max_rounds=2), _devices(), tmp_path)
+        c = Coordinator(replace(BASE, max_rounds=2, quick_checks=True), _devices(), tmp_path)
         task = asyncio.create_task(c.run_async())
         last = time.perf_counter()
         while not task.done():
@@ -373,3 +388,23 @@ def test_verify_settings_may_change_on_resume(tmp_path):
                       verify_tolerance=1e-3, round_tolerance=0.1)
     s = Coordinator(changed, _devices(), tmp_path, resume_from=first.run_dir).run()
     assert s.rounds == 3 and s.stopped_by == "max_rounds"
+
+
+class DropsFirstTrain(SimDevice):
+    alive = True  # still connected after its drop (a network device's deadline miss), so it trains again
+
+
+def test_join_check_waits_for_a_result(tmp_path):                      # Review Focus 3
+    devs = [SimDevice("a", .05, 1e-3), DropsFirstTrain("b", .05, 1e-3, drop_rounds={1}, drop_phase="train")]
+    ev = _events(Coordinator(BASE, devs, tmp_path).run())
+    assert [e["device"] for e in ev if e["event"] == "dropped"] == ["b"]
+    assert sorted((e["device"], e["round"]) for e in _verifies(ev, "join")) == [("a", 1), ("b", 2)]
+
+
+def test_resume_checks_every_device_again(tmp_path):                 # Review Focus 2
+    first = Coordinator(replace(BASE, max_rounds=2, checkpoint_every=1), _devices(), tmp_path).run()
+    s = Coordinator(replace(BASE, max_rounds=3, checkpoint_every=1), _devices(), tmp_path, resume_from=first.run_dir).run()
+    ev = _events(s)
+    resumed = ev[next(i for i, e in enumerate(ev) if e["event"] == "run_resumed"):]
+    assert sorted((e["level"], e["device"], e["round"]) for e in resumed if e["event"] == "verify") == \
+        [("join", "a", 3), ("join", "b", 3)]
