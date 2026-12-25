@@ -178,13 +178,15 @@ def test_target_stop_discards_in_flight(tmp_path):
 
 
 def test_verification_per_job(tmp_path):
-    c, s, ev = run(replace(A, max_rounds=4), [dev("a"), dev("b")], tmp_path)
+    c, s, ev = run(replace(A, max_rounds=4, quick_checks=True), [dev("a"), dev("b")], tmp_path)
     verifies = of(ev, "verify")
-    quick = [e for e in verifies if e["level"] == "quick"]
-    assert sorted(e["job"] for e in quick) == sorted(e["job"] for e in of(ev, "result"))
-    assert sorted(e["device"] for e in verifies if e["level"] == "join") == ["a", "b"]
-    assert len([e for e in verifies if e["level"] == "periodic"]) == 2  # versions 2 and 4
-    assert all(e["ok"] for e in verifies)
+    applied = [j for a in of(ev, "apply") for j in a["jobs"]]
+    assert sorted(e["job"] for e in verifies) == sorted(j["job"] for j in applied)  # one check per applied job
+    first = {}
+    for j in applied:
+        first.setdefault(j["device"], j["job"])
+    assert {e["device"]: e["job"] for e in verifies if e["level"] == "join"} == first
+    assert "periodic" in {e["level"] for e in verifies} and all(e["ok"] for e in verifies)
 
 
 class Rejoiner(SimDevice):

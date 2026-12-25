@@ -4,9 +4,8 @@ import pytest
 import torch
 
 from host.coordinator.engine import build_run
-from host.coordinator.verify import _round, check, full_check, quick_check, verdict
+from host.coordinator.verify import _round, check, verdict
 from host.experiments.config import RunConfig, load_config
-from host.interp import run_chunk
 
 HYPER = {"lr": 0.1}
 
@@ -19,46 +18,6 @@ def setup():
 def _batch(s, start, rows):
     idx = s.train_idx[start:start + rows]
     return {"x": s.x[idx], "y": s.y[idx]}
-
-
-def test_quick_check_matches_m3(setup):
-    probe, first = _batch(setup, 0, 8), _batch(setup, 8, 8)
-    w, (probe_loss,) = run_chunk(setup.ir, setup.weights, probe, HYPER)
-    _, (first_loss,) = run_chunk(setup.ir, w, first, HYPER)
-    assert quick_check(setup.ir, setup.weights, probe, first, HYPER, probe_loss, first_loss) == 0.0
-
-
-def test_quick_check_catches_wrong_loss(setup):
-    probe, first = _batch(setup, 0, 8), _batch(setup, 8, 8)
-    w, (probe_loss,) = run_chunk(setup.ir, setup.weights, probe, HYPER)
-    _, (first_loss,) = run_chunk(setup.ir, w, first, HYPER)
-    assert quick_check(setup.ir, setup.weights, probe, first, HYPER, probe_loss + 0.01, first_loss) > 1e-3
-    assert quick_check(setup.ir, setup.weights, probe, first, HYPER, probe_loss, first_loss + 1e-3) > 1e-4
-
-
-def test_full_check_matches_and_catches(setup):
-    probe, chunk = _batch(setup, 0, 8), _batch(setup, 8, 24)
-    w, _ = run_chunk(setup.ir, setup.weights, probe, HYPER)
-    final, _ = run_chunk(setup.ir, w, chunk, HYPER)
-    assert full_check(setup.ir, setup.weights, probe, chunk, HYPER, final) == 0.0
-    # the share of the round's update the device got wrong: ||got - ref|| / ||ref - start||
-    over = {k: setup.weights[k] + 1.02 * (final[k] - setup.weights[k]) for k in final}  # 2% too far
-    assert full_check(setup.ir, setup.weights, probe, chunk, HYPER, over) == pytest.approx(0.02, rel=1e-3)
-    move = torch.stack([(final[k] - setup.weights[k]).double().norm() for k in final]).norm().item()
-    bad = {k: v.clone() for k, v in final.items()}
-    bad[next(iter(bad))].view(-1)[0] += 1e-2
-    assert full_check(setup.ir, setup.weights, probe, chunk, HYPER, bad) == pytest.approx(1e-2 / move, rel=1e-3)
-
-
-def test_full_check_of_a_float16_change(setup):
-    from host.transfer import sim_change, start_weights
-    start = start_weights(setup.weights)
-    probe, chunk = _batch(setup, 0, 8), _batch(setup, 8, 24)
-    w, _ = run_chunk(setup.ir, start, probe, HYPER)
-    trained, _ = run_chunk(setup.ir, w, chunk, HYPER)
-    sent = {k: start[k] + c for k, c in sim_change(trained, start).items()}  # what the host makes of the upload
-    assert full_check(setup.ir, start, probe, chunk, HYPER, sent, True) == 0.0  # M3's change rounded the same way
-    assert 0 < full_check(setup.ir, start, probe, chunk, HYPER, sent) < 1e-3  # float16's rounding alone
 
 
 def _trained(s, rows):
@@ -149,19 +108,34 @@ def test_verdict_nan():
 
 def test_config_verify_keys(tmp_path):
     p = tmp_path / "c.toml"
-    p.write_text("[rounds]\nverify_every = 0\nverify_tolerance = 2e-4\nround_tolerance = 0.1\n", encoding="utf-8")
-    cfg = load_config(p)
-    assert (cfg.verify_every, cfg.verify_tolerance, cfg.round_tolerance) == (0, 2e-4, 0.1)
-    assert (RunConfig().verify_every, RunConfig().verify_tolerance, RunConfig().round_tolerance) == (10, 1e-4, 0.05)
+    p.write_text("[rounds]\nverify_every = 3\nverify_steps = 8\nquick_checks = true\nverify_tolerance = 2e-4\n"
+                 "round_tolerance = 0.1\n", encoding="utf-8")
+    keys = lambda c: (c.verify_every, c.verify_steps, c.quick_checks, c.verify_tolerance, c.round_tolerance)  # noqa: E731
+    assert keys(load_config(p)) == (3, 8, True, 2e-4, 0.1)
+    assert keys(RunConfig()) == (0, 16, False, 1e-4, 0.05)
 
 
-def test_full_checks_use_the_round_tolerance(tmp_path, monkeypatch):
-    monkeypatch.setattr(engine, "full_check", lambda *a: 0.03)  # above verify_tolerance, below round_tolerance
-    ev = _events(Coordinator(BASE, _devices(), tmp_path / "a").run())
-    assert [(e["error"], e["ok"]) for e in _verifies(ev, "join")] == [(0.03, True)] * 2
-    ev = _events(Coordinator(replace(BASE, round_tolerance=0.02), _devices(), tmp_path / "b").run())
-    assert [e["ok"] for e in _verifies(ev, "join")] == [False] * 2
-    assert all(e["ok"] for e in _verifies(ev, "quick"))
+@pytest.mark.parametrize("line", ["verify_steps = 1", "verify_steps = true", "verify_steps = 2.5", "quick_checks = 1",
+                                  "verify_every = -1"])
+def test_bad_verify_settings_are_refused(tmp_path, line):
+    p = tmp_path / "c.toml"
+    p.write_text(f"[rounds]\n{line}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=line.split()[0] + " must be"):
+        load_config(p)
+
+
+def test_checks_use_both_tolerances(tmp_path):
+    devs = lambda: [RecordingDevice("a", .05, 1e-3), SimDevice("b", .05, 1e-3)]  # noqa: E731
+    cfg = replace(BASE, verify_steps=10_000, max_rounds=1)  # whole rounds: weights are compared too
+    ev = _events(Coordinator(cfg, devs(), tmp_path / "a").run())
+    assert all(e["ok"] and e["weights_error"] == 0.0 for e in _verifies(ev, "join"))
+    bad = devs()
+    bad[0].bad = True  # losses[0] is 0.01 off and one weight is 1.0 off
+    ev = _events(Coordinator(replace(cfg, verify_tolerance=1.0), bad, tmp_path / "b").run())
+    (e,) = [e for e in _verifies(ev, "join") if e["device"] == "a"]
+    assert e["ok"] is False and e["weights_error"] > 0.05 and "first_bad_step" not in e  # only the weights fail
+    ev = _events(Coordinator(replace(cfg, verify_tolerance=1.0, round_tolerance=1e6), bad, tmp_path / "c").run())
+    assert all(e["ok"] for e in _verifies(ev, "join"))
 
 
 # ---- the engine runs the three levels (sim devices train with M3, so their errors are exactly 0) ----
@@ -191,18 +165,35 @@ def _verifies(ev, level):
     return [e for e in ev if e["event"] == "verify" and e["level"] == level]
 
 
-def test_every_result_gets_a_quick_check(tmp_path):
-    ev = _events(Coordinator(BASE, _devices(), tmp_path).run())
-    quick = _verifies(ev, "quick")
-    assert len(quick) == 6
-    assert all(e["steps"] == 2 and e["error"] == 0.0 and e["ok"] for e in quick)
-    results = []
+def _checks(ev):
+    return [(e["round"], e["device"], e["level"], e["steps"]) for e in ev if e["event"] == "verify"]
+
+
+def _job_steps(ev):
+    """(round, device) -> the job's steps."""
+    out = {}
     for e in ev:
         if e["event"] == "round_start":
             rnd = e["round"]
-        elif e["event"] == "result":
-            results.append((rnd, e["device"]))
-    assert [(e["round"], e["device"]) for e in quick] == results
+        elif e["event"] == "job":
+            out[(rnd, e["device"])] = e["steps"]
+    return out
+
+
+def test_defaults_check_each_device_once(tmp_path):
+    ev = _events(Coordinator(BASE, _devices(), tmp_path).run())
+    steps = _job_steps(ev)
+    assert _checks(ev) == [(1, d, "join", min(16, 1 + steps[(1, d)])) for d in "ab"]
+    assert all(e["error"] == 0.0 and e["ok"] for e in ev if e["event"] == "verify")
+
+
+def test_quick_checks_every_round(tmp_path):
+    ev = _events(Coordinator(replace(BASE, quick_checks=True), _devices(), tmp_path).run())
+    checks = _checks(ev)
+    assert [c[:3] for c in checks] == [(1, "a", "join"), (1, "b", "join"), (2, "a", "quick"), (2, "b", "quick"),
+                                       (3, "a", "quick"), (3, "b", "quick")]
+    assert all(c[3] == 2 for c in checks if c[2] == "quick")
+    assert all(e["error"] == 0.0 and e["ok"] for e in ev if e["event"] == "verify")
 
 
 class JoinTrigger(SimDevice):                            # in round 1, device "c" joins (it trains from round 2)
@@ -219,22 +210,25 @@ def test_join_check_once_per_device(tmp_path):
     c = Coordinator(BASE, [a, SimDevice("b", .05, 1e-3)], tmp_path)
     a.coordinator = c
     ev = _events(c.run())
-    joins = _verifies(ev, "join")
-    assert sorted((e["device"], e["round"]) for e in joins) == [("a", 1), ("b", 1), ("c", 2)]
-    steps = {}
-    for e in ev:
-        if e["event"] == "round_start":
-            rnd = e["round"]
-        elif e["event"] == "job":
-            steps[(rnd, e["device"])] = e["steps"]
-    assert all(e["steps"] == 1 + steps[(e["round"], e["device"])] and e["ok"] for e in joins)
+    assert [(r, d, level) for r, d, level, _ in _checks(ev)] == [(1, "a", "join"), (1, "b", "join"), (2, "c", "join")]
 
 
 def test_periodic_rotates(tmp_path):
-    ev = _events(Coordinator(replace(BASE, verify_every=2, max_rounds=4), _devices(), tmp_path / "on").run())
+    cfg = replace(BASE, verify_every=2, max_rounds=4)
+    ev = _events(Coordinator(cfg, _devices(), tmp_path / "on").run())
     assert [(e["round"], e["device"]) for e in _verifies(ev, "periodic")] == [(2, "b"), (4, "a")]
-    ev = _events(Coordinator(replace(BASE, verify_every=0, max_rounds=4), _devices(), tmp_path / "off").run())
-    assert _verifies(ev, "periodic") == []
+    ev = _events(Coordinator(replace(cfg, quick_checks=True), _devices(), tmp_path / "both").run())
+    checks = _checks(ev)
+    assert len(checks) == 8 and len({c[:2] for c in checks}) == 8  # one check per device per round
+    assert [c[:3] for c in checks if c[0] == 2] == [(2, "a", "quick"), (2, "b", "periodic")]
+    assert all(c[3] == min(16, 1 + _job_steps(ev)[c[:2]]) for c in checks if c[2] == "periodic")
+
+
+def test_check_settings_may_change_on_resume(tmp_path):  # Review Focus 5: a run folder from when verify_every was 10
+    part = Coordinator(replace(BASE, verify_every=10, max_rounds=2), _devices(), tmp_path).run()
+    cfg = replace(BASE, verify_every=0, verify_steps=4, quick_checks=True, verify_tolerance=1e-3, round_tolerance=0.1)
+    s = Coordinator(cfg, _devices(), tmp_path, resume_from=part.run_dir).run()
+    assert s.rounds == 3 and _checks(_events(s))[-2:] == [(3, "a", "join", 4), (3, "b", "join", 4)]
 
 
 class RecordingDevice(SimDevice):                        # keeps what it sent; `bad` corrupts its GPU results
@@ -260,35 +254,34 @@ def test_wrong_gpu_is_flagged_not_dropped(tmp_path):
     s = c.run()
     ev = _events(s)
     assert s.rounds == 3 and not [e for e in ev if e["event"] == "dropped"]
-    flags = {(e["level"], e["device"], e["ok"]) for e in ev if e["event"] == "verify" and e["round"] == 1}
-    assert flags == {("quick", "a", True), ("join", "a", True), ("quick", "b", False), ("join", "b", False)}
+    flags = {(e["level"], e["device"], e["ok"], e.get("first_bad_step")) for e in ev if e["event"] == "verify"}
+    assert flags == {("join", "a", True, None), ("join", "b", False, 1)}  # step 1: the job's first
     expected = FedAvg().combine(start, [Result(d.device_id, d.sent[1].weights, d.sent[1].samples,
                                                              d.sent[1].losses) for d in (good, bad)])
     got = decode_tensor_set((s.run_dir / "checkpoints" / "round-00001.wgts").read_bytes())
     assert all(torch.equal(got[k], expected[k]) for k in expected)   # the bad update was still averaged
 
 
-def _slow_full_check(monkeypatch, seconds=1.0):
-    real = engine.full_check
+def _slow_check(monkeypatch, seconds=1.0):
+    real = engine.check
 
     def slow(*a):
         time.sleep(seconds)
         return real(*a)
 
-    monkeypatch.setattr(engine, "full_check", slow)
+    monkeypatch.setattr(engine, "check", slow)
 
 
-def test_slow_full_check_does_not_hold_rounds(tmp_path, monkeypatch):   # Review Focus 1 + 2
-    _slow_full_check(monkeypatch)
-    ev = _events(Coordinator(BASE, _devices(), tmp_path).run())
-    first_join = next(e for e in ev if e["event"] == "verify" and e["level"] == "join")
-    assert all(e["t"] < first_join["t"] for e in ev if e["event"] == "eval")
-    assert ev[-1]["event"] == "run_end"
-    assert len(_verifies(ev, "join")) == 2
+def test_slow_check_does_not_hold_rounds(tmp_path, monkeypatch):
+    _slow_check(monkeypatch)
+    ev = _events(Coordinator(replace(BASE, quick_checks=True), _devices(), tmp_path).run())
+    kinds = [e["event"] for e in ev]
+    assert max(i for i, k in enumerate(kinds) if k == "round_start") < kinds.index("verify")
+    assert kinds[-1] == "run_end" and kinds.count("verify") == 6
 
 
 def test_force_stop_with_pending_check(tmp_path, monkeypatch):          # Review Focus 2
-    _slow_full_check(monkeypatch, 0.5)
+    _slow_check(monkeypatch, 0.5)
     errors = []
 
     async def main():
@@ -316,32 +309,21 @@ def test_rel_err_keeps_nan_from_any_tensor():                   # final review I
     assert verdict(err, 1e-4) == (None, False)
 
 
-def test_crashing_full_check_is_logged_not_fatal(tmp_path, monkeypatch):   # final review: a check must not end the run
+def test_crashing_check_is_logged_not_fatal(tmp_path, monkeypatch):   # final review: a check must not end the run
     def boom(*a):
         raise RuntimeError("M3 failed")
 
-    monkeypatch.setattr(engine, "full_check", boom)
+    monkeypatch.setattr(engine, "check", boom)
     s = Coordinator(BASE, _devices(), tmp_path).run()
     ev = _events(s)
     assert s.rounds == 3 and ev[-1]["event"] == "run_end"
     assert [(e["error"], e["ok"]) for e in _verifies(ev, "join")] == [(None, False), (None, False)]
 
 
-def test_crashing_quick_check_is_logged_not_fatal(tmp_path, monkeypatch):  # final review Critical 1 (host out of memory)
-    def boom(*a):
-        raise RuntimeError("not enough memory")
-
-    monkeypatch.setattr(engine, "quick_check", boom)
-    s = Coordinator(BASE, _devices(), tmp_path).run()
-    ev = _events(s)
-    assert s.rounds == 3 and ev[-1]["event"] == "run_end"
-    assert {(e["error"], e["ok"]) for e in _verifies(ev, "quick")} == {(None, False)}
-
-
 def test_host_cpu_work_does_not_block_the_event_loop(tmp_path, monkeypatch):  # final review Important 2
     slow = lambda f: lambda *a: (time.sleep(0.4), f(*a))[1]  # noqa: E731
     monkeypatch.setattr(engine, "evaluate", slow(engine.evaluate))
-    monkeypatch.setattr(engine, "quick_check", slow(engine.quick_check))
+    monkeypatch.setattr(engine, "check", slow(engine.check))
     gaps = []
 
     async def main():

@@ -35,7 +35,7 @@ def test_runs_rounds_and_logs(tmp_path):
     kinds = Counter(e["event"] for e in events(s))
     assert 1 <= kinds.pop("best") <= 4  # round 0, then each round that improved
     assert kinds == {"run_start": 1, "round_start": 3, "eval": 3, "probe": 6, "job": 6, "result": 6,
-                     "checkpoint": 2, "verify": 8, "run_end": 1}  # verify: 6 quick + 2 join
+                     "checkpoint": 2, "verify": 2, "run_end": 1}  # verify: each device's join check
     assert (s.run_dir / "checkpoints" / "round-00002.wgts").exists()
     assert (s.run_dir / "checkpoints" / "round-00003.wgts").exists()
 
@@ -380,7 +380,8 @@ def test_fedopt_compare_per_round_is_exact(tmp_path):
     assert compare(s.run_dir)["per_round"] == {"1": 0.0, "2": 0.0, "3": 0.0}
 
 
-COSINE = replace(BASE, max_rounds=4, lr=0.1, lr_schedule="cosine", lr_min=0.01, lr_warmup=1, verify_every=1)
+COSINE = replace(BASE, max_rounds=4, lr=0.1, lr_schedule="cosine", lr_min=0.01, lr_warmup=1, verify_every=1,
+                 quick_checks=True)
 
 
 def test_cosine_lr_reaches_devices_checks_and_replay(tmp_path):
@@ -578,7 +579,7 @@ def test_build_run_checks_the_held_out_fractions():  # a config built in code sk
 
 
 DROP = RunConfig(name="d", model="gpt-tiny", optimizer="adamw", lr=1e-3, dropout=0.2, max_rounds=3, verify_every=1,
-                 target_seconds=0.3, min_devices=2, test_fraction=0.1)
+                 quick_checks=True, target_seconds=0.3, min_devices=2, test_fraction=0.1)
 
 
 def test_dropout_run_checks_and_replays(tmp_path):                         # Review Focus 3
