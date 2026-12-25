@@ -238,3 +238,6 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   measurable round-time cost on the Mac + PC LAN. Off in every config until the iPhone's gzip time is measured
   (docs/benchmarks.md "Lossless coding of float16 transfers"). The `nanogpt-char` full-check failures turned out to
   be float noise amplified by an early loss spike, not a GPU fault (docs/issues.md, "Live verification").
+- [x] Checks and evaluation off the round (2026-12-25): each device is checked once when it joins (its first 16 steps'
+  losses against M3; `verify_steps`, `verify_every`, `quick_checks`), in the background, and sync rounds are evaluated while
+  the next one trains, so a target stops a run one round late. Not yet measured on the LAN (docs/issues.md, M7).

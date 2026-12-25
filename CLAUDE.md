@@ -36,6 +36,9 @@ training windows, last 10% of the text held out); Baby GPT's best is ~1.50 test 
 `[data] val_fraction` (a validation set that picks the best round, kept as `checkpoints/best.json` and used by
 `sample`; `--final` for the last) and `[rounds] patience` (stop after N rounds without a better validation loss).
 Variants and `compare` take `key=value` overrides (`lan_series --variants "sync,target_seconds=15"`, `compare --set`).
+Host work off the round: each device is checked against M3 once, when it joins (`[rounds] verify_steps = 16`; `verify_every = K`
+and `quick_checks = true` check more), in the background, and a sync round is evaluated while the next one trains, so
+targets and `patience` stop a run one round late. LAN round times with this are still to be measured.
 Next: a bigger model (`nanogpt-char` over the LAN).
 Each step is planned in `docs/superpowers/plans/`, built test-first, reviewed, then tested on the Mac.
 **Adding a new feature** (a kernel change, a new option, anything beyond a one-file fix): once the design is approved,

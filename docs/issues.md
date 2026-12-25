@@ -72,26 +72,18 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   jobs) made it 3x slower to 1.6, from rounds waiting out the 15 s deadline. FedNova and keeping optimizer state didn't
   help (future.md). Open: leave out or down-weight devices much slower than the fastest, or that keep missing
   deadlines, and/or a shorter deadline (simulate first); check on the LAN that the iPhone hurts sync.
-- Evaluation, averaging and checkpoints run on the server's event loop. Fine for the spiral MLP; for bigger models
+- Averaging and checkpoints run on the server's event loop (evaluation runs off it). Fine for the spiral MLP; for bigger models
   move them off the loop, or the 5 s heartbeat could miss while the host is busy. Best-round weights are written
   there too, on every improvement (nearly every early round): 3.3 MB for Baby GPT, 43 MB for `nanogpt-char`.
 - Measure on real hardware: how much do fast devices idle waiting for the slowest probe each round?
-- **Full verification checks cost CPU time:** M3 takes 0.26 ms per spiral step on the PC (about 6 s for a 24k-step
-  chunk, three times a 2 s round). They run on one worker thread, so with bigger models (MNIST CNN) or many devices
-  they can fall behind. Options then: parallel workers, checking a sample of steps, or a larger K.
-  Measured errors (research data), LAN run 2026-11-08, 12 rounds, all checks passed: quick checks max 1.2e-6 on the
-  RTX 5080 and 1.8e-7 on the Apple M4; join checks (3 and 37 steps) 2.4e-7 and 1.1e-7; a periodic full check of
-  10,637 steps on the M4: 8.8e-6. Well inside the 1e-4 tolerance.
-- **Join checks on big models take minutes.** M3 runs a `nanogpt-char` step (batch 64, AdamW) in ~3 s at 4.5 GB
-  peak on the PC, after freeing values past their last reader (2026-11-10; 7.4 GB → 1.7 GB at batch 16). A device's
-  first 30 s GPU round is ~150 steps, so its join check takes ~8 minutes in the background, and stopping a run waits
-  for queued checks. Join checks are decided as always on; options when this bites: check the probe plus the first
-  K steps, or let a config turn join checks off. Quick checks and evaluation now run off the event loop.
-- **Host work after the uploads is ~40% of a `nanogpt-char` round** (2026-11-16, LAN A/B, docs/benchmarks.md
-  "Lossless coding of float16 transfers"): with 30 s rounds a round takes ~55 s; ~22 s of it comes after the last
-  upload, as each device's quick check (6.6-8.3 s) runs after the previous one's, then evaluation (~6.3 s). The host
-  was the Mac, which was also training. Open: run the quick checks in parallel or as each upload lands (not after
-  the round's last), evaluate while the next round trains, or check a sample of devices per round.
+- **Checks cost CPU time in the background** (since 2026-12-25 no round waits for them): M3 runs a `nanogpt-char` step in
+  ~3 s on the PC, so a join check (16 steps) takes about 1 min per device, and stopping a run waits for queued checks. With
+  `quick_checks` or a small `verify_every` on a big model or many devices, checks can fall behind; the queue has no limit
+  and holds each round's start weights. Options then: more workers, or skipping checks when the queue is long.
+- **Measure rounds with checks and evaluation in the background** (built 2026-12-25). Before (2026-11-16, LAN A/B,
+  docs/benchmarks.md "Lossless coding of float16 transfers") a `nanogpt-char` round took ~55 s, ~22 s of it host work after
+  the last upload; ~34 s is expected now. Open: the real figure; whether the host's CPU work slows the GPU steps of a device
+  that runs on the host itself; and whether evaluation stays shorter than a round while a check runs next to it.
 - **Sizing: first rounds.** A device's first chunk is now sized from the probe's GPU time (assumptions.md, sizing
   model), so chunks should be full size by about round 3 (PoC criterion 3 says "from round 2"; the growth cap holds
   round 2 back on purpose). Not yet confirmed on a LAN run. Still open: a device that stalls and comes back is
@@ -130,9 +122,9 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   in the other, 3.72 on the device) and 0.146 at step 30, 0.342 at 40, 0.492 at 55. Before the spike the device's
   losses agree with M3's to ~1e-5. lr 1e-3 with no warmup is unstable this early, so any float difference is
   amplified. Baby GPT's long-job failures are probably the same thing (not yet shown).
-  Open: a full check that still means something here, e.g. compare the losses over the steps before M3's own
-  nudged replay leaves the exact one, or check the first K steps of a long job; and an lr warm-up, which might also
-  avoid the spike (nanoGPT warms up over 100 steps).
+  **Changed 2026-12-25:** checks now compare the losses of the first 16 steps, before that horizon, so the long-job
+  failures above can't happen any more (nor would a rare fault late in a long job be seen). To confirm on the LAN: every
+  join check passes on `nanogpt-char`. Open: an lr warm-up, which might avoid the spike (nanoGPT warms up over 100 steps).
 
 - **The iPhone trained on wrong matmuls while it ran `reg8`** (2026-11-11, closed): every live check of the phone
   failed (errors 0.067-1.06) from the robust matmul choice on, because reg8 raced on WebKit. Fixed in

@@ -257,8 +257,8 @@ host → A, B   probe{round 12}            A, B fetch weights + probe batch, run
 A → host      probe_result{gpu_ms 3}     host: A fast  → chunk 320 rows (40 steps)
 B → host      probe_result{gpu_ms 19}    host: B slow  → chunk  64 rows ( 8 steps)
 host → A, B   job{...}                   fetch chunk parts (next while training current), POST /upload/12
-A, B → host   result{...}                host waits for both, averages in device-ID order, evaluates, logs
-host → A, B   probe{round 13} ...
+A, B → host   result{...}                host waits for both, averages in device-ID order, logs
+host → A, B   probe{round 13} ...        the host evaluates round 12's weights while round 13 trains
 ```
 
 **Out of memory on the device (protocol 3).** If a `probe` fails with an allocation error while fetching or decoding

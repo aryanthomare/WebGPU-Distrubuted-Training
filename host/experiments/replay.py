@@ -158,7 +158,7 @@ def compare(run_dir: Path) -> dict:
     - max_rel_err: the whole run up to its latest checkpoint, max |run - replay| / (1 + |replay|) (float differences
       compound over rounds);
     - per_round: each round replayed alone from the run's own weights before it (needs both checkpoints), as
-      ||run - replay|| / ||replay - start||, the measure full checks use."""
+      ||run - replay|| / ||replay - start||, the measure checks use for weights."""
     from host.encoding import decode_tensor_set
     ckpts = {int(f.stem.split("-")[1]): f for f in (Path(run_dir) / "checkpoints").glob("round-*.wgts")}
     load = lambda r: decode_tensor_set(ckpts[r].read_bytes())

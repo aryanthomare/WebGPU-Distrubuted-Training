@@ -122,28 +122,33 @@ When an assumption gets confirmed or overturned, move or edit it here.
 - **Average after collecting everything:** the host waits for all results of the round, then averages them
   in a fixed order (sorted by device ID), never as a running sum as they arrive, so arrival order can't change the result.
   "All" means every device still in the round; the round deadline and dropoff rules still apply.
-- **Evaluation:** after every round the host loads the global weights into the real `nn.Module` and scores it
+- **Evaluation:** after every round (since 2026-12-25 in the background, while the next round trains; one at a time) the
+  host loads the global weights into the real `nn.Module` and scores it
   with PyTorch on a held-out test set (never sent out for training). This feeds the target-accuracy stop condition,
   M11 logs and the dashboard, and doubles as an independent check of the browser-trained weights.
   The dataset has a fixed train/test split by seed (e.g. 80/20); only the training part enters the sample pool.
   Host-side evaluation doesn't break "no CPU training", which is about devices.
-- **Live verification (M3).** The graph itself is proven by M3; these checks test the GPU *execution* (our kernels
-  and runtime on each device's hardware/driver). Three levels:
-  1. **Quick check, every device, every round:** M3 redoes the probe step and the first chunk step (2 steps) and
-     compares the probe loss and `losses[0]` from `result`. The probe loss checks the forward pass; chunk step 1's
-     loss depends on the probe's backprop + update, so it checks those. Needs no extra data from the device.
-  2. **Full check when a device first joins:** M3 replays that device's whole first round (probe + all N steps)
-     and compares final weights, proving that GPU runs later steps correctly (batch feeder, weight hand-off).
-  3. **Occasional full check:** one device, rotating, every **K = 10** rounds (run config; can be turned off),
-     to catch rare problems such as race conditions in kernels.
-  - Replaces the earlier "full check of one device every round".
-  - **Tolerance:** quick checks (losses): max |gpu − ref| ≤ 1e-4 × (1 + |ref|) (`verify_tolerance`). Full checks
-    (levels 2 and 3, a whole round's weights) measure the share of the round's update the device got wrong, over all
-    weights at once: ‖gpu − ref‖ / ‖ref − start‖ ≤ `round_tolerance` (user's choice, 2026-11-10, "option A"; replaces
-    the element-wise form for full checks). Why: AdamW and Muon turn float differences into weight differences that grow
-    with the steps, so element-wise errors of the same GPU code varied from 6e-7 to 2.9e-3 over ~100–170 steps; a
-    measure relative to how far the round moved stays meaningful for any optimizer and chunk length. The actual error
-    is logged every time in M11. `replay`'s `per_round` uses the same measure.
+  - **A target stops a sync run one round late** (user confirmed 2026-12-25, spec
+    docs/superpowers/specs/2026-12-25-background-evaluation-design.md): `target_loss`, `target_accuracy` and `patience`
+    are read from round r's evaluation at the end of round r + 1, which is kept, evaluated and checkpointed. Not late: a
+    run's last round, a run about to pause for devices, and simulated runs in virtual time. Async mode still evaluates
+    before the device that triggered an update gets its next job.
+- **Live verification (M3; policy approved 2026-11-16, spec
+  docs/superpowers/specs/2026-11-16-verification-on-join-design.md; replaces the 2026-11-10 policy of a quick check of
+  every device every round and full checks on join and every 10 rounds).** The graph itself is proven by M3; these checks
+  test the GPU *execution* (our kernels and runtime on each device's hardware/driver). M3 redoes the first steps of a
+  device's round, the probe included, and compares each step's loss with the device's. Needs no extra data from the device.
+  1. **On join (always on):** every device's first round in the run, its first `verify_steps` = 16 steps.
+  2. **Periodic (off by default):** one device, rotating, every `verify_every` rounds, as many steps.
+  3. **Every device every round (off by default):** `quick_checks = true`, 2 steps.
+  - Checks run in the background, one at a time; no round waits for one. Why only the first steps: on a chaotic model
+    (`nanogpt-char`) float noise makes even M3 against M3 differ after ~25 steps, while a wrong kernel shows at once.
+  - **Tolerance:** losses: max |gpu − ref| ≤ 1e-4 × (1 + |ref|) (`verify_tolerance`). When the whole round fits in the
+    checked steps, its final weights are compared too, as the share of the round's update the device got wrong:
+    ‖gpu − ref‖ / ‖ref − start‖ ≤ `round_tolerance` (user's choice, 2026-11-10). Why relative to the update: AdamW and Muon
+    turn float differences into weight differences that grow with the steps, so element-wise errors of the same GPU code
+    varied from 6e-7 to 2.9e-3 over ~100–170 steps. The actual error is logged every time in M11. `replay`'s `per_round`
+    uses the same measure.
   - **On failure:** flag it in the log and on the dashboard, keep training, drop nothing (most likely a kernel bug).
     Excluding a failed device's update could become a config option later.
 - **Device report and identity (M8):**
@@ -470,28 +475,31 @@ When an assumption gets confirmed or overturned, move or edit it here.
 - **A download that fails twice is reported as `hash_mismatch`** (protocol.md has no separate download-failure code;
   the host's response is the same: drop the device from the round).
 - **The GPU-vs-M3 check in the end-to-end test is per round:** each round is replayed alone from the run's own weights
-  before it and compared with the full-check measure and `round_tolerance` (0.05). Over a whole run the float
+  before it and compared by the share of the round's update that differs, against `round_tolerance` (0.05). Over a whole run the float
   differences compound (element-wise, RTX 5080, 5 rounds: 8e-5 to 1.25e-4 across runs, against 1.5e-5 to 3.5e-5 per
   round); that figure (`max_rel_err`, still element-wise) is logged as research data. `python -m host.experiments.replay RUN_DIR` prints both.
 - **Dashboards also get per-step `losses` summarized** (`n_losses`, `last_loss`), by the same reasoning as the
   sample lists: 26k numbers per device per round on the LAN. The run log keeps them (in binary files since 5e).
-- **Live verification, build choices (5b):**
-  - Event: `verify` `{round, device, level: quick|join|periodic, steps, error, ok}`. `round` is the round whose work
-    was checked (a full check can finish during a later round). `error` is `null` when not finite, and then `ok` is false.
-  - Config: `verify_every` (K, default 10, 0 = off), `verify_tolerance` (1e-4, quick checks) and `round_tolerance`
-    (full checks) in `[rounds]`; levels 1 and 2 are always on.
+- **Live verification, build choices (5b, rewritten 2026-12-25):**
+  - Event: `verify` `{round, device, level: join|periodic|quick, steps, error, ok}`, plus `weights_error` when weights were
+    compared and `first_bad_step` (0 = the probe) when a loss was wrong. `round` is the round whose work was checked (a
+    check can finish during a later round). `error` and `weights_error` are `null` when not finite, and then `ok` is false.
+  - Config, in `[rounds]`: `verify_steps` (16), `verify_every` (0 = off), `quick_checks` (false), `verify_tolerance` (1e-4),
+    `round_tolerance`. They may differ on resume.
+  - A device picked by several rules is checked once per round, as the first of join, periodic, quick.
+  - Async mode applies the rules to the results of each update, so a job discarded at the end of a run isn't checked.
 - **`round_tolerance` = 0.05 (5% of the round's update)**, measured on the RTX 5080 with a 2-layer GPT and AdamW
   (configs/gpt-e2e.toml, ~75–165 steps per round): GPU vs M3 was 8e-6 to 1.6e-2 across runs; SGD on the spiral
   4e-6 to 7e-5. Real mistakes on the same rounds (M3 against M3 with lr ×1.02, beta1 0.89, beta2 0.995, no weight
   decay, eps 1e-6) scored 0.10 to 0.45: Adam magnifies those too. Longer rounds may need it raised; watch the logged
   errors on the LAN runs.
   - "First joins" = the first round a device ID trains in this run. A resumed run checks every device again.
-  - Level 3 picks `sorted(devices with a result)[(round // K) % n]` in rounds divisible by K; a device that already
+  - The periodic check picks `sorted(devices with a result)[(round // K) % n]` in rounds divisible by K; a device that already
     gets a join check that round isn't checked twice.
-  - Quick checks run inline (2 M3 steps). Full checks run on one worker thread off the event loop, one at a time.
-    A normal stop waits for queued checks before `run_end`; a force stop drops them.
-  - The dashboard shows the latest check and a count of failed ones per device. Its feed shows full checks and failed
-    quick checks (a passing quick check for every device every round would drown it).
+  - Checks run on one worker thread off the event loop, one at a time. A normal stop waits for queued checks before
+    `run_end`; a force stop drops them.
+  - The dashboard shows the latest check and a count of failed ones per device. Its feed shows every check except passing
+    `quick` ones (one for every device every round would drown it).
 - **Restart, build choices (5c):**
   - The run loop lives in `host/coordinator/runs.py` (`run_until_quit`); `host.serve` drives it. `Server.attach(c)`
     switches the server to the next run: its log and state feed the dashboards, connected devices join it, every
