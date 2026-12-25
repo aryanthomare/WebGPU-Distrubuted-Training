@@ -1,13 +1,17 @@
 import asyncio
 import json
+import threading
+import time
 from collections import Counter
 from dataclasses import replace
 
 import pytest
 import torch
 
+from host.coordinator import engine
 from host.coordinator.engine import Coordinator, better, build_run, decision
 from host.coordinator.sim import SimDevice
+from host.coordinator.simclock import run_virtual
 from host.encoding import decode_tensor_set
 from host.experiments.runlog import RunLog, load_samples
 from host.experiments.config import RunConfig
@@ -104,7 +108,7 @@ class StoppingDevice(SimDevice):
 
 def test_target_accuracy_and_stop(tmp_path):
     s = Coordinator(replace(BASE, target_accuracy=0.01), devices(), tmp_path / "t").run()
-    assert s.stopped_by == "target_accuracy" and s.rounds == 1
+    assert s.stopped_by == "target_accuracy" and s.rounds == 2  # met in round 1, read while round 2 trains
     stopper = StoppingDevice("a", 0.05, 1e-3)
     c = Coordinator(replace(BASE, max_rounds=10), [stopper, SimDevice("b", 0.05, 1e-3)], tmp_path / "s")
     stopper.coordinator = c
@@ -477,7 +481,6 @@ def test_eval_events_carry_validation_metrics(tmp_path):
 
 
 def test_targets_read_the_validation_set(tmp_path, monkeypatch):
-    import host.coordinator.engine as engine
     real = engine.evaluate
 
     def fake(model, loss_fn, weights, x, y):  # the validation set is the smaller one at 0.1 vs 0.2
@@ -487,7 +490,7 @@ def test_targets_read_the_validation_set(tmp_path, monkeypatch):
     n_val = len(build_run(cfg).val_idx)
     monkeypatch.setattr(engine, "evaluate", fake)
     s = Coordinator(cfg, devices(), tmp_path / "t").run()
-    assert s.stopped_by == "target_accuracy" and s.rounds == 1 and s.accuracy == 0.0
+    assert s.stopped_by == "target_accuracy" and s.rounds == 2 and s.accuracy == 0.0
 
 
 def test_better_ignores_nan():
@@ -496,7 +499,8 @@ def test_better_ignores_nan():
     assert not better(nan, 0.5) and not better(nan, None) and not better(0.5, 0.5)
 
 
-def test_best_tracks_the_lowest_validation_loss(tmp_path):
+def test_best_tracks_the_lowest_validation_loss(tmp_path, monkeypatch):
+    slow_evaluation(monkeypatch, 0.05)  # the next round's weights exist by the time a round's best is written
     cfg = replace(BASE, val_fraction=0.2, max_rounds=6, checkpoint_every=1)
     s = Coordinator(cfg, devices(), tmp_path / "b").run()
     ev = events(s)
@@ -529,7 +533,6 @@ def test_resume_keeps_the_best_so_far(tmp_path):
 
 
 def test_resume_from_a_checkpoint_older_than_the_best(tmp_path, monkeypatch):  # Review Focus 1
-    import host.coordinator.engine as engine
     cfg = replace(BASE, val_fraction=0.1, checkpoint_every=2, max_rounds=3, timing_override=True)
     n_val, val_losses = len(build_run(cfg).val_idx), iter([4.0, 3.0, 2.0, 1.0])  # rounds 0..3: best at round 3
 
@@ -544,14 +547,13 @@ def test_resume_from_a_checkpoint_older_than_the_best(tmp_path, monkeypatch):  #
     r = Coordinator(replace(cfg, max_rounds=10, patience=2), devices(), tmp_path / "c", resume_from=s.run_dir).run()
     ev = events(r)
     resumed = next(i for i, e in enumerate(ev) if e["event"] == "run_resumed")
-    assert (r.stopped_by, r.rounds, r.best_round) == ("patience", 5, 3)  # counted from round 3, not from round 2
+    assert (r.stopped_by, r.rounds, r.best_round) == ("patience", 6, 3)  # counted from round 3, not from round 2; read a round late
     assert not [e for e in ev[resumed:] if e["event"] == "best"] and RunLog.read_best(r.run_dir)[0] == 3
 
 
 # a constant loss, so no round beats round 0. lr = 0 is not enough: FedAvg sums w * n_i / total, which changes the
 # last bits of the weights unless the devices trained equal sample counts.
 def flat(monkeypatch):
-    import host.coordinator.engine as engine
     monkeypatch.setattr(engine, "evaluate", lambda *a: {"loss": 1.0, "accuracy": 0.5})
 
 
@@ -559,7 +561,7 @@ def test_patience_stops_after_rounds_without_improvement(tmp_path, monkeypatch):
     flat(monkeypatch)
     cfg = replace(BASE, val_fraction=0.2, patience=2, max_rounds=10)
     s = Coordinator(cfg, devices(), tmp_path / "p").run()
-    assert (s.stopped_by, s.rounds, s.best_round) == ("patience", 2, 0)
+    assert (s.stopped_by, s.rounds, s.best_round) == ("patience", 3, 0)  # two rounds without a better one, read a round late
     off = Coordinator(replace(cfg, patience=0, max_rounds=4), devices(), tmp_path / "o").run()
     assert (off.stopped_by, off.rounds) == ("max_rounds", 4)
 
@@ -569,7 +571,7 @@ def test_resume_may_change_patience(tmp_path, monkeypatch):
     cfg = replace(BASE, checkpoint_every=1, max_rounds=2)
     s = Coordinator(cfg, devices(), tmp_path / "r").run()
     r = Coordinator(replace(cfg, max_rounds=10, patience=3), devices(), tmp_path / "r", resume_from=s.run_dir).run()
-    assert (r.stopped_by, r.rounds) == ("patience", 3)
+    assert (r.stopped_by, r.rounds) == ("patience", 4)
 
 
 def test_build_run_checks_the_held_out_fractions():  # a config built in code skips load_config's check
@@ -646,7 +648,6 @@ def test_resume_refuses_a_changed_weights_setting(tmp_path, was, now):  # Review
 
 
 def test_weights_too_big_for_float16_are_refused(tmp_path, monkeypatch):
-    import host.coordinator.engine as engine
     real = engine.build_run
 
     def big(cfg):
@@ -657,3 +658,106 @@ def test_weights_too_big_for_float16_are_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(engine, "build_run", big)
     with pytest.raises(ValueError, match="float16"):
         Coordinator(F16, devices(), tmp_path)
+
+
+# ---- evaluation while the next round trains (docs/superpowers/specs/2026-12-25-background-evaluation-design.md) ----
+def slow_evaluation(monkeypatch, seconds, running=None):
+    """engine.evaluate takes `seconds` more; running: a list that gets the number of evaluations at once."""
+    real, lock, now = engine.evaluate, threading.Lock(), [0]
+
+    def slow(*a):
+        with lock:
+            now[0] += 1
+            if running is not None:
+                running.append(now[0])
+        time.sleep(seconds)
+        try:
+            return real(*a)
+        finally:
+            with lock:
+                now[0] -= 1
+    monkeypatch.setattr(engine, "evaluate", slow)
+
+
+def test_next_round_does_not_wait_for_evaluation(tmp_path, monkeypatch):
+    slow_evaluation(monkeypatch, 0.3)
+    s = Coordinator(BASE, devices(), tmp_path).run()
+    order = [(e["event"], e["round"]) for e in events(s) if e["event"] in ("round_start", "eval", "run_end")]
+    assert order.index(("round_start", 2)) < order.index(("eval", 1))
+    assert [r for k, r in order if k == "eval"] == [1, 2, 3] and order[-1] == ("run_end", 3)
+    last = [e for e in events(s) if e["event"] == "eval"][-1]
+    assert events(s)[-1]["loss"] == last["loss"] == s.loss
+
+
+def test_slow_evaluations_stay_in_order(tmp_path, monkeypatch):            # Review Focus 3
+    running = []
+    slow_evaluation(monkeypatch, 0.2, running)
+    s = Coordinator(replace(BASE, max_rounds=5), devices(), tmp_path).run()
+    assert max(running) == 1 and [e["round"] for e in events(s) if e["event"] == "eval"] == [1, 2, 3, 4, 5]
+
+
+def test_target_stops_one_round_later(tmp_path):
+    s = Coordinator(replace(BASE, max_rounds=10, target_accuracy=0.01, checkpoint_every=10), devices(), tmp_path).run()
+    assert (s.stopped_by, s.rounds) == ("target_accuracy", 2)
+    ev = events(s)
+    assert [e["round"] for e in ev if e["event"] == "eval"] == [1, 2] and ev[-1]["round"] == 2
+    assert RunLog.read_latest_checkpoint(s.run_dir)[0] == 2                 # the round after is kept
+
+
+def test_target_met_on_the_last_round(tmp_path):                            # Review Focus 4
+    s = Coordinator(replace(BASE, max_rounds=1, target_accuracy=0.01), devices(), tmp_path).run()
+    assert (s.stopped_by, s.rounds) == ("target_accuracy", 1)
+
+
+def test_target_met_before_a_pause_ends_the_run(tmp_path, monkeypatch):     # Review Focus 1
+    slow_evaluation(monkeypatch, 0.2)
+    devs = [SimDevice("a", 0.05, 1e-3), SimDevice("b", 0.05, 1e-3, drop_rounds={1})]
+    c = Coordinator(replace(BASE, target_accuracy=0.01), devs, tmp_path, wait_for_devices=True)
+
+    async def main():
+        return await asyncio.wait_for(c.run_async(), 10)
+
+    s = asyncio.run(main())
+    assert (s.stopped_by, s.rounds) == ("target_accuracy", 1)
+    assert not [e for e in events(s) if e["event"] == "paused"]
+
+
+def test_force_stop_drops_the_running_evaluation(tmp_path, monkeypatch):    # Review Focus 2
+    slow_evaluation(monkeypatch, 0.5)
+    errors = []
+
+    async def main():
+        asyncio.get_running_loop().set_exception_handler(lambda loop, ctx: errors.append(ctx))
+        c = Coordinator(replace(BASE, max_rounds=50), devices(), tmp_path)
+        task = asyncio.create_task(c.run_async())
+        while c.round < 2:  # round 1's evaluation runs while round 2 trains
+            await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(0.8)  # the evaluation's thread finishes after the log closed
+        return c
+
+    c = asyncio.run(main())
+    assert errors == [] and RunLog.read_best(c.log.dir)[0] == 0
+    kinds = [json.loads(x)["event"] for x in (c.log.dir / "events.jsonl").read_text().splitlines()]
+    assert "round_start" in kinds and "eval" not in kinds
+
+
+def test_failed_evaluation_ends_the_run(tmp_path, monkeypatch):
+    real, calls = engine.evaluate, []
+
+    def failing(*a):
+        calls.append(1)
+        if len(calls) == 2:  # the evaluation after round 1
+            raise RuntimeError("out of memory")
+        return real(*a)
+    monkeypatch.setattr(engine, "evaluate", failing)
+    with pytest.raises(RuntimeError, match="out of memory"):
+        Coordinator(replace(BASE, max_rounds=10), devices(), tmp_path).run()
+
+
+def test_virtual_time_stops_at_once(tmp_path):  # simulated comparisons keep their stop round and time
+    c = Coordinator(replace(BASE, max_rounds=10, target_accuracy=0.01), devices(), tmp_path)
+    s, _ = run_virtual(c.run_async())
+    assert (s.stopped_by, s.rounds) == ("target_accuracy", 1)

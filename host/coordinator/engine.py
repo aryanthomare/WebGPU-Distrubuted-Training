@@ -147,6 +147,8 @@ class Coordinator:
         self._checked: set[str] = set()  # devices whose join check is requested
         self._checks: set[asyncio.Task] = set()  # checks queued or running
         self._verifier: ThreadPoolExecutor | None = None
+        self._scoring: asyncio.Task | None = None  # the latest round's evaluation, running while the next one trains
+        self._metrics: dict = {}  # the latest evaluation read
         self.log = RunLog(runs_root, cfg, run_dir=resume_from)
         if resume_from is not None:
             try:
@@ -213,23 +215,23 @@ class Coordinator:
     def _batch(self, idx: torch.Tensor) -> dict:
         return {"x": self.x[idx], "y": self.y[idx]}
 
-    def _note(self, metrics: dict) -> None:
-        """Keep this round's weights if its loss (validation when there is a validation set) is the best so far."""
+    def _note(self, rnd: int, weights: dict, metrics: dict) -> None:
+        """Keep round rnd's weights if its loss (validation when there is a validation set) is the best so far."""
         if self.best is not None and not better(decision(metrics)[0], decision(self.best)[0]):
             return
-        self.best = {"round": self.round, **metrics}
-        self.log.best(self.round, self.weights, metrics)
-        self.log.event("best", round=self.round, **metrics)
+        self.best = {"round": rnd, **metrics}
+        self.log.best(rnd, weights, metrics)
+        self.log.event("best", round=rnd, **metrics)
 
-    def _target_reached(self, metrics: dict) -> str | None:
-        """Why the run should stop after this evaluation, if a target or patience says so."""
+    def _target_reached(self, rnd: int, metrics: dict) -> str | None:
+        """Why the run should stop after round rnd's evaluation, if a target or patience says so."""
         cfg = self.cfg
         loss, accuracy = decision(metrics)
         if cfg.target_accuracy > 0 and accuracy >= cfg.target_accuracy:
             return "target_accuracy"
         if cfg.target_loss > 0 and loss <= cfg.target_loss:
             return "target_loss"
-        if cfg.patience > 0 and self.round - self.best["round"] >= cfg.patience:
+        if cfg.patience > 0 and rnd - self.best["round"] >= cfg.patience:
             return "patience"
         return None
 
@@ -329,7 +331,8 @@ class Coordinator:
             return {"lr": lr, "seed": job_seed(self.cfg.seed, n, did)}
         return {"lr": lr}
 
-    async def _round(self) -> dict:
+    async def _round(self) -> None:
+        """One round, up to its averaged weights and the checkpoint when one is due."""
         cfg, b = self.cfg, self.cfg.batch_size
         self.round += 1
         r = self.round
@@ -394,19 +397,31 @@ class Coordinator:
 
         self._request_checks(r, works)
         self.weights = self.strategy.combine(self.weights, results)
-        metrics = await self._evaluate()
-        self.log.event("eval", round=r, **metrics)
-        self._note(metrics)
         if r % cfg.checkpoint_every == 0:
             self._checkpoint()
-        return metrics
 
-    async def _evaluate(self) -> dict:
+    async def _score(self, rnd: int, weights: dict) -> tuple[int, dict]:
+        """Evaluate round rnd's weights: log it, keep them if they are the best."""
+        metrics = await self._evaluate(weights)
+        self.log.event("eval", round=rnd, **metrics)
+        self._note(rnd, weights, metrics)
+        return rnd, metrics
+
+    async def _settle(self) -> str | None:
+        """Read the evaluation started last, waiting for it if it still runs. Returns why the run should stop, if its
+        metrics say so (None also when there is nothing to read)."""
+        if self._scoring is None:
+            return None
+        rnd, self._metrics = await self._scoring
+        self._scoring = None
+        return self._target_reached(rnd, self._metrics)
+
+    async def _evaluate(self, weights: dict) -> dict:
         """Test-set loss and accuracy, plus val_loss and val_accuracy when there is a validation set; off the event
         loop, so heartbeats keep going."""
-        metrics = await offload(None, evaluate, self.model, self.loss_fn, self.weights, self.test_x, self.test_y)
+        metrics = await offload(None, evaluate, self.model, self.loss_fn, weights, self.test_x, self.test_y)
         if self.val_x is not None:
-            val = await offload(None, evaluate, self.model, self.loss_fn, self.weights, self.val_x, self.val_y)
+            val = await offload(None, evaluate, self.model, self.loss_fn, weights, self.val_x, self.val_y)
             metrics |= {"val_loss": val["loss"], "val_accuracy": val["accuracy"]}
         return metrics
 
@@ -422,18 +437,23 @@ class Coordinator:
             raise
         finally:
             self._verifier.shutdown(wait=False, cancel_futures=True)
+            if self._scoring is not None:  # a crash or force stop: nothing is written once the log is closed
+                self._scoring.cancel()
             self.log.close()  # also on a crash, so the run folder isn't left locked (Windows)
 
     async def _run(self) -> RunSummary:
         cfg = self.cfg
-        metrics = await self._evaluate()
+        self._metrics = await self._evaluate(self.weights)
         self.log.event("run_start", round=self.round, devices=sorted(self.active))
-        self._note(metrics)
+        self._note(self.round, self.weights, self._metrics)
         while True:
             if self.round >= cfg.max_rounds:
                 stopped_by = "max_rounds"
                 break
             if len(self.active) < self.cfg.min_devices:  # self.cfg: the dashboard can change it mid-run
+                stopped_by = await self._settle()  # a run that met its target ends instead of waiting for devices
+                if stopped_by:
+                    break
                 self.log.event("paused", round=self.round, devices=sorted(self.active), need=self.cfg.min_devices)
                 if not self.wait_for_devices:  # in-process runs can't gain devices mid-run
                     stopped_by = "no_devices"
@@ -447,17 +467,24 @@ class Coordinator:
                     stopped_by = "stop"
                     break
                 continue
-            metrics = await self._round()
-            stopped_by = self._target_reached(metrics)
+            await self._round()
+            stopped_by = await self._settle()  # the round before's evaluation: a target stops the run a round late
+            self._scoring = asyncio.create_task(self._score(self.round, self.weights))
+            await asyncio.sleep(0)  # in virtual time this runs it, so simulated runs stop at the round that got there
+            if self._scoring.done():
+                stopped_by = stopped_by or await self._settle()
             if stopped_by:
                 break
             if self._stop:
                 stopped_by = "stop"
                 break
+        last = await self._settle()  # the final weights' evaluation
+        if stopped_by in ("max_rounds", "stop", "no_devices"):
+            stopped_by = last or stopped_by
         if self.round % cfg.checkpoint_every != 0:  # the final checkpoint is always written
             self._checkpoint()
         await asyncio.gather(*self._checks)  # every verify event lands in the log before run_end
-        self.log.event("run_end", round=self.round, stopped_by=stopped_by, **metrics, **self._best_fields())
+        self.log.event("run_end", round=self.round, stopped_by=stopped_by, **self._metrics, **self._best_fields())
         self._set_state("done")
-        return RunSummary(self.round, metrics["accuracy"], metrics["loss"], stopped_by, self.log.dir,
+        return RunSummary(self.round, self._metrics["accuracy"], self._metrics["loss"], stopped_by, self.log.dir,
                           **self._best_fields())

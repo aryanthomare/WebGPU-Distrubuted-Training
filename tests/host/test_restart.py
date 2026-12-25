@@ -122,7 +122,7 @@ def test_new_run_after_done_uses_the_same_devices(tmp_path):
     ("patience", {"patience": 1, "val_fraction": 0.1, "lr": 1e-9}),
 ])
 def test_continue_runs_n_more_rounds_in_the_same_folder(tmp_path, stopped_by, early_stop):
-    cfg = replace(NET, checkpoint_every=1, max_rounds=10, **early_stop)          # each stops in round 1
+    cfg = replace(NET, checkpoint_every=1, max_rounds=10, **early_stop)          # round 1 meets each; read a round late
 
     async def main():
         h = await Host().start(tmp_path, cfg)
@@ -133,11 +133,11 @@ def test_continue_runs_n_more_rounds_in_the_same_folder(tmp_path, stopped_by, ea
 
     h, last = asyncio.run(main())
     first, cont = h.ends
-    assert first.stopped_by == stopped_by and first.rounds == 1
-    assert cont.run_dir == first.run_dir and cont.rounds == 3 and cont.stopped_by == "max_rounds"
+    assert first.stopped_by == stopped_by and first.rounds == 2
+    assert cont.run_dir == first.run_dir and cont.rounds == 4 and cont.stopped_by == "max_rounds"
     ev = events(cont)
-    assert [e["round"] for e in ev if e["event"] == "run_resumed"] == [1]
-    assert ev[-1]["event"] == "run_end" and ev[-1]["round"] == 3
+    assert [e["round"] for e in ev if e["event"] == "run_resumed"] == [2]
+    assert ev[-1]["event"] == "run_end" and ev[-1]["round"] == 4
 
 
 def test_new_run_mid_run_stops_then_starts_once(tmp_path):

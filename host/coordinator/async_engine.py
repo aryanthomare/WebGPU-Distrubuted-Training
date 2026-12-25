@@ -200,10 +200,11 @@ class AsyncCoordinator(Coordinator):
                 done, self._buffer = self._buffer[:take], self._buffer[take:]
                 self._combine(done)
                 self._request_checks(self.round, done)
-                metrics = await self._evaluate()
+                rnd, weights = self.round, self.weights
+                metrics = await self._evaluate(weights)
                 self._metrics = metrics
-                self.log.event("eval", round=self.round, **metrics)
-                self._note(metrics)
+                self.log.event("eval", round=rnd, **metrics)
+                self._note(rnd, weights, metrics)
                 if self.round % self.cfg.checkpoint_every == 0:
                     self._checkpoint()
                 self._check_end(metrics)
@@ -230,17 +231,17 @@ class AsyncCoordinator(Coordinator):
         if self.round >= cfg.max_rounds:
             self._end = "max_rounds"
         else:
-            self._end = self._target_reached(metrics)
+            self._end = self._target_reached(self.round, metrics)
         if self._end is not None:
             self._wake.set()
 
     # ---- the run ----
     async def _run(self) -> RunSummary:
         cfg = self.cfg
-        self._metrics = await self._evaluate()
+        self._metrics = await self._evaluate(self.weights)
         self.log.event("run_start", round=self.round, devices=sorted(self.active), mode="async",
                        buffer=buffer_size(cfg))
-        self._note(self._metrics)
+        self._note(self.round, self.weights, self._metrics)
         if self.round >= cfg.max_rounds:
             self._end = "max_rounds"
         paused = False
