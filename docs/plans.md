@@ -242,4 +242,5 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   `verify_steps` = 16 steps and compares the losses; weights too when the round is that short); `verify_every` and
   `quick_checks` are opt-in, and no check holds up a round (docs/assumptions.md, "Live verification").
 - [x] Evaluation off the round (2026-12-25): a sync round is evaluated while the next one trains, so a target stops a run
-  one round late. Not yet measured on the LAN (docs/issues.md, M7).
+  one round late. `nanogpt-char` on the PC + Mac: 59.9 s rounds before both changes, 34.3 s now (docs/benchmarks.md,
+  "Evaluation off the round").
