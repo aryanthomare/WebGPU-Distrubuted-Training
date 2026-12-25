@@ -132,7 +132,7 @@ test('verify events set the latest check and count failures', () => {
   assert.equal(s.devices.get('b').verify, null);
 });
 
-test('feed shows full checks and failures, not passing quick checks', () => {
+test('feed shows join checks and failures, not passing quick checks', () => {
   const s = initialState({ run: RUN, devices: [], history: history().slice(0, 3) });
   const n = s.feed.length;
   applyEvent(s, ev('verify', { round: 1, device: 'a', level: 'quick', steps: 2, error: 3e-5, ok: true }));
@@ -140,7 +140,7 @@ test('feed shows full checks and failures, not passing quick checks', () => {
   applyEvent(s, ev('verify', { round: 1, device: 'a', level: 'join', steps: 11, error: 3e-5, ok: true }));
   assert.equal(s.feed[0].kind, 'verify');
   assert.equal(s.feed[0].ok, true);
-  assert.match(s.feed[0].text, /Mac full check .*passed/);
+  assert.match(s.feed[0].text, /Mac join check round 1 passed/);
   applyEvent(s, ev('verify', { round: 2, device: 'b', level: 'quick', steps: 2, error: null, ok: false }));
   assert.equal(s.feed[0].ok, false);
   assert.match(s.feed[0].text, /failed/);
@@ -174,6 +174,16 @@ test('host phase follows the round', () => {
   assert.equal(s.host.phase, 'averaging');
   applyEvent(s, ev('eval', { round: 1, accuracy: 0.5, loss: 1 }));
   assert.equal(s.host.phase, 'idle');
+});
+
+test('an eval that arrives during the next round goes to its own round', () => {
+  const s = fresh();
+  applyEvent(s, ev('round_start', { round: 1, epoch: 0, devices: ['a', 'b'] }));
+  applyEvent(s, ev('round_start', { round: 2, epoch: 0, devices: ['a', 'b'] }));
+  applyEvent(s, ev('eval', { round: 1, accuracy: 0.5, loss: 1 }));
+  assert.deepEqual(s.rounds.map((r) => [r.round, r.accuracy, r.loss]), [[1, 0.5, 1], [2, null, null]]);
+  assert.equal(s.host.phase, 'probing'); // round 2 goes on
+  assert.equal(s.run.accuracy, 0.5);
 });
 
 test('a drop counts as back and can end the phase', () => {
