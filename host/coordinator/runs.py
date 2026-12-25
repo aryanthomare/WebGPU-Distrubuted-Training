@@ -44,7 +44,8 @@ async def run_until_quit(server, cfg: RunConfig, runs_root: Path, *, once: bool 
             cfg = replace(cfg, min_devices=server.min_devices)
         if nxt.kind == "new":
             c = make_coordinator(cfg, [], runs_root, wait_for_devices=True)
-        else:  # resume the finished run for exactly nxt.rounds more rounds, without the target-accuracy stop
-            more = replace(cfg, max_rounds=server.c.checkpoint_round + nxt.rounds, target_accuracy=0.0)
+        else:  # resume the finished run for exactly nxt.rounds more rounds, without the early stops
+            more = replace(cfg, max_rounds=server.c.checkpoint_round + nxt.rounds, target_accuracy=0.0,
+                           target_loss=0.0, patience=0)
             c = make_coordinator(more, [], runs_root, resume_from=server.c.log.dir, wait_for_devices=True)
         server.attach(c)

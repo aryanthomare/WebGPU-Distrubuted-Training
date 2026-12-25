@@ -59,6 +59,10 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   one thread per output for short rows.
 
 **M7 Coordinator**
+- **The GPT browser test can miss its first-probe deadline** (once, 2026-12-25, RTX 5080): both Chrome clients took more
+  than the 6 s that `configs/gpt-e2e.toml` allows for round 1's probe, so both were dropped and the test failed; run
+  alone right after, it passed. Probably shader compile time with a cold cache (not measured). If it recurs, raise
+  `deadline_factor` there.
 - **Baby GPT overfits tiny-Shakespeare** (2026-11-12, docs/benchmarks.md "Learning-rate schedule and overlapping text
   windows"): the test loss is best at ~1.50 around 15 epochs (round ~40 on the LAN) and rises after. Open: stop at
   the best round (keep the best checkpoint), dropout (needs random numbers in the graph), or a bigger model.

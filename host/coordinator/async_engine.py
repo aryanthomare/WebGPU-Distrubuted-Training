@@ -4,7 +4,7 @@ scaled by 1/sqrt(1 + staleness) (FedBuff). `round` is the version: the number of
 import asyncio
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import torch
 
@@ -55,7 +55,11 @@ class AsyncCoordinator(Coordinator):
         self._job = 0
         self._end: str | None = None  # why the run ends, once decided
         self._apply_lock = asyncio.Lock()
-        if kw.get("resume_from") is not None:  # job numbers stay unique across the crashed attempt and this one
+        if kw.get("resume_from") is not None:
+            saved = json.loads((self.log.dir / "config.json").read_text(encoding="utf-8"))
+            # min_devices may differ now; the run keeps the buffer it started with (spec/protocol.md, `min_devices`)
+            self.cfg = replace(self.cfg, buffer=self.cfg.buffer or saved["min_devices"])
+            # job numbers stay unique across the crashed attempt and this one
             lines = (self.log.dir / "events.jsonl").read_text(encoding="utf-8").splitlines()
             self._job = max((json.loads(x).get("job", 0) for x in lines
                              if '"job_start"' in x or '"reserved"' in x), default=0)

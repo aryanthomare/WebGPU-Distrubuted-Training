@@ -309,7 +309,9 @@ When an assumption gets confirmed or overturned, move or edit it here.
     only builds the JSON line (so a NaN still raises where it is logged) and queues the bytes; listeners (terminal,
     dashboards) still get each event at once. `close()` waits until everything queued is on disk. A write error
     (e.g. disk full) is raised on the next `event()` or at `close()`. A hard crash (power loss, kill -9) can lose the
-    last few events still queued. Checkpoints stay synchronous (written before their `checkpoint` event).
+    last few events still queued. Checkpoints stay synchronous (written before their `checkpoint` event),
+    and each file is written whole under a temporary name, then renamed, so a crash never leaves half of one. Reopening
+    a run cuts off a last event line that a crash left incomplete.
   - **Replay** reads indices from `samples.bin` and still reads older logs that have `samples` lists. Checkpoints
     and the pool are unchanged, so earlier runs can still be resumed and continued.
   - Considered and not chosen: sample segments of the epoch shuffles (smallest log, but replay would depend on
@@ -372,8 +374,8 @@ When an assumption gets confirmed or overturned, move or edit it here.
     - **New run** (always available): a fresh run with the same config in a new run folder. Mid-run it asks for
       confirmation, stops the current run after its round (final checkpoint), then starts the new one.
     - **Continue** + a "more rounds" box (default: the config's `max_rounds`), once a run has ended and has a
-      checkpoint: resume from the latest checkpoint in the same folder, run exactly that many more rounds, target
-      accuracy off.
+      checkpoint: resume from the latest checkpoint in the same folder, run exactly that many more rounds, with
+      the early stops (target accuracy, target loss, patience) off.
     - Dashboard Stop / Force stop end only the run; the host stays up. **Ctrl+C in the terminal quits**: the first
       stops after the current round and exits, the second forces it.
     - Not included: changing other settings from the UI, or continuing an older run than the one shown.
