@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from host.coordinator.engine import build_run
-from host.coordinator.verify import full_check, quick_check, verdict
+from host.coordinator.verify import _round, check, full_check, quick_check, verdict
 from host.experiments.config import RunConfig, load_config
 from host.interp import run_chunk
 
@@ -59,6 +59,76 @@ def test_full_check_of_a_float16_change(setup):
     sent = {k: start[k] + c for k, c in sim_change(trained, start).items()}  # what the host makes of the upload
     assert full_check(setup.ir, start, probe, chunk, HYPER, sent, True) == 0.0  # M3's change rounded the same way
     assert 0 < full_check(setup.ir, start, probe, chunk, HYPER, sent) < 1e-3  # float16's rounding alone
+
+
+def _trained(s, rows):
+    """A device's correct round, trained with M3: (probe, chunk, probe loss, every job step's loss, final weights)."""
+    probe, chunk = _batch(s, 0, 8), _batch(s, 8, rows)
+    final, (probe_loss,), losses = _round(s.ir, s.weights, probe, chunk, HYPER)
+    return probe, chunk, probe_loss, losses, final
+
+
+def _check(s, t, steps, **kw):
+    probe, chunk, probe_loss, losses, final = t
+    return check(s.ir, s.weights, probe, chunk, HYPER, probe_loss, losses, steps, 1e-4, 0.05,
+                 **{"final_weights": final, **kw})
+
+
+def test_check_passes_correct_losses(setup):
+    assert _check(setup, _trained(setup, 64), steps=4) == {"steps": 4, "error": 0.0, "ok": True}
+
+
+@pytest.mark.parametrize("bad", [0, 3])  # the probe, and a later step
+def test_check_names_the_first_bad_step(setup, bad):
+    probe, chunk, probe_loss, losses, final = _trained(setup, 64)
+    every = [probe_loss, *losses]
+    every[bad] += 0.01
+    every[bad + 1] += 0.01
+    r = _check(setup, (probe, chunk, every[0], every[1:], final), steps=6)
+    assert r["ok"] is False and r["first_bad_step"] == bad and r["error"] > 1e-3 and r["steps"] == 6
+
+
+def test_check_ignores_steps_past_the_limit(setup):
+    probe, chunk, probe_loss, losses, final = _trained(setup, 64)
+    losses[3] += 1.0  # step 4: the first one steps=4 doesn't replay
+    assert _check(setup, (probe, chunk, probe_loss, losses, final), steps=4)["ok"] is True
+    assert _check(setup, (probe, chunk, probe_loss, losses, final), steps=5)["first_bad_step"] == 4
+
+
+def test_check_compares_weights_when_the_round_fits(setup):
+    t = _trained(setup, 24)  # the probe and 3 steps
+    ok = _check(setup, t, steps=16)
+    assert ok == {"steps": 4, "error": 0.0, "weights_error": 0.0, "ok": True}
+    assert _check(setup, t, steps=4)["weights_error"] == 0.0  # exactly the whole round
+    far = {k: setup.weights[k] + 1.1 * (v - setup.weights[k]) for k, v in t[4].items()}  # 10% too far
+    bad = _check(setup, t, steps=16, final_weights=far)
+    assert bad["ok"] is False and bad["weights_error"] == pytest.approx(0.1, rel=1e-3) and "first_bad_step" not in bad
+    assert "weights_error" not in _check(setup, t, steps=3)
+
+
+def test_check_fails_a_loss_that_is_not_finite(setup):
+    probe, chunk, probe_loss, losses, final = _trained(setup, 64)
+    losses[1] = float("nan")
+    r = _check(setup, (probe, chunk, probe_loss, losses, final), steps=4)
+    assert (r["error"], r["ok"], r["first_bad_step"]) == (None, False, 2)
+
+
+def test_check_fails_weights_that_are_not_finite(setup):
+    t = _trained(setup, 24)
+    r = _check(setup, t, steps=16, final_weights={k: v * float("nan") for k, v in t[4].items()})
+    assert (r["weights_error"], r["ok"], r["error"]) == (None, False, 0.0)
+
+
+def test_check_of_a_float16_change(setup):
+    from host.transfer import sim_change, start_weights
+    start = start_weights(setup.weights)
+    probe, chunk = _batch(setup, 0, 8), _batch(setup, 8, 24)
+    trained, (probe_loss,), losses = _round(setup.ir, start, probe, chunk, HYPER)
+    sent = {k: start[k] + c for k, c in sim_change(trained, start).items()}  # what the host makes of the upload
+    run = lambda change: check(setup.ir, start, probe, chunk, HYPER, probe_loss, losses, 16, 1e-4, 0.05,  # noqa: E731
+                               final_weights=sent, change=change)
+    assert run(True)["weights_error"] == 0.0  # M3's change rounded the same way
+    assert 0 < run(False)["weights_error"] < 1e-3  # float16's rounding alone
 
 
 def test_round_err_edge_cases():
