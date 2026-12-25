@@ -283,10 +283,10 @@ class Coordinator:
             self.active.discard(did)
         self.log.event("dropped", device=did, reason=reason, phase=phase)
 
-    def _log_verify(self, job: int, did: str, level: str, fields: dict) -> None:
-        self.log.event("verify", round=job, device=did, level=level, **fields)
+    def _log_verify(self, n: int, w: Work, level: str, fields: dict) -> None:
+        self.log.event("verify", round=n, device=w.device, level=level, **fields)
 
-    async def _check(self, w: Work, level: str, steps: int) -> None:
+    async def _check(self, n: int, w: Work, level: str, steps: int) -> None:
         """On the verify worker (it can take longer than a round); the event is logged on the event loop."""
         cfg, rows = self.cfg, (steps - 1) * self.cfg.batch_size
         try:
@@ -295,16 +295,16 @@ class Coordinator:
                                    w.probe_loss, w.losses, steps, cfg.verify_tolerance, cfg.round_tolerance,
                                    w.weights, self.half)
         except Exception:  # a failed check is a failed verification, never the end of the run
-            fields = {"steps": min(steps, 1 + len(w.losses)), "error": None, "ok": False}
-        self._log_verify(w.job, w.device, level, fields)
+            fields = {"steps": min(steps, 1 + len(w.chunk) // cfg.batch_size), "error": None, "ok": False}
+        self._log_verify(n, w, level, fields)
 
-    def _request_checks(self, n: int, works: list[Work]) -> None:
+    def _request_checks(self, n: int, works: list[Work], periodic: bool = True) -> None:
         """Queue the checks due for round (async: version) n's results: each device's first, one device in rotation
         every verify_every rounds, and with quick_checks every device. A result picked by several is checked once, as
         the first of these. Nothing waits for a check but the end of the run."""
         cfg, k = self.cfg, self.cfg.verify_every
         ids = sorted({w.device for w in works})
-        turn = ids[(n // k) % len(ids)] if ids and k and n % k == 0 else None
+        turn = ids[(n // k) % len(ids)] if periodic and ids and k and n % k == 0 else None
         for w in sorted(works, key=lambda w: w.device):
             if w.device not in self._checked:
                 self._checked.add(w.device)
@@ -317,11 +317,11 @@ class Coordinator:
                 continue
             if w.device == turn:
                 turn = None  # async: a device can have several results in one update
-            if 1 + len(w.losses) > steps:
+            if 1 + len(w.chunk) // cfg.batch_size > steps:
                 w = replace(w, weights=None)  # not compared: don't hold them while the check waits its turn
             # shortcut: one worker and an unbounded queue; quick_checks slower than a round pile up (each holds its
             # round's start weights), so add workers or skip checks when that happens
-            task = asyncio.create_task(self._check(w, level, steps))
+            task = asyncio.create_task(self._check(n, w, level, steps))
             self._checks.add(task)
             task.add_done_callback(self._checks.discard)
 

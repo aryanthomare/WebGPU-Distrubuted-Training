@@ -72,6 +72,12 @@ def test_check_fails_a_loss_that_is_not_finite(setup):
     assert (r["error"], r["ok"], r["first_bad_step"]) == (None, False, 2)
 
 
+def test_check_fails_losses_the_device_did_not_report(setup):
+    probe, chunk, probe_loss, losses, final = _trained(setup, 24)
+    r = _check(setup, (probe, chunk, probe_loss, losses[:1], final), steps=16)
+    assert (r["steps"], r["error"], r["ok"], r["first_bad_step"]) == (4, None, False, 2)
+
+
 def test_check_fails_weights_that_are_not_finite(setup):
     t = _trained(setup, 24)
     r = _check(setup, t, steps=16, final_weights={k: v * float("nan") for k, v in t[4].items()})
@@ -116,7 +122,7 @@ def test_config_verify_keys(tmp_path):
 
 
 @pytest.mark.parametrize("line", ["verify_steps = 1", "verify_steps = true", "verify_steps = 2.5", "quick_checks = 1",
-                                  "verify_every = -1"])
+                                  "verify_every = -1", "verify_every = 1.5"])
 def test_bad_verify_settings_are_refused(tmp_path, line):
     p = tmp_path / "c.toml"
     p.write_text(f"[rounds]\n{line}\n", encoding="utf-8")
@@ -339,3 +345,22 @@ def test_host_cpu_work_does_not_block_the_event_loop(tmp_path, monkeypatch):  # 
 
     asyncio.run(main())
     assert max(gaps) < 0.3, max(gaps)  # heartbeats and the dashboard keep running while M3 works
+
+
+class DropsFirstTrain(SimDevice):
+    alive = True  # still connected after its drop (a network device's deadline miss), so it trains again
+
+
+def test_join_check_waits_for_a_result(tmp_path):
+    devs = [SimDevice("a", .05, 1e-3), DropsFirstTrain("b", .05, 1e-3, drop_rounds={1}, drop_phase="train")]
+    ev = _events(Coordinator(BASE, devs, tmp_path).run())
+    assert [e["device"] for e in ev if e["event"] == "dropped"] == ["b"]
+    assert [c[:3] for c in _checks(ev)] == [(1, "a", "join"), (2, "b", "join")]
+
+
+def test_resume_checks_every_device_again(tmp_path):
+    first = Coordinator(replace(BASE, max_rounds=2, checkpoint_every=1), _devices(), tmp_path).run()
+    s = Coordinator(replace(BASE, max_rounds=3, checkpoint_every=1), _devices(), tmp_path, resume_from=first.run_dir).run()
+    ev = _events(s)
+    resumed = ev[next(i for i, e in enumerate(ev) if e["event"] == "run_resumed"):]
+    assert [c[:3] for c in _checks(resumed)] == [(3, "a", "join"), (3, "b", "join")]

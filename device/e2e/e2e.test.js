@@ -230,7 +230,9 @@ test('two Chrome clients train the spiral in async mode', { timeout: 300_000 }, 
   assert.ok(sends.some((e) => e.what === 'prefetch'), 'no prefetch was sent');
   const verifies = ev.filter((e) => e.event === 'verify');
   console.log(`async verify errors: ${JSON.stringify(verifies.map((e) => [e.level, e.job, e.error]))}`);
-  assert.ok(verifies.length > 0 && verifies.every((e) => e.ok), `verify: ${JSON.stringify(verifies.filter((e) => !e.ok))}`);
+  assert.ok(verifies.every((e) => e.ok), `verify: ${JSON.stringify(verifies.filter((e) => !e.ok))}`);
+  assert.deepEqual(verifies.map((e) => `${e.level} ${e.device}`).sort(), // each device once, when it joins
+    [...new Set(ev.filter((e) => e.event === 'result').map((e) => `join ${e.device}`))].sort());
   const evals = ev.filter((e) => e.event === 'eval');
   assert.ok(evals.at(-1).loss < evals[0].loss, `loss ${evals[0].loss} -> ${evals.at(-1).loss}`);
   const rep = JSON.parse(execFileSync(python(), ['-m', 'host.experiments.replay', runDir], { cwd: ROOT, encoding: 'utf8' }));

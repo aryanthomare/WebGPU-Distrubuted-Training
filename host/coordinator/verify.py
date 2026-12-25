@@ -38,19 +38,22 @@ def check(ir: dict, weights: dict, probe_batch: dict, chunk_batch: dict, hyper: 
           final_weights: dict | None = None, change: bool = False) -> dict:
     """Replay the first `steps` steps of a device's round with M3 (the probe is step 0) and compare each step's loss
     with the device's. A round of no more than `steps` steps is replayed whole, and its final weights compared too.
-    losses: every job step's. change (float16 runs): final_weights is start + the device's decoded change, so M3's
+    losses: one per job step (a missing one fails its step). change (float16 runs): final_weights is start + the device's decoded change, so M3's
     change goes through the same scale and rounding. Returns the `verify` event's fields."""
-    n = min(steps, 1 + len(losses))
-    chunk = {k: v[:(n - 1) * ir["batch_size"]] for k, v in chunk_batch.items()}
+    b = ir["batch_size"]
+    total = 1 + len(next(iter(chunk_batch.values()))) // b
+    n = min(steps, total)
+    chunk = {k: v[:(n - 1) * b] for k, v in chunk_batch.items()}
     ref, ref_probe, ref_losses = _round(ir, weights, probe_batch, chunk, hyper)
     t = lambda v: torch.tensor(v, dtype=torch.float32)  # noqa: E731
-    got, want = t([probe_loss, *losses[:n - 1]]), t([*ref_probe, *ref_losses])
+    missing = [math.nan] * (n - 1 - len(losses))
+    got, want = t([probe_loss, *losses[:n - 1], *missing]), t([*ref_probe, *ref_losses])
     errors = (got - want).abs() / (1 + want.abs())
     error, ok = verdict(errors.max().item(), tolerance)  # torch's max keeps a NaN
     out = {"steps": n, "error": error}
     if not ok:
         out["first_bad_step"] = next(i for i, e in enumerate(errors.tolist()) if not e <= tolerance)
-    if n == 1 + len(losses) and final_weights is not None:
+    if n == total and final_weights is not None:
         if change:
             ref = {k: weights[k] + c for k, c in sim_change(ref, weights).items()}
         out["weights_error"], weights_ok = verdict(round_err(final_weights, ref, weights), round_tolerance)

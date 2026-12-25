@@ -84,8 +84,8 @@ class AsyncCoordinator(Coordinator):
         pending = [i for idx in self._inflight.values() for i in idx.tolist()]
         return {**state, "remaining": pending + state["remaining"]}
 
-    def _log_verify(self, job: int, did: str, level: str, fields: dict) -> None:
-        self.log.event("verify", job=job, round=self.round, device=did, level=level, **fields)
+    def _log_verify(self, n: int, w: Work, level: str, fields: dict) -> None:
+        self.log.event("verify", job=w.job, round=n, device=w.device, level=level, **fields)
 
     def _drop_job(self, j: int, did: str, dev, reason: str, phase: str) -> None:
         self.pool.give_back(self._inflight.pop(j))
@@ -175,10 +175,7 @@ class AsyncCoordinator(Coordinator):
             self.log.event("result", job=j, device=did, samples_trained=t.samples, losses=t.losses,
                            seconds=t.seconds, gpu_ms=t.gpu_ms)
             self.last_chunk[did] = (rows, t.seconds)
-            d = _Done(j, did, start, probe_idx, chunk_idx, p.loss, t.losses, t.weights, v, t.samples, t.change)
-            if self._end is not None and self._end != "stop":
-                return self._discard(d, "run_end")
-            self._buffer.append(d)
+            self._buffer.append(_Done(j, did, start, probe_idx, chunk_idx, p.loss, t.losses, t.weights, v, t.samples, t.change))
         except BaseException:  # an unexpected error (or a force stop): the job's samples go back to the pool
             if j in self._inflight and not any(d.job == j for d in self._buffer):
                 self.pool.give_back(self._inflight.pop(j))
@@ -283,6 +280,7 @@ class AsyncCoordinator(Coordinator):
         if self._end in ("stop", "no_devices"):
             await self._apply(force=True)
         else:
+            self._request_checks(self.round, self._buffer, periodic=False)  # no update, so no periodic check
             for d in self._buffer:
                 self._discard(d, "run_end")
             self._buffer = []

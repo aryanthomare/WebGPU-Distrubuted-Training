@@ -480,20 +480,22 @@ When an assumption gets confirmed or overturned, move or edit it here.
   round); that figure (`max_rel_err`, still element-wise) is logged as research data. `python -m host.experiments.replay RUN_DIR` prints both.
 - **Dashboards also get per-step `losses` summarized** (`n_losses`, `last_loss`), by the same reasoning as the
   sample lists: 26k numbers per device per round on the LAN. The run log keeps them (in binary files since 5e).
-- **Live verification, build choices (5b, rewritten 2026-12-25):**
+- **Live verification, build choices (5b, rules from 2026-11-16, built 2026-11-18):**
   - Event: `verify` `{round, device, level: join|periodic|quick, steps, error, ok}`, plus `weights_error` when weights were
     compared and `first_bad_step` (0 = the probe) when a loss was wrong. `round` is the round whose work was checked (a
     check can finish during a later round). `error` and `weights_error` are `null` when not finite, and then `ok` is false.
   - Config, in `[rounds]`: `verify_steps` (16), `verify_every` (0 = off), `quick_checks` (false), `verify_tolerance` (1e-4),
     `round_tolerance`. They may differ on resume.
   - A device picked by several rules is checked once per round, as the first of join, periodic, quick.
-  - Async mode applies the rules to the results of each update, so a job discarded at the end of a run isn't checked.
+  - Async mode applies the rules per job: join on a device's first result, periodic on one result of an update whose
+    version is divisible by K, quick on every result. Results that the end of the run discards are checked too (join and
+    quick), and `round` is the version when the check was requested.
 - **`round_tolerance` = 0.05 (5% of the round's update)**, measured on the RTX 5080 with a 2-layer GPT and AdamW
   (configs/gpt-e2e.toml, ~75–165 steps per round): GPU vs M3 was 8e-6 to 1.6e-2 across runs; SGD on the spiral
   4e-6 to 7e-5. Real mistakes on the same rounds (M3 against M3 with lr ×1.02, beta1 0.89, beta2 0.995, no weight
   decay, eps 1e-6) scored 0.10 to 0.45: Adam magnifies those too. Longer rounds may need it raised; watch the logged
   errors on the LAN runs.
-  - "First joins" = the first round a device ID trains in this run. A resumed run checks every device again.
+  - "First joins" = the first round a device ID has a result in this run. A resumed run checks every device again.
   - The periodic check picks `sorted(devices with a result)[(round // K) % n]` in rounds divisible by K; a device that already
     gets a join check that round isn't checked twice.
   - Checks run on one worker thread off the event loop, one at a time. A normal stop waits for queued checks before
