@@ -77,13 +77,14 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   there too, on every improvement (nearly every early round): 3.3 MB for Baby GPT, 43 MB for `nanogpt-char`.
 - Measure on real hardware: how much do fast devices idle waiting for the slowest probe each round?
 - **Checks cost CPU time in the background** (since 2026-12-25 no round waits for them): M3 runs a `nanogpt-char` step in
-  ~3 s on the PC, so a join check (16 steps) takes about 1 min per device, and stopping a run waits for queued checks. With
+  ~3 s on the PC, so a join check (16 steps) takes 74 s per device with evaluations running next to it (2026-12-25), and stopping a run waits for queued checks. With
   `quick_checks` or a small `verify_every` on a big model or many devices, checks can fall behind; the queue has no limit
   and holds each round's start weights. Options then: more workers, or skipping checks when the queue is long.
 - **Measure rounds with checks and evaluation in the background** (built 2026-12-25). Before (2026-11-16, LAN A/B,
   docs/benchmarks.md "Lossless coding of float16 transfers") a `nanogpt-char` round took ~55 s, ~22 s of it host work after
   the last upload; ~34 s is expected now. Open: the real figure; whether the host's CPU work slows the GPU steps of a device
-  that runs on the host itself; and whether evaluation stays shorter than a round while a check runs next to it.
+  that runs on the host itself. Evaluation next to a check takes 8-9 s instead of 5 on the PC (2026-12-25, nothing else
+  running), well inside a 30 s round.
 - **Sizing: first rounds.** A device's first chunk is now sized from the probe's GPU time (assumptions.md, sizing
   model), so chunks should be full size by about round 3 (PoC criterion 3 says "from round 2"; the growth cap holds
   round 2 back on purpose). Not yet confirmed on a LAN run. Still open: a device that stalls and comes back is
