@@ -54,8 +54,8 @@ phone, start the host and open `/device/bench/agent.html` once, then queue jobs 
 results in `runs/bench/<date>.jsonl`). A job can also run a kernel check from `device/tests/cases.js` on the
 device against M3's fixtures: `[{"graph": "check reg8", "device": "iphone", "call": {"fn": "runtimeScenario", "args":
 ["probe+chunk", "gpt_tiny_adamw", {"matmul": "reg8"}]}}]` (`value.mismatches` is empty when it matches M3); run one
-on the phone after a kernel change, not just timings. The Mac M4 is `ssh mac` (repo at `~/WebGPU-Distrubuted-Inference`; `git push
-mac:WebGPU-Distrubuted-Inference <branch>`; bench graphs are not in git, `scp` them to `fixtures/bench/`).
+on the phone after a kernel change, not just timings. The Mac M4 is
+reached over SSH (`git push <ssh host>:<repo path> <branch>`; bench graphs are not in git, `scp` them to `fixtures/bench/`).
 
 ## Specs (the contracts modules implement)
 - `spec/encoding.md`: tensor sets as bytes (dtypes, layout, deterministic encoding).

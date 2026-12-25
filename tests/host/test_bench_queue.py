@@ -60,7 +60,7 @@ def test_jobs_without_a_graph_are_refused(tmp_path):
 
 def test_only_this_pc_may_queue():
     assert is_local("127.0.0.1") and is_local("::1")
-    assert not is_local("192.168.2.237") and not is_local(None)
+    assert not is_local("192.168.1.5") and not is_local(None)
 
 
 def test_the_host_server_serves_the_bench_routes(tmp_path):

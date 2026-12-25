@@ -51,7 +51,7 @@ without a version change. Unknown `type` values are logged and ignored.
 **`hello`** (device → host, first message)
 ```json
 {"type": "hello", "role": "device", "protocol": 5,
- "device_id": "3f2c…", "name": "Aryan's MacBook",
+ "device_id": "3f2c…", "name": "MacBook",
  "gpu": {"vendor": "apple", "architecture": "metal-3", "description": "Apple M2", "is_fallback": false},
  "limits": {"max_buffer_size": 4294967296, "max_storage_buffer_binding_size": 4294967292},
  "machine": {"platform": "macOS", "cores": 8, "memory_gb": 8, "user_agent": "…"},
