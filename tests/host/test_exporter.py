@@ -4,7 +4,9 @@ import pytest
 import torch
 import torch.nn as nn
 
+from host.encoding import encode_tensor_set
 from host.exporter import ExportError, export
+from host.interp import run_step
 from host.models.spiral import make_spiral, spiral_loss, spiral_mlp
 
 
@@ -70,3 +72,78 @@ def test_spiral_shapes_and_determinism():
     assert torch.equal(x, x2) and torch.equal(y, y2)
     m1, m2 = spiral_mlp(), spiral_mlp()
     assert all(torch.equal(a, b) for a, b in zip(m1.state_dict().values(), m2.state_dict().values()))
+
+
+# ---- models and losses that would train differently from PyTorch without a word ----
+class _Cached(nn.Module):
+    """A parameter also reached through a plain Python list."""
+
+    def __init__(self):
+        super().__init__()
+        self.w = nn.Parameter(torch.ones(2, 3))
+        self.cached = [self.w]
+
+    def forward(self, x):
+        return x @ self.cached[0]
+
+
+class _Ema(nn.Module):
+    """A buffer replaced in the forward pass, not changed in place."""
+
+    def __init__(self):
+        super().__init__()
+        self.a = nn.Linear(2, 3)
+        self.register_buffer("ema", torch.zeros(3))
+
+    def forward(self, x):
+        y = self.a(x)
+        self.ema = 0.9 * self.ema + 0.1 * y.detach().mean(0)
+        return y - self.ema
+
+
+def _frozen():
+    model = nn.Sequential(nn.Linear(2, 4), nn.BatchNorm1d(4), nn.Linear(4, 3))
+    model[1].weight.requires_grad_(False)
+    return model
+
+
+@pytest.mark.parametrize("make, word", [
+    (_Cached, "w: .*by reference"),
+    (_Ema, "ema: .*replaced"),
+    (_frozen, "1.weight: .*requires_grad"),
+    (lambda: nn.Sequential(nn.Linear(2, 16), nn.Unflatten(1, (1, 4, 4)), nn.Conv2d(1, 3, 3, padding=1, padding_mode="circular"),
+                           nn.AdaptiveAvgPool2d(1), nn.Flatten()), "as_strided"),
+])
+def test_silently_wrong_models_are_refused(make, word):
+    with pytest.raises(ExportError, match=word):
+        export(make(), nn.functional.cross_entropy, torch.randn(4, 2), torch.tensor([0, 1, 2, 0]))
+
+
+def test_a_loss_that_reads_the_models_own_parameters_is_refused():  # its penalty would stay at its first value
+    model = nn.Linear(2, 3)
+    loss = lambda o, y: nn.functional.cross_entropy(o, y) + 0.1 * sum(p.pow(2).sum() for p in model.parameters())  # noqa: E731
+    with pytest.raises(ExportError, match="weight: .*by reference"):
+        export(model, loss, torch.randn(4, 2), torch.tensor([0, 1, 2, 0]))
+
+
+def test_a_frozen_teacher_is_a_constant():  # its tensors are not the model's own
+    teacher = nn.Linear(2, 3)
+    res = export(nn.Linear(2, 3), lambda o, y: (o - teacher.weight.sum()).pow(2).mean(), torch.randn(4, 2), torch.tensor([0, 1, 2, 0]))
+    assert torch.equal(res.consts["const.0"], teacher.weight)
+
+
+@pytest.mark.parametrize("shared", [nn.Linear(4, 4), nn.BatchNorm1d(4)])
+def test_a_layer_registered_twice_exports_real_weights(shared):
+    model = nn.Sequential(nn.Linear(2, 4), shared, nn.ReLU(), shared, nn.Linear(4, 3))
+    before = {k: v.clone() for k, v in model.state_dict().items()}
+    x, y = torch.randn(4, 2), torch.tensor([0, 1, 2, 0])
+    res = export(model, nn.functional.cross_entropy, x, y)
+    assert encode_tensor_set(res.weights)
+    assert all(type(p) is nn.Parameter for p in model.parameters())  # the model is left as it was
+    assert all(torch.equal(v, before[k]) for k, v in model.state_dict().items())
+    got, _ = run_step(res.ir, {**res.weights, **res.consts}, {"x": x, "y": y}, {"lr": 0.1})
+    opt = torch.optim.SGD(model.parameters(), 0.1)
+    nn.functional.cross_entropy(model(x), y).backward()
+    opt.step()
+    want = {**dict(model.named_parameters()), **dict(model.named_buffers())}
+    assert all(torch.allclose(got[k], want[k], atol=1e-6) for k in got)

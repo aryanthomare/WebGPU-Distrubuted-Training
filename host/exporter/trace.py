@@ -99,17 +99,33 @@ def _running_stats(model: nn.Module) -> list[str]:
 
 
 @contextmanager
-def _without_batch_counters(model: nn.Module):
-    """Hides BatchNorm's num_batches_tracked, which it would count up in place: only momentum=None reads it."""
-    layers = [m for m in model.modules() if isinstance(m, nn.modules.batchnorm._NormBase)]
-    counters = [m._buffers.get("num_batches_tracked") for m in layers]
-    for m in layers:
-        m._buffers["num_batches_tracked"] = None
+def _prepared(model: nn.Module):
+    """While tracing: BatchNorm's num_batches_tracked, which it would count up in place, is hidden (only momentum=None
+    reads it), and a forward pass that replaces a buffer is refused (the new value would be lost). Afterwards the model has
+    its own tensors back: functional_call leaves its stand-ins in a layer that is registered under two names."""
+    layers = [(m, dict(m._parameters), dict(m._buffers)) for m in model.modules()]
+    before = {}
+
+    def note(*_):
+        before.update({(prefix, k): b for prefix, m in model.named_modules() for k, b in m._buffers.items() if b is not None})
+
+    def check(*_):
+        for (prefix, k), b in before.items():
+            if model.get_submodule(prefix)._buffers.get(k) is not b:
+                raise UnsupportedModel(f"{prefix}{'.' if prefix else ''}{k}: a buffer replaced in the forward pass is not supported")
+
+    hooks = [model.register_forward_pre_hook(note), model.register_forward_hook(check)]
+    for m, _, _ in layers:
+        if isinstance(m, nn.modules.batchnorm._NormBase):
+            m._buffers["num_batches_tracked"] = None
     try:
         yield
     finally:
-        for m, counter in zip(layers, counters):
-            m._buffers["num_batches_tracked"] = counter
+        for h in hooks:
+            h.remove()
+        for m, params, buffers in layers:
+            m._parameters.update(params)
+            m._buffers.update(buffers)
 
 
 @contextmanager
@@ -204,24 +220,30 @@ def trace_step(model: nn.Module, loss_fn: Callable[[torch.Tensor, torch.Tensor],
         raise ValueError(f"optimizer {kind}: unknown option(s) {unknown}")
     o = {**defaults[kind], **o}
 
+    for name, p in model.named_parameters():
+        if not p.requires_grad:  # it would be trained: every parameter is a `param` of the graph
+            raise UnsupportedModel(f"{name}: a frozen parameter (requires_grad=False) is not supported")
     stats = _running_stats(model)
     args = (model, loss_fn, example_x, example_y, tracing_mode, kind, o, functionalize, stats)
-    with _without_batch_counters(model), torch.backends.mkldnn.flags(enabled=False):  # MKL-DNN's LSTM is one CPU-only op
+    with _prepared(model), torch.backends.mkldnn.flags(enabled=False):  # MKL-DNN's LSTM is one CPU-only op
         try:
             return _trace(*args, dropout=False)
         except _SeedNeeded:
             return _trace(*args, dropout=True)
 
 
-def _constants_to_inputs(gm: torch.fx.GraphModule, consts: dict[str, torch.Tensor], at: int) -> None:
+def _constants_to_inputs(gm: torch.fx.GraphModule, consts: dict[str, torch.Tensor], at: int, own: dict[int, str]) -> None:
     """Tensors the model made itself (get_attr nodes) become inputs after the first `at`, and entries `const.<n>` of
-    `consts`. Equal ones become one input."""
+    `consts`. Equal ones become one input. `own`: id -> name of the tensors that training changes, which can't be constants."""
     after = [n for n in gm.graph.nodes if n.op == "placeholder"][at]
     known, names = {}, (name for name in (f"const.{n}" for n in itertools.count()) if name not in consts)
     for node in [n for n in gm.graph.nodes if n.op == "get_attr"]:
         value = getattr(gm, node.target)
         if not isinstance(value, torch.Tensor) or isinstance(value, FakeTensor):
             raise UnsupportedModel(f"{node.target}: a value made in the model whose numbers the exporter can't read")
+        if id(value) in own:
+            raise UnsupportedModel(f"{own[id(value)]}: read by reference (through a list, or by the loss), so it would never "
+                                   "change there; read it as an attribute of its layer in the model's forward pass")
         value = value.detach().contiguous()
         key = (value.dtype, value.shape, value.reshape(-1).numpy().tobytes())
         if key not in known:
@@ -234,6 +256,7 @@ def _constants_to_inputs(gm: torch.fx.GraphModule, consts: dict[str, torch.Tenso
 
 
 def _trace(model, loss_fn, example_x, example_y, tracing_mode, kind, o, functionalize, stats, dropout) -> Trace:
+    own = {id(t): name for name, t in [*model.named_parameters(), *model.named_buffers()] if isinstance(t, nn.Parameter) or name in stats}
     trained = {name: p.detach() for name, p in model.named_parameters()}
     buffers = {name: b.detach() for name, b in model.named_buffers()}
     params = {**trained, **{name: buffers.pop(name) for name in stats}}
@@ -296,5 +319,5 @@ def _trace(model, loss_fn, example_x, example_y, tracing_mode, kind, o, function
         gm = make_fx(step_dropout if dropout else step, decomposition_table=rewrites.table(), tracing_mode="real")(*inputs)
     if functionalize:
         gm.graph.eliminate_dead_code()
-    _constants_to_inputs(gm, consts, len(params) + len(consts))
+    _constants_to_inputs(gm, consts, len(params) + len(consts), own)
     return Trace(gm, list(params), consts, list(state), ["lr", "seed"] if dropout else ["lr"], stats)

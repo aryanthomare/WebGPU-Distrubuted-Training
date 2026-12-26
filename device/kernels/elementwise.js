@@ -76,7 +76,13 @@ fn dropmask_(seed: u32, stream: u32, ctr: u32, e: u32, t: u32, scale: f32) -> f3
   let byte = (select(w.y, w.x, b < 4u) >> ((b % 4u) * 8u)) & 0xffu;
   return select(0.0, scale, byte >= t);
 }`;
-const cmp = (sym) => ({ castTo: (node, metaOf) => firstRefType(node, metaOf), expr: ([a, b]) => `select(0u, 1u, (${a}) ${sym} (${b}))` });
+/** The type a tensor and a number are compared in: an integer against a fraction in f32, a bool against a number as i32. */
+function numberType(node, metaOf) {
+  const type = firstRefType(node, metaOf), v = node.args[1];
+  if (type === 'f32' || (typeof v !== 'boolean' && !Number.isInteger(v))) return 'f32';
+  return type === 'u32' ? 'i32' : type;
+}
+const cmp = (sym) => ({ castTo: numberType, expr: ([a, b]) => `select(0u, 1u, (${a}) ${sym} (${b}))` });
 /** The type two tensors are compared in: f32 as soon as one is a float. */
 const commonType = (node, metaOf) => (node.args.some((a) => (a.fused ? a.fused.out : metaOf(a.ref)).dtype === 'float32') ? 'f32' : firstRefType(node, metaOf));
 /** minimum / maximum: `a` when it wins or is NaN, else `b` (so a NaN on either side stays). */
@@ -205,14 +211,8 @@ const SPECS = {
   'aten.log1p.default': { helpers: [LOG1P], expr: ([a]) => `log1p_(${a})` },
   // select, not max(): max(NaN, 0) may give 0 in WGSL, while torch's relu keeps NaN
   'aten.relu.default': { expr: ([a], node) => `select(${a}, ${literal(0, outType(node))}, (${a}) < ${literal(0, outType(node))})` },
-  'aten.le.Scalar': {
-    castTo: (node, metaOf) => firstRefType(node, metaOf), // compare in the tensor operand's own type
-    expr: ([a, b]) => `select(0u, 1u, (${a}) <= (${b}))`,
-  },
-  'aten.ne.Scalar': {
-    castTo: (node, metaOf) => firstRefType(node, metaOf), // compare in the tensor operand's own type
-    expr: ([a, b]) => `select(0u, 1u, (${a}) != (${b}))`,
-  },
+  'aten.le.Scalar': cmp('<='),
+  'aten.ne.Scalar': cmp('!='),
   'aten.where.self': {
     castTo: (node, metaOf, k) => (k === 0 ? 'u32' : outType(node)),
     expr: ([c, a, b]) => `select(${b}, ${a}, (${c}) != 0u)`,

@@ -117,6 +117,8 @@ def _node(node: torch.fx.Node) -> dict:
     op = _op_name(t)
     if t is torch.ops.aten.empty_permuted.default:  # uninitialized memory (only its shape is used): write zeros,
         op, args = "aten.full.default", [args[0], 0]  # so the graph has one defined result everywhere
+    if op == "aten.as_strided.default":  # e.g. circular padding: which elements it reads depends on the memory layout
+        raise ExportError(f"node {node.name}: as_strided (circular padding uses it) is not supported")
     # an open-ended slice (x[:, 4:]) traces with end = 2**63 - 1, as does its backward: clamp end to the dim's size
     at = {"aten.slice.Tensor": 1, "aten.slice_scatter.default": 2}.get(op)  # position of `dim`
     if at is not None and len(args) > at + 2 and isinstance(args[at + 2], int):

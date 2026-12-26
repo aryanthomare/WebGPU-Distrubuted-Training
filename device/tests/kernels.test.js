@@ -376,3 +376,19 @@ for (const [zoo, nodes] of [['image_zoo', 200], ['sequence_zoo', 400]]) {
     assert.ok(await testOps(ops, zoo) > nodes);
   });
 }
+
+test('an integer or bool compared with a number, as in torch; amax of a bool', async () => {
+  const run = async (op, x, v) => (await inPage('runSynthetic', `aten.${op}.Scalar`, [ref('x'), v], { dtype: 'bool', shape: x.shape }, { x })).data.map(Number);
+  const ints = t('int64', [3], [6, 7, 8]), bools = t('bool', [2], [0, 1]);
+  assert.deepEqual(await run('ge', ints, 7.5), [0, 0, 1]);
+  assert.deepEqual(await run('gt', ints, 6.5), [0, 1, 1]);
+  assert.deepEqual(await run('lt', ints, 7.5), [1, 1, 0]);
+  assert.deepEqual(await run('le', ints, 7.5), [1, 1, 0]);
+  assert.deepEqual(await run('eq', ints, 7.5), [0, 0, 0]);
+  assert.deepEqual(await run('ne', ints, 7.5), [1, 1, 1]);
+  assert.deepEqual(await run('ge', ints, 7), [0, 1, 1]);
+  assert.deepEqual(await run('gt', bools, 0.5), [0, 1]);
+  assert.deepEqual(await run('eq', bools, 2), [0, 0]);
+  const any = await inPage('runSynthetic', 'aten.amax.default', [ref('x'), [1], false], { dtype: 'bool', shape: [2] }, { x: t('bool', [2, 2], [0, 0, 0, 1]) });
+  assert.deepEqual(any.data.map(Number), [0, 1]);
+});

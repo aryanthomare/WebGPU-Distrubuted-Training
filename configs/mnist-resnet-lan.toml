@@ -18,8 +18,8 @@ min_devices = 2
 max_rounds = 60
 target_accuracy = 0.99  # 0 = off
 checkpoint_every = 10
-verify_tolerance = 0.05 # checked losses: max |gpu - ref| / (1 + |ref|). Wider than 1e-4: a ReLU input next to 0 flips
-                        # with rounding, and BatchNorm spreads that (docs/issues.md); a real fault measured 0.067 or more
+verify_steps = 3        # few steps and a tolerance above 1e-4: a ReLU input next to 0 flips with rounding, and BatchNorm
+verify_tolerance = 3e-3 # spreads that further every step (docs/issues.md). Checked losses: max |gpu - ref| / (1 + |ref|)
 round_tolerance = 0.05  # weights, when the whole round fits in verify_steps: ||gpu - ref|| / ||ref - start||
 
 [timing_override]       # deterministic mode: size chunks from these instead of measured timings

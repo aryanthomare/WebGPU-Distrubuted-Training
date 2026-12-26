@@ -47,7 +47,7 @@ const sum = (node, metaOf) => reduce(node, metaOf, `${storageType(node.out.dtype
 /** amax: a NaN among the elements wins, as in torch. */
 function amax(node, metaOf) {
   const float = node.out.dtype === 'float32';
-  const first = float ? literal(-Infinity, 'f32') : literal(-(2 ** 31), storageType(node.out.dtype));
+  const first = float ? literal(-Infinity, 'f32') : node.out.dtype === 'bool' ? 'u32(0)' : literal(-(2 ** 31), 'i32');
   const fold = (v) => (float ? `{ let v = ${v}; if (${isNan('v')} || (!${isNan('acc')} && v > acc)) { acc = v; } }` : `acc = max(acc, ${v});`);
   return reduce(node, metaOf, first, fold);
 }

@@ -22,7 +22,8 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   Seen on the RTX 5080 (2026-12-25): `mnist-resnet`'s check on join was 0.0085-0.010 off, limit 1e-4. One ReLU input of
   25,088 sat so close to 0 that rounding flipped its sign, which switches that pixel's gradient on or off. M3 against M3
   with its means off by 2e-6 (the GPU's rounding there) drifts the same way: losses by up to 3e-3 in 6 steps, a round of
-  53 steps' weights by 0.4-0.5. Both ResNet configs use `verify_tolerance = 0.05`; the reg8 fault below measured 0.067 or more.
+  53 steps' weights by 0.4-0.5. Both ResNet configs check only the
+  first 3 steps, within 3e-3 (the RTX is 3e-4 off there).
 - **AlexNet and VGG need single buffers of 144 and 392 MiB,** which some phones refuse (WebGPU's default is 128 MiB).
 - **Convolution kernels are still direct** (one thread per output element; matmul is tiled since 2026-11-10).
   Convolution backward's weight gradient loops over every sample and position per weight. LeNet-5 on the RTX 5080
