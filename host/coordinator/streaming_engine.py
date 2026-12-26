@@ -48,6 +48,7 @@ class StreamingCoordinator(Coordinator):
         self._unapplied: dict[str, dict[int, dict]] = {}  # device -> {round: master group}: sent, not reported applied
         self._reported = asyncio.Event()
         self._sending: set[asyncio.Task] = set()  # merge sends to network devices, not awaited
+        self._unscored: tuple[int, dict] | None = None  # the newest closed round and its weights, not evaluated yet
         self._end: str | None = None
         self._t0 = 0.0
         self._r0 = self.round
@@ -232,10 +233,7 @@ class StreamingCoordinator(Coordinator):
             del self._inflight[(r, did)]
         self.round = r
         self._uploads[r] = rnd.last_upload
-        self._metrics = await self._evaluate(self.weights)
-        self.log.event("eval", round=r, **self._metrics)
-        self._note(r, self.weights, self._metrics)
-        end = "max_rounds" if r >= self.cfg.max_rounds else self._target_reached(r, self._metrics)
+        end = "max_rounds" if r >= self.cfg.max_rounds else None
         if r % self.cfg.checkpoint_every == 0:
             self._checkpoint()
         if not end and not self.wait_for_devices and len(self.active) < self.cfg.min_devices:
@@ -252,9 +250,26 @@ class StreamingCoordinator(Coordinator):
                     if task is not None:
                         self._sending.add(task)
                         task.add_done_callback(self._sending.discard)
-        if end:
+        if end and self._end is None:
             self._end = end
             self._wake.set()
+        self._unscored = (r, self.weights)
+        if self._scoring is None or self._scoring.done():
+            self._scoring = asyncio.create_task(self._score_newest())
+        await asyncio.sleep(0)  # in virtual time this runs it, so simulated runs stop at the round that got there
+
+    async def _score_newest(self) -> None:
+        """Evaluate the newest closed round while the next ones train, one at a time: rounds that closed during an
+        evaluation, but the newest, are skipped. A target or patience ends the run when its evaluation is done."""
+        try:
+            while self._unscored is not None:
+                (rnd, weights), self._unscored = self._unscored, None
+                _, self._metrics = await self._score(rnd, weights)
+                reached = self._target_reached(rnd, self._metrics)
+                if reached and self._end in (None, "max_rounds", "stop", "no_devices"):
+                    self._end = reached
+        finally:
+            self._wake.set()  # the main loop sees the end, or this task's failure
 
     # ---- the run ----
     async def _run(self) -> RunSummary:
@@ -277,7 +292,8 @@ class StreamingCoordinator(Coordinator):
         closer = asyncio.create_task(self._close_rounds())
         try:
             while self._end is None:
-                for t in [closer, *self._loops.values()]:  # a crash in a device loop or the closer ends the run
+                # a crash in a device loop, the closer or an evaluation ends the run
+                for t in [closer, *self._loops.values(), *([self._scoring] if self._scoring else [])]:
                     if t.done() and not t.cancelled() and t.exception() is not None:
                         raise t.exception()
                 for did in sorted(self.active):  # a device's loop runs to the end of the run, or until it leaves
@@ -289,6 +305,8 @@ class StreamingCoordinator(Coordinator):
             for t in [closer, *self._loops.values(), *self._sending]:
                 t.cancel()
             await asyncio.gather(closer, *self._loops.values(), *self._sending, return_exceptions=True)
+        if self._scoring is not None:
+            await self._scoring  # the final weights' evaluation
         if self.checkpoint_round != self.round:  # the final checkpoint is always written
             self._checkpoint()
         await asyncio.gather(*self._checks)  # every verify event lands in the log before run_end

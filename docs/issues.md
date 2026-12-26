@@ -150,9 +150,8 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   2 of 8 end above the start with 0, none with 0.5 (0.10-0.12); the double count of float16 changes, since fixed, made
   no difference there. The test now sets 0.5. Open: does 0 also hurt real models with long rounds? Baby GPT on the LAN
   did better with 0.
-- **Streaming rounds shorter than an evaluation pile up** (2026-12-26): each round is evaluated before the next closes, so
-  `mnist-resnet` (1.4 s an evaluation) with 0.5 s rounds fell 103 rounds behind and its merges arrived ~28 s old, with no
-  warning. Use rounds longer than an evaluation; evaluating in the background, or skipping rounds, would lift this.
+- **The dashboard doesn't follow a streaming run** (2026-12-26): `dashboard/state.js` reads `e.devices` of `round_start`,
+  which streaming's event doesn't have, so every one throws and no round is shown. The run itself is not affected.
 - No prefetch in streaming mode: a job's first part downloads when the job starts.
 - At a New run, a device still training the last run's streaming job fails its next part (pruned) and logs a
   `hash_mismatch` in the new run's log; the new probe follows. A `run_state` "ended" could stop the job instead.

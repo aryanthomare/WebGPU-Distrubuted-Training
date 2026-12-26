@@ -140,7 +140,8 @@ When an assumption gets confirmed or overturned, move or edit it here.
     docs/superpowers/specs/2026-12-25-background-evaluation-design.md): `target_loss`, `target_accuracy` and `patience`
     are read from round r's evaluation at the end of round r + 1, which is kept, evaluated and checkpointed. Not late: a
     run's last round, a run about to pause for devices, and simulated runs in virtual time. Async mode still evaluates
-    before the device that triggered an update gets its next job.
+    before the device that triggered an update gets its next job. Streaming (2026-12-26) also evaluates in the
+    background, but its rounds never wait for it: rounds that close during an evaluation, but the newest, get none.
 - **Live verification (M3; policy approved 2026-11-16, spec
   docs/superpowers/specs/2026-11-16-verification-on-join-design.md; replaces the 2026-11-10 policy of a quick check of
   every device every round and full checks on join and every 10 rounds).** The graph itself is proven by M3; these checks

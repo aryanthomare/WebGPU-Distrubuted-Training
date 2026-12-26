@@ -91,7 +91,9 @@ when it is issued.
    still holds movement already averaged (2026-12-26). The uploads are combined by the run's
    strategy over those tensors only, weighted by the samples trained in job `r`. `fedavg` and `fedopt` both work
    (`fedopt` keeps its state per tensor). The other groups' master values do not change.
-3. Evaluate the global model; best round, targets, patience and checkpoints as today.
+3. Checkpoint when due, and evaluate the global model in the background (2026-12-26): one evaluation at a time, always of
+   the newest closed round, so rounds shorter than an evaluation are skipped, not queued. The final round is always
+   evaluated. Targets and patience stop the run when their evaluation is done, a few rounds late if rounds are short.
 4. Send group `g` (float16 runs: rounded through float16) to every active device, not awaited: a slow delivery
    holds up nothing.
 
@@ -106,7 +108,7 @@ back on the clock, so unequal devices do not drift apart.
 (`T_0 + r × target_seconds`) is cancelled as today (`dropped`, reason `deadline`, its samples back to the pool).
 The round is averaged without it. The device keeps what it trained, gets its next job and still receives merges.
 
-**Merge delay** is not a setting: it is what upload, averaging, evaluation and download take. The `merge` event
+**Merge delay** is not a setting: it is what upload, averaging and download take. The `merge` event
 logs it per device.
 
 ### Edge cases

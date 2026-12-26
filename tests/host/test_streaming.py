@@ -565,6 +565,77 @@ def test_float16_round_averages_the_devices_weights(tmp_path, case, fragments):
                 assert torch.allclose(w[r][k], want[k], rtol=0, atol=5e-4), (r, k, (w[r][k] - want[k]).abs().max())
 
 
+# ---- evaluation in the background ----
+from host.coordinator.evaluate import evaluate  # noqa: E402
+from host.encoding import decode_tensor_set  # noqa: E402
+
+
+@pytest.fixture
+def slow_eval(monkeypatch):
+    """Every evaluation after the first takes 1 simulated second: over three 0.3 s rounds. Returns the settings."""
+    from host.coordinator.streaming_engine import StreamingCoordinator
+    real, at = StreamingCoordinator._evaluate, {"seconds": 1.0, "running": 0, "most": 0, "fail": False}
+
+    async def slow(self, weights):
+        if self.round:
+            at["running"] += 1
+            at["most"] = max(at["most"], at["running"])
+            await asyncio.sleep(at["seconds"])
+            at["running"] -= 1
+            if at["fail"]:
+                raise RuntimeError("evaluation broke")
+        return await real(self, weights)
+
+    monkeypatch.setattr(StreamingCoordinator, "_evaluate", slow)
+    return at
+
+
+class Clocked(SimDevice):
+    """Keeps when each round's merge was sent to it."""
+
+    def merge(self, rnd, tensors, alpha):
+        self.__dict__.setdefault("sent_at", {})[rnd] = asyncio.get_running_loop().time()
+        super().merge(rnd, tensors, alpha)
+
+
+def test_a_slow_evaluation_holds_up_no_round(tmp_path, slow_eval):
+    t, a = [], sdev("a", cls=Clocked)
+    c, s, ev = srun(replace(S, max_rounds=12, checkpoint_every=1), [a, sdev("b", 3e-3)], tmp_path, watch=_times(t))
+    t0 = next(x[3] for x in t if x[0] == "run_start")
+    for r, sent in a.sent_at.items():  # the round's end, or its last result when that came later
+        last = max(x[3] for x in t if x[0] == "result" and x[2] == r)
+        assert sent == pytest.approx(max(t0 + r * S.target_seconds, last), abs=1e-6), r
+    evals = of(ev, "eval")
+    rounds = [e["round"] for e in evals]
+    assert s.rounds == 12 and rounds == sorted(set(rounds)) and rounds[-1] == 12  # the final weights always are
+    assert 3 <= len(rounds) < 8 and slow_eval["most"] == 1  # one at a time, the newest round each time
+    for e in evals:  # each names the round whose weights it scored
+        w = decode_tensor_set((s.run_dir / "checkpoints" / f"round-{e['round']:05d}.wgts").read_bytes())
+        assert evaluate(c.model, c.loss_fn, w, c.test_x, c.test_y)["loss"] == pytest.approx(e["loss"], abs=1e-9)
+    assert (ev[-1]["event"], ev[-1]["loss"], s.loss) == ("run_end", evals[-1]["loss"], evals[-1]["loss"])
+    assert s.best_round == min(evals, key=lambda e: e["loss"])["round"]
+
+
+def test_a_target_stops_the_run_when_its_evaluation_is_done(tmp_path, slow_eval):
+    c, s, ev = srun(replace(S, max_rounds=50, target_loss=10.0), [sdev("a"), sdev("b", 3e-3)], tmp_path)
+    first = of(ev, "eval")[0]["round"]
+    assert s.stopped_by == "target_loss" and first < s.rounds <= first + 4
+    assert of(ev, "eval")[-1]["round"] == s.rounds == of(ev, "checkpoint")[-1]["round"]
+
+
+def test_a_target_met_in_the_last_round_is_the_reason(tmp_path, slow_eval):  # as in sync mode
+    c, s, ev = srun(replace(S, max_rounds=1, target_loss=10.0), [sdev("a"), sdev("b", 3e-3)], tmp_path)
+    assert (s.stopped_by, s.rounds) == ("target_loss", 1)
+
+
+def test_a_failed_evaluation_ends_the_run(tmp_path, slow_eval):
+    slow_eval["fail"] = True
+    with pytest.raises(RuntimeError, match="evaluation broke"):
+        srun(replace(S, max_rounds=50), [sdev("a"), sdev("b", 3e-3)], tmp_path)
+    [log] = tmp_path.glob("*/events.jsonl")
+    assert max(json.loads(x)["round"] for x in log.read_text().splitlines() if '"job"' in x) < 10  # at once
+
+
 def test_same_seed_same_log(tmp_path):
     def log():
         ev = srun(S, [sdev("a"), sdev("b", 3e-3)], tmp_path)[2]
