@@ -16,6 +16,7 @@ strategy = "fedavg"
 target_seconds = 1.0
 mode = "streaming"
 fragments = 2
+merge_alpha = 0.5  # not the default 0: with jobs of up to ~36,000 steps at lr 0.1, 0 can end above the starting loss
 deadline_factor = 8.0  # cut-off 8 s after a round starts, so the first probe (shaders compiling, ~1.4 s) fits
 min_devices = 2
 max_rounds = 6

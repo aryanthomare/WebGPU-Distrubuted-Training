@@ -151,6 +151,10 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   `StreamingCoordinator._close` adds both to the master. Seen with `mnist-resnet`, `fragments = 1`, 0.3 s rounds: every
   running variance went to 0 and the test loss to 5e8 for one round. Trained weights take the same path. Float32 runs send
   the weights themselves and are not affected. Until it is fixed, don't train a BatchNorm model with float16 streaming.
+- **`merge_alpha = 0` is erratic when jobs are very long** (2026-12-26): the spiral end-to-end run (2 fragments, up to
+  36,635 steps a job, lr 0.1) once ended at loss 1.38, above its start (1.09). Replaying its schedule with 8 sample orders:
+  2 of 8 end above the start with 0, none with 0.5 (0.10-0.12); the double count above changes nothing there. The test now
+  sets 0.5. Open: does 0 also hurt real models with long rounds? Baby GPT on the LAN did better with 0.
 - No prefetch in streaming mode: a job's first part downloads when the job starts.
 - At a New run, a device still training the last run's streaming job fails its next part (pruned) and logs a
   `hash_mismatch` in the new run's log; the new probe follows. A `run_state` "ended" could stop the job instead.
