@@ -10,16 +10,19 @@ const fx = (name) => new Uint8Array(fixture(`fixtures/ir/spiral_mlp/${name}`));
 const CHUNK_ROWS = decodeTensorSet(fx('chunk.wgts')).get('x').shape[0];
 
 async function setup({ corrupt = 0, loadError, runError, uploadError, badPart = false, cacheBytes = 0, rangeErrors = 0,
-  matmulChoice = null, changeError, setErrors = [] } = {}) {
+  matmulChoice = null, changeError, setErrors = [], uploadFails = 0, onRun = () => {} } = {}) {
   const objs = new Map();
   const add = async (bytes) => { const id = await contentId(bytes); objs.set(id, bytes); return id; };
   const ids = { graph: await add(fx('graph.json')), weights: await add(fx('weights.wgts')),
     probe: await add(fx('probe.wgts')), chunk: await add(fx('chunk.wgts')) };
   ids.parts = [await add(rows(fx('chunk.wgts'), 0, 16)), await add(rows(fx('chunk.wgts'), 16, CHUNK_ROWS))];
+  ids.merge = await add(rows(fx('chunk.wgts'), 0, 8)); // any tensor set: the fake runtime only logs the merge
+  ids.badMerge = 'f'.repeat(64); // not served: fails its download every time
   const sent = [], fetched = [], uploads = [], uploadOpts = [], log = [];
   const weights = decodeTensorSet(fx('after_chunk.wgts'));
   const changes = decodeTensorSet(fixture('fixtures/transfer/spiral_change.wgts'));
-  const reads = { weights: 0, changes: 0 };
+  const reads = { weights: 0, changes: 0 }, named = { weights: [], changes: [] }; // named: the names each read asked for
+  let uploadFailsLeft = uploadFails, runs = 0;
   let loads = 0, corruptLeft = corrupt, rangeLeft = rangeErrors;
   const setLeft = [...setErrors]; // errors the next setWeights calls reject with, in order (the GPU's, async)
   const runtime = {
@@ -34,31 +37,36 @@ async function setup({ corrupt = 0, loadError, runError, uploadError, badPart = 
       if (runError) throw new Error(runError);
       const n = chunk.get('x').shape[0], steps = n / 8;
       log.push(`run-start ${n}`);
+      onRun(++runs); // the test can deliver a message while this part trains
       await new Promise((r) => setTimeout(r, 5));
       log.push(`run-end ${n}`);
       return { losses: Array.from({ length: steps }, (_, i) => 1 - i / 100), steps, gpuMs: 2 };
     },
-    async readWeights() { reads.weights++; return weights; },
-    async readChanges() {
+    async readWeights(names) { reads.weights++; named.weights.push(names ?? null); return weights; },
+    async merge(tensors, alpha) { log.push(`merge ${alpha}`); },
+    async readChanges(names) {
       reads.changes++;
+      named.changes.push(names ?? null);
       if (changeError) throw Object.assign(new Error(changeError), { code: 'non_finite' });
       return changes;
     },
     destroy() {},
   };
   const agent = new Agent({
-    send: (m) => sent.push(m),
+    send: (m) => { sent.push(m); log.push(`send ${m.type}`); },
     getObject: async (id) => {
       fetched.push(id);
       log.push(`fetch ${id}`);
       if (id === ids.weights && rangeLeft-- > 0) throw new RangeError('Array buffer allocation failed');
       if (badPart && id === ids.parts[1]) return new Uint8Array([1, 2, 3]); // always fails its hash check
       const bytes = objs.get(id);
+      if (!bytes) throw new Error(`GET /obj/${id}: 404`);
       if (corruptLeft-- > 0) { const bad = new Uint8Array(bytes); bad[bad.length - 1] ^= 1; return bad; }
       return bytes;
     },
     upload: async (round, bytes, opts) => {
       if (uploadError) throw new Error(uploadError);
+      if (uploadFailsLeft-- > 0) throw new Error(`upload for round ${round}: 409 not the current round`);
       uploads.push(bytes);
       uploadOpts.push(opts);
       return `w${round}`;
@@ -66,7 +74,7 @@ async function setup({ corrupt = 0, loadError, runError, uploadError, badPart = 
     loadRuntime: async () => { loads++; if (loadError) throw new Error(loadError); return runtime; },
     cacheBytes,
   });
-  return { agent, ids, sent, fetched, uploads, uploadOpts, weights, log, reads, loads: () => loads };
+  return { agent, ids, sent, fetched, uploads, uploadOpts, weights, log, reads, named, loads: () => loads };
 }
 
 const probe = (ids, round) => ({ type: 'probe', round, graph_id: ids.graph, weights_id: ids.weights,
@@ -360,4 +368,101 @@ test('welcome drops held prefetches', async () => {
   await agent.handle({ type: 'welcome', accepted: true });
   await agent.handle(probe(ids, 1));
   assert.equal(fetched.filter((f) => f === ids.probe).length, 2);
+});
+
+// ---- streaming mode (protocol 6) ----
+const sjob = (ids, round, chunkIds = [ids.chunk], extra = {}) => ({ ...job(ids, round, chunkIds), stream: true,
+  group: ['0.weight'], ...extra });
+const merge = (ids, round, alpha, id = ids.merge) => ({ type: 'merge', round, weights_id: id, alpha });
+
+test('a streaming job trains from the current weights and uploads only its group', async () => {
+  const { agent, ids, sent, named } = await setup();
+  await agent.handle(probe(ids, 1));
+  await agent.handle(sjob(ids, 3)); // not the probe's round: it needs no probe of its own
+  await agent.handle(sjob(ids, 4));
+  assert.deepEqual(sent.map((m) => [m.type, m.round]), [['probe_result', 1], ['result', 3], ['result', 4]]);
+  assert.deepEqual(named.weights, [['0.weight'], ['0.weight']]);
+  assert.deepEqual(sent.slice(1).map((m) => m.samples), [8 + CHUNK_ROWS, CHUNK_ROWS]); // the probe's rows count once
+});
+
+test('a merge is applied before the next part, mid-job, and acknowledged', async () => {
+  let agent, ids;
+  // runs: 1 probe, 2 the first job, 3-4 the two-part job; a merge lands while part 1 trains
+  const box = await setup({ onRun: (n) => n === 3 && agent.arrived(merge(ids, 3, 0.6)) });
+  ({ agent, ids } = box);
+  const { sent, log } = box;
+  await agent.handle(probe(ids, 1));
+  await agent.handle(sjob(ids, 2));
+  assert.equal(agent.arrived(merge(ids, 2, 0.4)), true); // not queued behind the jobs
+  await agent.handle(sjob(ids, 3, ids.parts));
+  const starts = log.flatMap((x, i) => (x.startsWith('run-start') ? [i] : []));
+  const at = (x) => log.indexOf(x);
+  assert.ok(at('merge 0.4') < starts[2] && at('merge 0.6') > starts[2] && at('merge 0.6') < starts[3], log.join(' | '));
+  const merged = sent.filter((m) => m.type === 'merged');
+  assert.deepEqual(merged, [{ type: 'merged', round: 2, step: 0 }, { type: 'merged', round: 3, step: 2 }]);
+  assert.ok(sent.indexOf(merged[1]) < sent.findIndex((m) => m.type === 'result' && m.round === 3));
+});
+
+test('merges wait for the first job after a probe', async () => {
+  let agent, ids;
+  const box = await setup({ onRun: (n) => n === 2 && agent.arrived(merge(ids, 1, 0.4)) }); // during job 2's part 1
+  ({ agent, ids } = box);
+  await agent.handle(probe(ids, 1));
+  await agent.handle(sjob(ids, 2, ids.parts));
+  assert.equal(box.log.indexOf('merge 0.4'), -1);
+  await agent.handle(sjob(ids, 3));
+  assert.deepEqual(box.sent.filter((m) => m.type === 'merged'), [{ type: 'merged', round: 1, step: 0 }]);
+});
+
+test('a merge that arrives after a probe message is kept, one before it is dropped', async () => {  // Review Focus 1
+  const { agent, ids, log } = await setup();
+  assert.equal(agent.arrived(merge(ids, 1, 0.1)), true);
+  assert.equal(agent.arrived(probe(ids, 2)), false); // queued as before
+  agent.arrived(merge(ids, 2, 0.2));
+  await agent.handle(probe(ids, 2));
+  await agent.handle(sjob(ids, 3));
+  await agent.handle(sjob(ids, 4));
+  assert.equal(log.indexOf('merge 0.1'), -1);
+  assert.ok(log.indexOf('merge 0.2') >= 0, log.join(' | '));
+});
+
+test('a streaming job with nothing to stream from is answered no_weights', async () => {
+  const fresh = await setup();
+  await fresh.agent.handle(sjob(fresh.ids, 1));
+  assert.deepEqual(fresh.sent.map((m) => [m.type, m.code, m.round]), [['error', 'no_weights', 1]]);
+  const broken = await setup({ runError: 'GPU device lost (destroyed)' });
+  await broken.agent.handle(probe(broken.ids, 1)); // gpu_error
+  await broken.agent.handle(sjob(broken.ids, 2));
+  assert.deepEqual(broken.sent.map((m) => m.code), ['gpu_error', 'no_weights']);
+});
+
+test('a failed merge download stops streaming until the next probe', async () => {  // Review Focus 3
+  const { agent, ids, sent, uploads } = await setup();
+  await agent.handle(probe(ids, 1));
+  await agent.handle(sjob(ids, 2));
+  agent.arrived(merge(ids, 2, 0.4, ids.badMerge));
+  await agent.handle(sjob(ids, 3));
+  await agent.handle(sjob(ids, 4));
+  assert.deepEqual(sent.slice(1).map((m) => [m.type, m.round, m.code]),
+    [['result', 2, undefined], ['error', 3, 'hash_mismatch'], ['error', 4, 'no_weights']]);
+  assert.equal(uploads.length, 1);
+  await agent.handle(probe(ids, 5));
+  await agent.handle(sjob(ids, 6));
+  assert.deepEqual(sent.at(-1).type, 'result');
+});
+
+test('a refused streaming upload is not an error, and streaming goes on', async () => {  // Review Focus 2
+  const { agent, ids, sent } = await setup({ uploadFails: 1 });
+  await agent.handle(probe(ids, 1));
+  await agent.handle(sjob(ids, 2)); // cut off by the host: 409
+  await agent.handle(sjob(ids, 3));
+  assert.deepEqual(sent.map((m) => [m.type, m.round]), [['probe_result', 1], ['result', 3]]);
+});
+
+test('float16 streaming jobs upload the change of the group', async () => {
+  const { agent, ids, reads, named } = await setup();
+  await agent.handle(probe(ids, 1));
+  await agent.handle(sjob(ids, 2, [ids.chunk], { result_kind: 'change' }));
+  assert.deepEqual(named.changes, [['0.weight']]);
+  assert.equal(reads.weights, 0);
 });

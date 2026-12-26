@@ -67,8 +67,8 @@ async function connect() {
       token = msg.session_token ?? null;
       if (!msg.accepted) stopped = true;
     }
-    if (msg.type === 'prefetch') agent.prefetch(msg); // at once: it downloads while the queued job trains
-    else chain = chain.then(() => agent.handle(msg));
+    // prefetch and merge at once: they download while the queued job trains
+    if (!agent.arrived(msg)) chain = chain.then(() => agent.handle(msg));
   };
   ws.onclose = (e) => {
     if (e.code === 4001) { // the host replaced this connection: the same device ID connected from another tab
