@@ -120,6 +120,40 @@ def test_a_dropped_device_downloads_again(tmp_path):
     assert nxt and nxt[0] == "probe", nxt
 
 
+class SilentOnce(NetClient):
+    """Applies the merges of one streaming job and trains it, but sends no result: the host cuts it off."""
+    silent = None
+
+    async def on_stream(self, msg):
+        if self.silent is None and self.merges and not self.hold:
+            self.silent = msg["round"]
+        await super().on_stream(msg)
+
+    async def post_upload(self, rnd, *a, **kw):
+        return (409, {}) if rnd == self.silent else await super().post_upload(rnd, *a, **kw)
+
+
+def test_merges_of_a_cut_off_job_are_not_lost(tmp_path):
+    a = SilentOnce("", "dev-a")
+    c, s, ev = run(replace(NS, weights="float16", deadline_factor=3, max_rounds=10), tmp_path, [a, NetClient("", "dev-b")])
+    assert [(e["device"], e["round"], e["reason"]) for e in of(ev, "dropped")] == [("dev-a", a.silent, "deadline")]
+    logged = [e["round"] for e in of(ev, "merge") if e["device"] == "dev-a"]
+    assert len(logged) > 1 and logged == [r for r, _ in a.applied][:len(logged)]  # the last job may outlive the run
+
+
+class MadeUpMerge(NetClient):
+    """Reports a merge it was never sent."""
+
+    async def on_stream(self, msg):
+        await self.ws.send_json({"type": "merged", "round": 999, "step": 0})
+        await super().on_stream(msg)
+
+
+def test_a_made_up_merge_is_ignored(tmp_path):
+    c, s, ev = run(NS, tmp_path, [MadeUpMerge("", "dev-a"), NetClient("", "dev-b")])
+    assert s.stopped_by == "max_rounds" and not [e for e in of(ev, "merge") if e["round"] == 999]
+
+
 def test_waits_for_min_devices(tmp_path):
     async def main():
         c, server, base = await start(NS, tmp_path)

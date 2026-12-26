@@ -85,7 +85,10 @@ when it is issued.
 
 **Per round, one collector** (rounds close in order):
 1. Wait until every device that was issued job `r` has uploaded, dropped, or passed the cut-off.
-2. Average the group: each upload becomes `master + change` for the group's tensors, combined by the run's
+2. Average the group: each upload becomes `base + change` for the group's tensors, where `base` is the float32 master
+   the change was measured from: the one behind the last merge of the group the device reported applying, or its
+   download. Not always the newest master: a device can upload before the last merge reaches it, and its change then
+   still holds movement already averaged (2026-12-26). The uploads are combined by the run's
    strategy over those tensors only, weighted by the samples trained in job `r`. `fedavg` and `fedopt` both work
    (`fedopt` keeps its state per tensor). The other groups' master values do not change.
 3. Evaluate the global model; best round, targets, patience and checkpoints as today.

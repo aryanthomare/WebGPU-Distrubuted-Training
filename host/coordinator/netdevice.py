@@ -101,7 +101,7 @@ class NetDevice:
         self._half = False  # the latest probe sent float16 weights: merges are encoded the same way
         self.upload_keys: list[str] | None = None  # streaming: the group a pending job uploads (server.py checks it)
         self._streams = 0  # streaming jobs since the latest probe
-        self._merges: list[dict] = []  # merged replies since the pending job was sent: {round, step, t}
+        self._merges: list[dict] = []  # merged replies since the last result or probe: {round, step, t}
         self._merge_send: asyncio.Task | None = None  # the latest merge send: the next one waits for it
 
     @property
@@ -153,6 +153,7 @@ class NetDevice:
         reply, seconds = await self._exchange("probe_result", rnd, {
             "type": "probe", "round": rnd, "graph_id": self.graph_id, "weights_id": wid, "batch_id": bid,
             "hyper": hyper})
+        self._merges = []  # of an earlier job, onto weights this download replaced
         if not _number(reply.get("loss")):
             raise DeviceDropped(f"{self.device_id}: probe_result has no valid loss")
         return ProbeResult(loss=float(reply["loss"]), seconds=seconds, gpu_ms=_gpu_ms(reply), matmul=_matmul(reply))
@@ -207,13 +208,13 @@ class NetDevice:
     async def stream(self, rnd: int, chunk: dict, hyper: dict, group: list[str], change: bool = False,
                      compress: bool = False) -> TrainResult:
         """One streaming job: the device trains from its own weights and optimizer state and uploads only the
-        group (weights, or with `change` their change since its reference). merges: the merged replies that came
-        while it ran, each stamped with the host's clock."""
+        group (weights, or with `change` their change since its reference). merges: the merged replies since the
+        last result (a cut-off job's too), each stamped with the host's clock."""
         encoded = [encode_tensor_set(p, shuffle=True) for p in split_chunk(chunk, self._probe_rows)]
         cids, sizes = [await self.store.put_async(p, rnd) for p in encoded], list(map(len, encoded))
         rows, steps = _rows(chunk), _rows(chunk) // self._probe_rows
         self._sent(rnd, "job", {"chunk": sum(sizes)}, cids, chunk_parts=len(cids))
-        self.wants_change, self.upload_keys, self._merges = change, list(group), []
+        self.wants_change, self.upload_keys = change, list(group)
         try:
             reply, seconds = await self._exchange("result", rnd, {
                 "type": "job", "round": rnd, "chunk_ids": cids, "steps": steps, "hyper": hyper, "stream": True,

@@ -21,7 +21,7 @@ from host.transfer import start_weights
 class _Round:
     issued: set = field(default_factory=set)  # devices given a job for this round
     reported: set = field(default_factory=set)  # ... whose job has ended (result, drop or cut-off)
-    results: list = field(default_factory=list)  # (device, TrainResult)
+    results: list = field(default_factory=list)  # (device, TrainResult, the group's weights it holds)
     last_upload: float | None = None  # virtual time of its last result
 
 
@@ -43,6 +43,9 @@ class StreamingCoordinator(Coordinator):
         self._last: dict[str, int] = {}  # device -> the round of its latest job
         self._probes: dict[str, tuple] = {}  # device -> (start weights, probe samples, ProbeResult) for its first job
         self._uploads: dict[int, float] = {}  # closed round -> time of its last result (merge delays)
+        # what each device's float16 changes are measured from: per tensor, the master it was last sent and has applied
+        self._base: dict[str, dict[str, torch.Tensor]] = {}
+        self._unapplied: dict[str, dict[int, dict]] = {}  # device -> {round: master group}: sent, not reported applied
         self._reported = asyncio.Event()
         self._sending: set[asyncio.Task] = set()  # merge sends to network devices, not awaited
         self._end: str | None = None
@@ -83,6 +86,8 @@ class StreamingCoordinator(Coordinator):
 
     def leave(self, device) -> None:
         super().leave(device)
+        if self.devices.get(device.device_id) is device:
+            self._unapplied.pop(device.device_id, None)
         self._wake.set()
 
     def _round(self, r: int) -> _Round:
@@ -141,6 +146,7 @@ class StreamingCoordinator(Coordinator):
         self._last[did] = r  # a probe that fails moves the device on, so a retry is for a later round
         hyper = self.hyper_for(r, did, cfg.lr)
         start, self._ready[did] = self._start(), self.round
+        self._base[did], self._unapplied[did] = dict(self.weights), {}
         probe_idx = self.pool.take(cfg.batch_size)
         p = await self._phase(lambda: dev.probe(r, self.ir, start, self._batch(probe_idx), hyper, half=self.half),
                               cfg.deadline_factor * cfg.target_seconds)
@@ -177,10 +183,17 @@ class StreamingCoordinator(Coordinator):
             self.log.event("result", round=r, device=did, group=g, samples_trained=t.samples, losses=t.losses,
                            seconds=t.seconds, gpu_ms=t.gpu_ms)
             for m in t.merges or []:
+                applied = self._unapplied.get(did, {}).pop(m["round"], None)
+                if applied is None:
+                    continue  # not a merge this device was sent
+                self._base[did].update(applied)
                 self.log.event("merge", round=m["round"], group=m["round"] % self.fragments, device=did,
                                step=m["step"], delay_s=round(m["t"] - self._uploads[m["round"]], 6))
             self.last_chunk[did] = (len(chunk_idx), t.seconds)
-            rnd.results.append((did, t))
+            # float16 runs: the change goes on the float32 master it was measured from, never on the float16 values the
+            # device holds. That is not always the newest master: a device can upload before the last merge reaches it
+            held = t.weights if t.change is None else {k: self._base[did][k] + d for k, d in t.change.items()}
+            rnd.results.append((did, t, held))
             rnd.last_upload = now
             if first:
                 self._request_checks(r, [Work(r, did, start, probe_idx, chunk_idx, p.loss, t.losses, None)],
@@ -211,13 +224,11 @@ class StreamingCoordinator(Coordinator):
 
     async def _close(self, r: int, rnd: _Round) -> None:
         group = self.groups[r % self.fragments]
-        # float16 runs: the master plus the decoded change, never the float16 values the device holds
-        results = [Result(did, {k: t.weights[k] if t.change is None else self.weights[k] + t.change[k] for k in group},
-                          t.samples, t.losses)
-                   for did, t in sorted(rnd.results, key=lambda x: x[0])]
+        results = [Result(did, {k: held[k] for k in group}, t.samples, t.losses)
+                   for did, t, held in sorted(rnd.results, key=lambda x: x[0])]
         if results:
             self.weights = {**self.weights, **self.strategy.combine({k: self.weights[k] for k in group}, results)}
-        for did, _ in rnd.results:
+        for did, *_ in rnd.results:
             del self._inflight[(r, did)]
         self.round = r
         self._uploads[r] = rnd.last_upload
@@ -232,10 +243,11 @@ class StreamingCoordinator(Coordinator):
         if not end and self._stop:
             end = "stop"
         if results:  # every device whose download is older than this round blends the group in
-            sent = StartSet(start_weights({k: self.weights[k] for k in group}) if self.half else
-                            {k: self.weights[k] for k in group})  # one encode for every network device
+            master = {k: self.weights[k] for k in group}
+            sent = StartSet(start_weights(master) if self.half else master)  # one encode for every network device
             for did in sorted(self.active):
                 if self._ready.get(did, r) < r:
+                    self._unapplied[did][r] = master
                     task = self.devices[did].merge(r, sent, self.alpha)
                     if task is not None:
                         self._sending.add(task)

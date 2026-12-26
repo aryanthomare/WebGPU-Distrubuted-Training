@@ -521,6 +521,50 @@ def test_float16_streaming_round(tmp_path):                            # Review 
     assert all(torch.equal(dev._sent[1][k], sent[k]) for dev in (a, b) for k in g)
 
 
+class CutAfterTraining(Rec):
+    """Trains its job for round `at`, applying the merges that arrived, but never answers: the host cuts it off."""
+    at: int = 0
+
+    async def stream(self, rnd, *a, **kw):
+        t = await super().stream(rnd, *a, **kw)
+        if rnd == self.at:
+            del self.out[rnd]
+            await asyncio.sleep(1e6)
+        return t
+
+
+def _own_average(w, devs, r, group):
+    """The average of what the devices themselves held after job r, for the devices that answered it."""
+    got = [d.out[r] for d in devs if r in d.out]
+    n = sum(t.samples for t in got)
+    return {k: sum(t.weights[k] * (t.samples / n) for t in got) for k in group}
+
+
+@pytest.mark.parametrize("fragments", [1, 2])
+@pytest.mark.parametrize("case", ["late round", "slow merge", "cut off"])
+def test_float16_round_averages_the_devices_weights(tmp_path, case, fragments):
+    """A change is measured from the values the device was last sent. When it uploads before it has the merge of the
+    group's previous round, adding its change to the newest master would count its earlier movement twice."""
+    a, b, w = sdev("a", cls=Rec), sdev("b", 3e-3, cls=Rec), {}
+    if case == "late round":  # b answers round 2 late, so a's next uploads come before it closes
+        b = type("Late", (Stalls, Rec), {})("b", 0.05, 3e-3, wait=True)
+        b.at, b.stall = 2, 1.2
+    elif case == "slow merge":
+        a, b = sdev("a", cls=Rec, merge_delay_s=0.7), sdev("b", 3e-3, cls=Rec, merge_delay_s=0.7)
+    else:
+        b = sdev("b", 3e-3, cls=CutAfterTraining)
+        b.at = 4
+    cfg = replace(S, weights="float16", fragments=fragments, max_rounds=8, deadline_factor=4 if case == "cut off" else 8)
+    _, s, ev = srun(cfg, [a, b], tmp_path, watch=snapshots(w))
+    assert s.rounds == 8 and len(of(ev, "dropped")) == (case == "cut off")
+    g = groups(w[1], fragments)
+    for r in range(1, 9):
+        if any(r in d.out for d in (a, b)):
+            want = _own_average(w, (a, b), r, g[r % fragments])
+            for k in want:  # the devices hold float16 values, the master float32: hence the tolerance
+                assert torch.allclose(w[r][k], want[k], rtol=0, atol=5e-4), (r, k, (w[r][k] - want[k]).abs().max())
+
+
 def test_same_seed_same_log(tmp_path):
     def log():
         ev = srun(S, [sdev("a"), sdev("b", 3e-3)], tmp_path)[2]

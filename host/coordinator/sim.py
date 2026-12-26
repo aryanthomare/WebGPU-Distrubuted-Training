@@ -26,7 +26,7 @@ class TrainResult:
     seconds: float
     gpu_ms: float | None = None
     change: dict[str, torch.Tensor] | None = None  # float16 runs: the round's change, as the host decoded it
-    merges: list[dict] | None = None  # streaming: {round, step, t} of each merge applied during the job
+    merges: list[dict] | None = None  # streaming: {round, step, t} of each merge applied since the last result
 
 
 class DeviceDropped(Exception):
@@ -67,6 +67,7 @@ class SimDevice:
         self._probe_rows = self._rows(batch)
         self._ref = dict(self._start)  # streaming: per tensor, the last global values the device was sent
         self._jobs = 0  # streaming jobs since this download
+        self._merges: list[dict] = []  # streaming: merges applied since the last result (a cut-off job's too)
         seconds = self.fixed_s + self.per_sample_s * self._probe_rows
         if self.wait:
             await asyncio.sleep(seconds)
@@ -93,7 +94,7 @@ class SimDevice:
         """Round rnd's averaged group, usable merge_delay_s from now; applied before a later step of a later job."""
         self._inbox.append((asyncio.get_running_loop().time() + self.merge_delay_s, rnd, tensors, alpha))
 
-    def _apply_merges(self, now: float, step: int, applied: list[dict]) -> None:
+    def _apply_merges(self, now: float, step: int) -> None:
         ready = sorted((m for m in self._inbox if m[0] <= now), key=lambda m: m[1])
         for m in ready:
             self._inbox.remove(m)
@@ -101,7 +102,7 @@ class SimDevice:
             for k, g in tensors.items():  # the optimizer state is left alone
                 self._weights[k] = alpha * self._weights[k] + (1 - alpha) * g
                 self._ref[k] = g
-            applied.append({"round": rnd, "step": step, "t": now})
+            self._merges.append({"round": rnd, "step": step, "t": now})
 
     async def stream(self, rnd: int, chunk: dict, hyper: dict, group: list[str], change: bool = False,
                      compress: bool = False) -> TrainResult:
@@ -113,14 +114,14 @@ class SimDevice:
         loop, b = asyncio.get_running_loop(), self._ir["batch_size"]
         first = self._jobs == 0
         self._jobs += 1
-        rows, seconds, losses, merges = self._rows(chunk), 0.0, [], []
+        rows, seconds, losses = self._rows(chunk), 0.0, []
         if first:  # only the first job after a download pays the fixed cost
             seconds += self.fixed_s
             if self.wait:
                 await asyncio.sleep(self.fixed_s)
         for i in range(rows // b):
             if not first:
-                self._apply_merges(loop.time(), i, merges)
+                self._apply_merges(loop.time(), i)
             part = {k: v[i * b:(i + 1) * b] for k, v in chunk.items()}
             self._weights, step_losses = run_chunk(self._ir, {**self._weights, **self._consts}, part, hyper,
                                                    state=self._state)
@@ -131,5 +132,6 @@ class SimDevice:
         local = {k: self._weights[k] for k in group}
         delta = sim_change(local, {k: self._ref[k] for k in group}) if change else None
         weights = local if delta is None else {k: self._ref[k] + delta[k] for k in group}
+        merges, self._merges = self._merges, []
         return TrainResult(weights=weights, losses=losses, samples=rows + (self._probe_rows if first else 0),
                            seconds=seconds, gpu_ms=seconds * 1000, change=delta, merges=merges)
