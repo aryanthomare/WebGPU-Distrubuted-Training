@@ -4,7 +4,7 @@
 // No DOM access: M8 runs this in a web worker.
 import { uploadChunk } from './data.js';
 import { MATMUL_OPS, MATMUL_SETTINGS, matmulKey, median, pickMatmul, timePairs } from './autotune.js';
-import { DTYPES } from './encoding.js';
+import { DTYPES, float16Bits, float16Values } from './encoding.js';
 import { compileNode, generateNode } from './gpu.js';
 import { KERNELS } from './kernels/index.js';
 import { lower } from './lower.js';
@@ -371,27 +371,38 @@ export class Runtime {
     }
   }
 
-  /** Read the current weights back: one staging buffer, one map. Returns Map<state_dict name, Tensor> in graph order. */
-  readWeights() {
-    return this.#guard(() => this.#readWeights());
+  /** The params named (state_dict names; all of them when `names` is missing), in graph order. */
+  #named(names) {
+    if (!names) return this.params;
+    const want = new Set(names);
+    return this.params.filter((p) => want.has(p.state_dict));
   }
 
-  async #readWeights() {
+  /**
+   * Read the current weights back: one staging buffer, one map. Returns Map<state_dict name, Tensor> in graph order;
+   * `names` (streaming, protocol 6): only those params.
+   */
+  readWeights(names) {
+    return this.#guard(() => this.#readWeights(names));
+  }
+
+  async #readWeights(names) {
     await this.weightsSet;
-    const sizes = this.params.map((p) => numelOf(p.shape) * BYTES);
+    const params = this.#named(names);
+    const sizes = params.map((p) => numelOf(p.shape) * BYTES);
     const offsets = sizes.map((_, k) => sizes.slice(0, k).reduce((a, b) => a + b, 0));
     const total = sizes.reduce((a, b) => a + b, 0);
     const staging = this.device.createBuffer({ size: Math.max(BYTES, total), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     try {
       await this.#scoped(() => {
         const enc = this.device.createCommandEncoder();
-        this.params.forEach((p, k) => enc.copyBufferToBuffer(this.buffers.get(p.name), 0, staging, offsets[k], sizes[k]));
+        params.forEach((p, k) => enc.copyBufferToBuffer(this.buffers.get(p.name), 0, staging, offsets[k], sizes[k]));
         this.device.queue.submit([enc.finish()]);
       });
       await staging.mapAsync(GPUMapMode.READ);
       const all = staging.getMappedRange().slice(0);
       staging.unmap();
-      return new Map(this.params.map((p, k) => [p.state_dict, {
+      return new Map(params.map((p, k) => [p.state_dict, {
         dtype: p.dtype, shape: p.shape, data: new (DTYPES[p.dtype][1])(all, offsets[k], numelOf(p.shape)),
       }]));
     } finally {
@@ -404,17 +415,52 @@ export class Runtime {
    * Map<state_dict name, { dtype, wire: 'float16', shape, data: Uint16Array of 2 byte planes, scaleExp, shuffle: 2 }>
    * in graph order, one readback. A non-finite change throws with code 'non_finite' (transfer.js encodeChanges).
    */
-  readChanges() {
-    return this.#guard(() => this.#readChanges());
+  readChanges(names) {
+    return this.#guard(() => this.#readChanges(names));
   }
 
-  async #readChanges() {
+  async #readChanges(names) {
     await this.weightsSet;
     if (!this.start) throw new Error('readChanges: no start weights (set float16 weights first)');
-    const changes = await encodeChanges(this.device, this.params.map((p) => ({
+    const params = this.#named(names);
+    const changes = await encodeChanges(this.device, params.map((p) => ({
       name: p.state_dict, trained: this.buffers.get(p.name), start: this.start.get(p.name), n: numelOf(p.shape),
     })));
-    return new Map(this.params.map((p) => [p.state_dict, { dtype: p.dtype, wire: 'float16', shape: p.shape, ...changes.get(p.state_dict) }]));
+    return new Map(params.map((p) => [p.state_dict, { dtype: p.dtype, wire: 'float16', shape: p.shape, ...changes.get(p.state_dict) }]));
+  }
+
+  /**
+   * Streaming (protocol 6, `merge`): set each named param to alpha * own + (1 - alpha) * merged, where `tensors` is
+   * Map<state_dict name, Tensor> (float32, or wire float16 with or without planes). With start buffers (float16 runs)
+   * the merged values become the param's start, so readChanges is relative to them. Optimizer state is not touched.
+   * Every tensor is checked against the graph before anything is written.
+   */
+  merge(tensors, alpha) {
+    return this.#guard(() => this.#merge(tensors, alpha));
+  }
+
+  async #merge(tensors, alpha) {
+    await this.weightsSet;
+    const byName = new Map(this.params.map((p) => [p.state_dict, p]));
+    for (const [k, t] of tensors) {
+      const p = byName.get(k);
+      if (!p) throw new Error(`merge: ${k} is not a param of the graph`);
+      if (JSON.stringify(t.shape) !== JSON.stringify(p.shape)) {
+        throw new Error(`merge: ${k} has shape ${JSON.stringify(t.shape)}, the graph ${JSON.stringify(p.shape)}`);
+      }
+    }
+    // shortcut: blends on the CPU (one readback and one write of the group, ~21 MB a round for nanogpt-char); a GPU
+    // kernel if merges show up in step timings
+    const own = await this.#readWeights([...tensors.keys()]);
+    await this.#scoped(() => {
+      for (const [k, t] of tensors) {
+        const p = byName.get(k), o = own.get(k).data;
+        const g = t.wire === 'float16' ? float16Values(float16Bits(t), t.scaleExp ?? 0) : Float32Array.from(t.data);
+        const out = Float32Array.from(o, (v, i) => alpha * v + (1 - alpha) * g[i]); // one float32 rounding
+        if (out.length) this.device.queue.writeBuffer(this.buffers.get(p.name), 0, out.buffer, 0, out.byteLength);
+        if (this.start && g.length) this.device.queue.writeBuffer(this.start.get(p.name), 0, g.buffer, g.byteOffset, g.byteLength);
+      }
+    }, { what: ' (merging)' });
   }
 
   destroy() {

@@ -828,3 +828,60 @@ export async function runtimeChangeScenario() {
   } finally { rt.destroy(); }
   return result;
 }
+
+/** Streaming (protocol 6): reading or uploading one group of params, and merging one (runtime.js merge). */
+export async function runtimeMergeScenario() {
+  const { loadGraph } = await import('../runtime.js');
+  const { float16Bits, float16Values } = await import('../encoding.js');
+  const { ir, expected, sets } = await loadSpiralFixture();
+  const start = decodeTensorSet(await (await fetch('/fixtures/transfer/spiral_start.wgts')).arrayBuffer());
+  const hyper = { lr: expected.lr }, out = { mismatches: [] }, bad = out.mismatches;
+  const message = async (work) => { try { await work(); return 'no error'; } catch (e) { return e.message; } };
+  let rt = await loadGraph(await getDevice(), ir, { matmul: 'tiled' });
+  try {
+    rt.setWeights(sets.weights);
+    await rt.runChunk(sets.chunk, hyper);
+    const all = await rt.readWeights();
+    const one = await rt.readWeights(['2.weight']);
+    out.oneKeys = [...one.keys()];
+    sameList(f32Bits(one.get('2.weight').data), f32Bits(all.get('2.weight').data), 'readWeights([2.weight])', bad);
+    const own = all.get('0.bias'), g = Float32Array.from(own.data, (_, i) => i * 0.01 - 0.3);
+    await rt.merge(new Map([['0.bias', { dtype: 'float32', shape: own.shape, data: g }]]), 0.25);
+    const after = await rt.readWeights();
+    sameList(f32Bits(after.get('0.bias').data), f32Bits(Array.from(own.data, (o, i) => 0.25 * o + 0.75 * g[i])), 'blend', bad);
+    for (const k of ['0.weight', '2.weight', '2.bias']) sameList(f32Bits(after.get(k).data), f32Bits(all.get(k).data), `untouched ${k}`, bad);
+    out.unknown = await message(() => rt.merge(new Map([['nope', { dtype: 'float32', shape: own.shape, data: g }]]), 0.5));
+    out.shape = await message(() => rt.merge(new Map([['0.bias', { dtype: 'float32', shape: [g.length + 1], data: new Float32Array(g.length + 1) }]]), 0.5));
+    for (const [k, t] of await rt.readWeights()) sameList(f32Bits(t.data), f32Bits(after.get(k).data), `after a refused merge ${k}`, bad);
+    // float16 run: the merged values become the reference readChanges subtracts
+    rt.setWeights(start);
+    await rt.runChunk(sets.probe, hyper);
+    await rt.runChunk(sets.chunk, hyper);
+    const merged = new Map([['2.weight', start.get('2.weight')]]), gv = float16Values(float16Bits(start.get('2.weight')));
+    await rt.merge(merged, 0.5);
+    const now = (await rt.readWeights(['2.weight'])).get('2.weight').data;
+    const ch = await rt.readChanges(['2.weight']);
+    out.changeKeys = [...ch.keys()];
+    const c = float16Values(float16Bits(ch.get('2.weight')), ch.get('2.weight').scaleExp);
+    let worst = 0, top = 0;
+    for (let i = 0; i < c.length; i++) { worst = Math.max(worst, Math.abs(c[i] - (now[i] - gv[i]))); top = Math.max(top, Math.abs(now[i] - gv[i])); }
+    out.changeErr = worst / top; // float16 keeps ~3 significant digits of the largest
+  } finally { rt.destroy(); }
+  // optimizer state is untouched: a merge that changes nothing (alpha 1) leaves training exactly as without it
+  const A = await loadSpiralFixture('gpt_tiny_adamw');
+  const ah = { lr: A.expected.lr };
+  const losses = async (withMerge) => {
+    rt = await loadGraph(await getDevice(), A.ir, { matmul: 'tiled' });
+    try {
+      rt.setWeights(weightsSet(A.sets));
+      const l = [...(await rt.runChunk(A.sets.chunk, ah)).losses];
+      if (withMerge) {
+        const w = await rt.readWeights();
+        await rt.merge(new Map([...w].slice(0, 2)), 1);
+      }
+      return [...l, ...(await rt.runChunk(A.sets.chunk, ah)).losses];
+    } finally { rt.destroy(); }
+  };
+  out.stateKept = JSON.stringify(await losses(false)) === JSON.stringify(await losses(true));
+  return out;
+}
