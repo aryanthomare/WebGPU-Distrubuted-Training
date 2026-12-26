@@ -39,3 +39,21 @@ def test_streaming_config(tmp_path):
 def test_streaming_config_errors(tmp_path, text, match):
     with pytest.raises(ValueError, match=match):
         load_config(_write(tmp_path, text + "\n"))
+
+
+# ---- Task 2: weight groups ----
+from host.coordinator.engine import build_run  # noqa: E402
+from host.coordinator.groups import groups  # noqa: E402
+
+
+def test_groups_of_baby_gpt():
+    w = build_run(load_config(CONFIGS / "nanogpt-baby-lan.toml")).weights
+    size = lambda names: sum(w[n].numel() for n in names)  # noqa: E731
+    assert [size(g) for g in groups(w, 2)] == [402_048, 402_048]
+    assert [size(g) for g in groups(w, 4)] == [221_568, 188_544, 180_608, 213_376]
+    assert sorted(n for g in groups(w, 4) for n in g) == sorted(w)  # each tensor in exactly one group
+    assert groups(w, 4) == groups(w, 4) and groups(w, 1) == [list(w)]
+    with pytest.raises(ValueError, match="28"):
+        groups(w, 28)
+    with pytest.raises(ValueError, match="0"):
+        groups(w, 0)
