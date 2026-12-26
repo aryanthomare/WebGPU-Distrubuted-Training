@@ -1018,3 +1018,18 @@ so does every graph node on its own (2,645 nodes, 0 failures). The iPhone was no
 98.6% after 27 s and the target of 99% after 58 s (round 23, 99.05%, test loss 0.0313). It stopped after round 24. Median
 round 2.4 s, with ~205 steps on the RTX and ~90 on the Mac; no drops. Both checks on join passed (1.6e-4 and 1.0e-4 over 3
 steps, limit 3e-3). One run; the RTX alone was not run, so this doesn't show whether the Mac helps.
+
+**Streaming, float16** (the same config with `mode = "streaming"`, `[network] weights = "float16"`, `merge_alpha` 0; one run
+each, PC + Mac, after the fix that puts a float16 change on the master it was measured from):
+
+| Seconds after both devices joined, to test accuracy | 95% | 98% | 98.5% | 99% |
+|---|---|---|---|---|
+| Sync, float32 (the run above; 6,865 steps) | 12 | 20 | 27 | 58 |
+| Streaming, 2 s rounds, `fragments = 2` (run 20261226-013138; 8,960 steps) | 16 | 24 | 32 | 70 |
+
+Streaming was no faster here: more steps, but each round averages half the weights, and a 2 s round leaves little waiting to
+save. No drops, both checks on join passed. No upload came before the merge it depended on.
+A stress run (run 20261226-013308: 0.5 s rounds, `fragments = 1`) had 306 of 308 uploads come before that merge, the case the
+fix is for: over 159 rounds no variance fell below 0.007 in a checkpoint and the test loss stayed under 3.5 (without the fix, a
+simulated run with slow merges reached 3e15). Accuracy swung between 24% and 95% after round 36: evaluating takes the host
+1.4 s, so rounds closed up to 103 late and merges arrived a median 28 s old.
