@@ -25,10 +25,9 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   53 steps' weights by 0.4-0.5. Both ResNet configs check only the
   first 3 steps, within 3e-3 (the RTX is 3e-4 off there).
 - **AlexNet and VGG need single buffers of 144 and 392 MiB,** which some phones refuse (WebGPU's default is 128 MiB).
-- **Convolution kernels are still direct** (one thread per output element; matmul is tiled since 2026-11-10).
-  Convolution backward is now 77-81% of a `mnist-resnet` or `mnist-vae` step (2026-12-26): the next target.
-  Its weight gradient loops over every sample and position per weight. LeNet-5 on the RTX 5080
-  gains only 1.4x from batch 8 to 64 because of it (docs/benchmarks.md). Tile it when a CNN's speed matters.
+- **When a convolution runs as a matmul is tuned on two GPUs** (2026-12-26): at least 16 channels, on the RTX 5080 and the Mac M4
+  (`TILES`, `SPLIT` and `BLOCKS` in `device/kernels/conv.js`). Not measured on the iPhone or an Intel GPU. An image with more than
+  4.19M positions over the batch still takes the slower direct kernels.
 - **Matmul tile size per GPU is untuned.** The 64x64 tile gives 6,811 GFLOP/s on the RTX 5080 and 1,114 on the
   M4 (target 400: met), 153 on the iPhone. Unmeasured on the Intel GPUs; the constants are at the top of
   `device/kernels/matrix.js`.

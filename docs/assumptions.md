@@ -209,7 +209,8 @@ When an assumption gets confirmed or overturned, move or edit it here.
       `log1p`). WGSL has no `erf` or `log1p`: they are approximated within the verification tolerance.
     - Not covered then, and built since: SiLU, dropout, BatchNorm, transposed convolution, upsampling, `ceil_mode`, and
       adaptive pooling to sizes other than 1.
-  - Convolution and pooling kernels are direct (one GPU thread per output element); matmul is tiled ("Performance").
+  - Pooling kernels are direct (one GPU thread per output element); so are convolutions with fewer than 16 channels. The others run as
+    tiled matmuls since 2026-12-26 (docs/superpowers/specs/2026-12-26-faster-conv-design.md).
   - **Model `mnist-cnn`:** `Unflatten → Conv(1→8, 5×5) → ReLU → MaxPool 2 → Conv(8→16, 5×5) → ReLU → MaxPool 2 →
     Flatten → Linear(256→10)`, the same 784-pixel rows as `mnist-mlp`; `configs/mnist-cnn-lan.toml`, target 98%.
   - **Tests:** a `mnist_cnn` fixture, plus a "CNN zoo" fixture graph that uses every op above, so each kernel is
@@ -301,7 +302,7 @@ When an assumption gets confirmed or overturned, move or edit it here.
   - **Measured (RTX 5080, 2026-11-10):** 1,808 to 6,811 GFLOP/s; 127 to 65 kernels per step; 3,228 MB (one buffer
     per value) to 616 MB. All existing graphs still match M3. **Apple M4: 1,114 GFLOP/s** (193 ms/step), so the target is met.
   - **Batch size:** chosen per config from measurements (docs/benchmarks.md). LeNet-5 moved to batch 32, lr 0.4.
-  - Not built: float16 compute, tiled convolution, a batch size per device (future.md).
+  - Not built then: float16 compute, a batch size per device (future.md); tiled convolution (built 2026-12-26).
 - **Moving less data: compression and prefetch (user confirmed 2026-11-09).** General for any model and dataset (no
   MNIST-specific encodings; devices do not keep copies of the dataset, which would not scale to big datasets on phones).
   - **Compression:** every bulk object (graph, weights, probe batch, chunk part) is also gzipped (level 1, on a worker
@@ -507,6 +508,9 @@ When an assumption gets confirmed or overturned, move or edit it here.
 - **Faster index writes:** entries aimed at one target are added in their own order, so a run repeats exactly (one more pass than
   the approved design). The thresholds (1/32 for a crowded target, 2^20 reads for the single kernel, rows over 256 and
   reductions of 256 values into up to 4,096 outputs in blocks) were set on the RTX 5080 and the Mac M4, not on a phone.
+- **Faster convolutions:** a pixel in the padding now counts as 0 x weight instead of being skipped, which differs only if a weight
+  is infinite or NaN. A weight gradient's partial sums take up to ~8 MB of GPU memory. The limit of 16 channels was set on
+  the RTX 5080 and the Mac M4, not on a phone.
 - **Wider operation coverage, choices of the rewrites:** a random number has 16 bits: `rand` takes 65,536 values, `randn` is a
   table of 65,536 normal quantiles (at most 4.32 from the mean), and a probability is rounded to 1/65536. Of equal values `topk`
   takes the lowest position and `x[i] = v` keeps the last write (PyTorch leaves both open). `erfc` is `1 - erf`, so it loses

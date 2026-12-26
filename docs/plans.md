@@ -123,7 +123,7 @@ fixtures/  exported graphs + expected outputs shared by Python and JS tests
    - **Bigger models in general:** GPU buffer limits (128 MiB per binding by default), faster kernels (tiled
      matmul and conv), optimizer state (Adam), weight transfer.
 4. **Performance.** Reusing GPU memory, fusing kernels, float16, downloading the next chunk while the current one trains.
-   Built 2026-11-10 except float16 (parked) and tiled convolution (not needed for transformers).
+   Built 2026-11-10 except float16 (parked) and tiled convolution (built 2026-12-26).
 5. **Phones**, then reusing the runtime for distributed inference.
 
 ## Proof-of-concept "done" (decided)
