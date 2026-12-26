@@ -51,6 +51,97 @@ const POW = `fn pow_(x: f32, e: f32, whole: bool, odd: bool) -> f32 {
   let r = pow(abs(x), e);
   return select(r, -r, x < 0.0 && odd);
 }`;
+// Cephes' atanf (WGSL's own may be off by 4,096 ULP), and atan2 with it
+const ATAN = `fn atan_(x: f32) -> f32 {
+  let a = abs(x);
+  var base = 0.0;
+  var r = a;
+  if (a > 2.414213562) { base = 1.5707963268; r = -1.0 / a; } else if (a > 0.4142135624) { base = 0.7853981634; r = (a - 1.0) / (a + 1.0); }
+  let z = r * r;
+  let y = base + ((((8.05374449538e-2 * z - 1.38776856032e-1) * z + 1.99777106478e-1) * z - 3.33329491539e-1) * z * r + r);
+  return select(y, -y, x < 0.0);
+}
+fn atan2_(y: f32, x: f32) -> f32 {
+  let a = abs(x);
+  let b = abs(y);
+  if (a == 0.0 && b == 0.0) { return 0.0; }
+  var r = 0.0;
+  if (b > a) { r = 1.5707963268 - atan_(a / b); } else { r = atan_(b / a); }
+  if (x < 0.0) { r = 3.1415926536 - r; }
+  return select(r, -r, y < 0.0);
+}`;
+// Giles, "Approximating the erfinv function": two polynomials in log(1 - x^2)
+const ERFINV = `fn erfinv_(x: f32) -> f32 {
+  var special = vec2u(0x7fc00000u, 0x7f800000u); // NaN, +inf
+  if (abs(x) >= 1.0) { return select(bitcast<f32>(special.x), sign(x) * bitcast<f32>(special.y), abs(x) == 1.0); }
+  var w = -log((1.0 - x) * (1.0 + x));
+  if (w < 5.0) {
+    w -= 2.5;
+    return x * (1.50140941 + w * (0.246640727 + w * (-0.00417768164 + w * (-0.00125372503 + w * (0.00021858087
+      + w * (-4.39150654e-6 + w * (-3.5233877e-6 + w * (3.43273939e-7 + w * 2.81022636e-8))))))));
+  }
+  w = sqrt(w) - 3.0;
+  return x * (2.83297682 + w * (1.00167406 + w * (0.00943887047 + w * (-0.0076224613 + w * (0.00573950773
+    + w * (-0.00367342844 + w * (0.00134934322 + w * (0.000100950558 - w * 0.000200214257))))))));
+}`;
+// log-gamma and its first two derivatives: raised to z >= 7 by their recurrences, then Stirling's series. At or below 0
+// by reflection (sin_ and cos_ of pi * the distance to the nearest whole number)
+const GAMMA = `fn lgamma_up(x: f32) -> f32 {
+  var z = x;
+  var p = 1.0;
+  while (z < 7.0) { p *= z; z += 1.0; }
+  let s = 1.0 / (z * z);
+  return ((z - 0.5) * log(z) - z + 0.9189385332) + (0.08333333333 - s * (0.002777777778 - s * 0.0007936507937)) / z - log(p);
+}
+fn digamma_up(x: f32) -> f32 {
+  var z = x;
+  var p = 0.0;
+  while (z < 7.0) { p += 1.0 / z; z += 1.0; }
+  let s = 1.0 / (z * z);
+  return log(z) - 0.5 / z - s * (0.08333333333 - s * (0.008333333333 - s * 0.003968253968)) - p;
+}
+fn trigamma_up(x: f32) -> f32 {
+  var z = x;
+  var p = 0.0;
+  while (z < 7.0) { p += 1.0 / (z * z); z += 1.0; }
+  let s = 1.0 / (z * z);
+  return p + 1.0 / z + 0.5 * s + s / z * (0.1666666667 - s * (0.03333333333 - s * 0.02380952381));
+}
+fn lgamma_(x: f32) -> f32 {
+  if (x > 0.0) { return lgamma_up(x); }
+  return 1.1447298858 - log(abs(sin_(3.1415926536 * (x - round(x)), 0))) - lgamma_up(1.0 - x);
+}
+fn digamma_(x: f32) -> f32 {
+  if (x > 0.0) { return digamma_up(x); }
+  let r = 3.1415926536 * (x - round(x));
+  return digamma_up(1.0 - x) - 3.1415926536 * sin_(r, 1) / sin_(r, 0);
+}
+fn trigamma_(x: f32) -> f32 {
+  if (x > 0.0) { return trigamma_up(x); }
+  let s = sin_(3.1415926536 * (x - round(x)), 0);
+  return 9.8696044011 / (s * s) - trigamma_up(1.0 - x);
+}`;
+// modified Bessel functions I0 and I1: Abramowitz-Stegun 9.8.1 to 9.8.4
+const BESSEL = `fn i0_(x: f32) -> f32 {
+  let a = abs(x);
+  if (a < 3.75) {
+    let t = (x / 3.75) * (x / 3.75);
+    return 1.0 + t * (3.5156229 + t * (3.0899424 + t * (1.2067492 + t * (0.2659732 + t * (0.0360768 + t * 0.0045813)))));
+  }
+  let t = 3.75 / a;
+  return exp(a) / sqrt(a) * (0.39894228 + t * (0.01328592 + t * (0.00225319 + t * (-0.00157565 + t * (0.00916281
+    + t * (-0.02057706 + t * (0.02635537 + t * (-0.01647633 + t * 0.00392377))))))));
+}
+fn i1_(x: f32) -> f32 {
+  let a = abs(x);
+  if (a < 3.75) {
+    let t = (x / 3.75) * (x / 3.75);
+    return x * (0.5 + t * (0.87890594 + t * (0.51498869 + t * (0.15084934 + t * (0.02658733 + t * (0.00301532 + t * 0.00032411))))));
+  }
+  let t = 3.75 / a;
+  return sign(x) * exp(a) / sqrt(a) * (0.39894228 + t * (-0.03988024 + t * (-0.00362018 + t * (0.00163801 + t * (-0.01031555
+    + t * (0.02282967 + t * (-0.02895312 + t * (0.01787654 - t * 0.00420059))))))));
+}`;
 // Dropout masks (spec/ir.md, op wgdt.dropout_mask.default): Threefry2x32-20, 8 masks per call, one byte each.
 // Arrays are var (function memory), never dynamically indexed let values, to stay on the plainest WGSL path.
 const THREEFRY = `fn threefry_(k0: u32, k1: u32, c0: u32, c1: u32) -> vec2u {
@@ -87,6 +178,10 @@ const cmp = (sym) => ({ castTo: numberType, expr: ([a, b]) => `select(0u, 1u, ($
 const commonType = (node, metaOf) => (node.args.some((a) => (a.fused ? a.fused.out : metaOf(a.ref)).dtype === 'float32') ? 'f32' : firstRefType(node, metaOf));
 /** minimum / maximum: `a` when it wins or is NaN, else `b` (so a NaN on either side stays). */
 const pick = (sym) => ({ expr: ([a, b], node) => `select(${b}, ${a}, (${a}) ${sym} (${b})${outType(node) === 'f32' ? ` || ${isNan(a)}` : ''})` });
+const remainder = ([a, b], node) => {
+  const zero = literal(0, outType(node)), r = `((${a}) % (${b}))`;
+  return `select(${r}, ${r} + (${b}), ${r} != ${zero} && (${r} < ${zero}) != ((${b}) < ${zero}))`;
+};
 const whole = (value) => (typeof value === 'number' && Number.isInteger(value) && Math.abs(value) <= 4);
 // clamp-style bounds through select, so a NaN input stays NaN (WGSL min/max may drop it)
 const lower = (x, lo) => `select(${x}, ${lo}, (${x}) < (${lo}))`;
@@ -128,6 +223,8 @@ const SPECS = {
   'aten.bitwise_not.default': { expr: ([a], node) => (node.out.dtype === 'bool' ? `1u - (${a})` : `~(${a})`) },
   // truthiness tested in f32: exact for zero, and NaN counts as true, as in torch
   'aten.logical_and.default': { castTo: () => 'f32', expr: ([a, b]) => `select(0u, 1u, ((${a}) != 0.0) && ((${b}) != 0.0))` },
+  'aten.logical_or.default': { castTo: () => 'f32', expr: ([a, b]) => `select(0u, 1u, ((${a}) != 0.0) || ((${b}) != 0.0))` },
+  'aten.logical_xor.default': { castTo: () => 'f32', expr: ([a, b]) => `select(0u, 1u, ((${a}) != 0.0) != ((${b}) != 0.0))` },
   'aten.logical_not.default': { castTo: () => 'f32', expr: ([a]) => `select(0u, 1u, (${a}) == 0.0)` },
   'aten.sqrt.default': { expr: ([a]) => `sqrt(${a})` },
   // pow(scalar base, tensor exponent): Adam's bias correction. WGSL's pow needs a positive base
@@ -159,6 +256,35 @@ const SPECS = {
   'aten.sin.default': { helpers: [SIN], expr: ([a]) => `sin_(${a}, 0)` },
   'aten.cos.default': { helpers: [SIN], expr: ([a]) => `sin_(${a}, 1)` },
   'aten.fmod.Scalar': { expr: ([a, b]) => `(${a}) % (${b})` },
+  // the sign follows the divisor, as in torch (WGSL's % follows the dividend)
+  'aten.remainder.Scalar': { expr: remainder },
+  'aten.remainder.Tensor': { expr: remainder },
+  'aten.floor.default': { expr: ([a]) => `floor(${a})` },
+  'aten.ceil.default': { expr: ([a]) => `ceil(${a})` },
+  'aten.trunc.default': { expr: ([a]) => `trunc(${a})` },
+  'aten.round.default': { expr: ([a]) => `round(${a})` }, // halves go to the even neighbour in WGSL and in torch
+  'aten.atan.default': { helpers: [ATAN], expr: ([a]) => `atan_(${a})` },
+  'aten.atan2.default': { helpers: [ATAN], expr: ([a, b]) => `atan2_(${a}, ${b})` },
+  'aten.erfinv.default': { helpers: [ERFINV], expr: ([a]) => `erfinv_(${a})` },
+  'aten.lgamma.default': { helpers: [SIN, GAMMA], expr: ([a]) => `lgamma_(${a})` },
+  'aten.digamma.default': { helpers: [SIN, GAMMA], expr: ([a]) => `digamma_(${a})` },
+  'aten.polygamma.default': {
+    operands: (node) => [node.args[1]],
+    helpers: [SIN, GAMMA],
+    expr: ([a], node) => {
+      if (node.args[0] !== 1) throw new Error(`${node.name} (${node.op}): only order 1 is supported, got ${node.args[0]}`);
+      return `trigamma_(${a})`;
+    },
+  },
+  'aten.i0.default': { helpers: [BESSEL], expr: ([a]) => `i0_(${a})` },
+  'aten.special_i1.default': { helpers: [BESSEL], expr: ([a]) => `i1_(${a})` },
+  'aten.pow.Tensor_Tensor': {
+    helpers: [POW],
+    expr: ([a, e], node) => {
+      if (outType(node) !== 'f32') throw new Error(`${node.name} (${node.op}): only float32 is supported`);
+      return `select(pow_(${a}, ${e}, floor(${e}) == ${e}, abs((${e}) % 2.0) == 1.0), 1.0, (${e}) == 0.0)`;
+    },
+  },
   'aten.minimum.default': pick('<'),
   'aten.maximum.default': pick('>'),
   'aten.eq.Tensor': { // NaN is equal to nothing, tested by its bits (fast-math may fold x == x to true)

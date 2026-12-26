@@ -7,5 +7,6 @@ import { LAYOUT } from './layout.js';
 import { MATRIX } from './matrix.js';
 import { NORM } from './norm.js';
 import { REDUCE } from './reduce.js';
+import { SCAN } from './scan.js';
 
-export const KERNELS = { ...ELEMENTWISE, ...LAYOUT, ...REDUCE, ...MATRIX, ...INDEXING, ...CONV, ...NORM };
+export const KERNELS = { ...ELEMENTWISE, ...LAYOUT, ...REDUCE, ...MATRIX, ...INDEXING, ...CONV, ...NORM, ...SCAN };

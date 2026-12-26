@@ -26,9 +26,14 @@ def _var(x, dim=None, *, correction=None, keepdim=False):
 
 
 def _vector_norm(x, ord=2, dim=None, keepdim=False, *, dtype=None):
-    if ord != 2:
-        raise UnsupportedModel(f"vector norm of order {ord} is not supported (only order 2)")
-    return (x * x).sum([] if dim is None else dim, keepdim, dtype=dtype).sqrt()
+    dims = [] if dim is None else [dim] if isinstance(dim, int) else dim
+    if ord == 2:
+        return (x * x).sum(dims, keepdim, dtype=dtype).sqrt()
+    if ord in (math.inf, -math.inf):
+        return x.abs().amax(dims, keepdim) if ord > 0 else x.abs().amin(dims, keepdim)
+    if ord == 0:
+        return x.ne(0).sum(dims, keepdim).to(x.dtype)
+    return x.abs().sum(dims, keepdim) if ord == 1 else x.abs().pow(ord).sum(dims, keepdim).pow(1 / ord)
 
 
 def _clamp_tensor(x, min=None, max=None):
@@ -100,8 +105,14 @@ def _index(x, indices):
 
 
 def _index_put(x, indices, values, accumulate=False):
-    if not accumulate:
-        raise UnsupportedModel("assigning through an index (x[i] = v) is not supported, only index_put with accumulate=True")
+    if len(indices) == 1 and indices[0].dtype in (torch.bool, torch.uint8):
+        mask, rest = indices[0], x.dim() - indices[0].dim()
+        if values.numel() != 1 and values.dim() > rest:
+            raise UnsupportedModel("x[mask] = values with one value per element of the mask is not supported "
+                                   "(their number isn't fixed); use torch.where")
+        mask = mask.reshape([*mask.shape, *[1] * rest])
+        values = values.reshape(()) if values.numel() == 1 else values
+        return torch.where(mask.bool(), x + values if accumulate else values.to(x.dtype), x)
     if len(indices) == 1 and indices[0].dtype not in (torch.bool, torch.uint8) and values.shape == indices[0].shape + x.shape[1:]:
         return NotImplemented  # the one form M3 and the device run
     at, rest, flat, pos = _flat_index(x, indices)
@@ -109,7 +120,7 @@ def _index_put(x, indices, values, accumulate=False):
     values = values.expand([*kept[:pos], *flat.shape, *kept[pos:]])
     values = values.permute([*range(pos, pos + k), *range(pos), *range(pos + k, values.dim())])
     rows = x.permute(order).reshape(math.prod(x.shape[d] for d in at), -1)
-    rows = A.index_put.default(rows, [flat.reshape(-1)], values.reshape(flat.numel(), -1), True)
+    rows = A.index_put.default(rows, [flat.reshape(-1)], values.reshape(flat.numel(), -1), accumulate)
     return rows.reshape([x.shape[d] for d in order]).permute([order.index(d) for d in range(x.dim())])
 
 
@@ -270,8 +281,11 @@ for _name in ("upsample_nearest2d", "_upsample_nearest_exact2d", "upsample_bilin
 def table() -> dict:
     """PyTorch's core decompositions plus these rewrites. Functionalized traces write views as `<op>_copy`, so a view's
     rewrite is registered under both names. A rewrite returns NotImplemented to leave its operation alone."""
-    out = {**core_aten_decompositions(), **REWRITES}
-    for op, fn in REWRITES.items():
+    from host.exporter import rewrites_math, rewrites_shape  # they use this module's helpers
+
+    rewrites = {**REWRITES, **rewrites_math.REWRITES, **rewrites_shape.REWRITES}
+    out = {**core_aten_decompositions(), **rewrites}
+    for op, fn in rewrites.items():
         name, overload = str(op).split(".")[1:]
         copy = getattr(getattr(A, f"{name}_copy", None), overload, None)
         if copy is not None:

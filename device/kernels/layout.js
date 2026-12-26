@@ -84,6 +84,15 @@ function cat(node, metaOf) {
   return { code: kernel(metas, node.out, branches.join('')), refs: tensors.map((t) => t.ref), numel: numel(node.out.shape) };
 }
 
+/** flip(x, dims): the coordinates along dims run backwards. */
+function flip(node, metaOf) {
+  checkKwargs(node);
+  const [x, dims] = node.args, shape = node.out.shape, st = strides(shape);
+  const flipped = new Set(dims.map((d) => (d < 0 ? d + shape.length : d)));
+  const terms = shape.map((n, d) => `${flipped.has(d) ? `(${n - 1}u - ${coord(shape, d)})` : coord(shape, d)} * ${st[d]}u`);
+  return { code: kernel([metaOf(x.ref)], node.out, `  out[i] = in0[${terms.join(' + ') || '0u'}];`), refs: [x.ref], numel: numel(shape) };
+}
+
 /** arange.start_step(start, end, step=1): out[i] = start + i * step, in the output dtype. */
 function arange(node) {
   checkKwargs(node, ['dtype']);
@@ -125,6 +134,7 @@ function split(node, metaOf) {
 
 export const LAYOUT = {
   'aten.arange.start_step': arange,
+  'aten.flip.default': flip,
   'aten.select.int': select,
   'aten.split_with_sizes.default': split,
   'aten.split.Tensor': split,

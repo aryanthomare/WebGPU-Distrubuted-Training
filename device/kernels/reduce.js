@@ -6,16 +6,15 @@ const norm = (d, rank) => (d < 0 ? d + rank : d);
 
 /**
  * op(x, dims, keepdim=false), dims == [] meaning every dim: `acc` starts as `first`, and `fold(v)` is the WGSL
- * statement that takes in one element v (already in the output's type).
+ * statement that takes in one element v (cast to `acc`'s type, the output's by default); `result` is what is written.
  */
-function reduce(node, metaOf, first, fold) {
+function reduce(node, metaOf, first, fold, acc = storageType(node.out.dtype), result = 'acc') {
   checkKwargs(node);
   const [x, dimsArg = [], keepdim = false] = node.args;
   const inMeta = metaOf(x.ref);
   const rank = inMeta.shape.length;
   const reduced = new Set((dimsArg.length ? dimsArg : [...Array(rank).keys()]).map((d) => norm(d, rank)));
   const inStrides = strides(inMeta.shape);
-  const acc = storageType(node.out.dtype);
 
   // base offset from the output coordinate of each kept input dim
   const terms = [];
@@ -37,20 +36,47 @@ function reduce(node, metaOf, first, fold) {
 ${open}
 ${'  '.repeat(dims.length + 1)}${fold(`${acc}(in0[${off}])`)}
 ${close}
-  out[i] = acc;`;
+  out[i] = ${result};`;
   return { code: kernel([inMeta], node.out, body), refs: [x.ref], numel: numel(node.out.shape) };
 }
 
 /** sum: a bool input counts trues (int64 output). */
 const sum = (node, metaOf) => reduce(node, metaOf, `${storageType(node.out.dtype)}(0)`, (v) => `acc += ${v};`);
 
-/** amax: a NaN among the elements wins, as in torch. */
-function amax(node, metaOf) {
-  const float = node.out.dtype === 'float32';
-  const first = float ? literal(-Infinity, 'f32') : node.out.dtype === 'bool' ? 'u32(0)' : literal(-(2 ** 31), 'i32');
-  const fold = (v) => (float ? `{ let v = ${v}; if (${isNan('v')} || (!${isNan('acc')} && v > acc)) { acc = v; } }` : `acc = max(acc, ${v});`);
-  return reduce(node, metaOf, first, fold);
+/** prod(x, dim, keepdim), or of every element. */
+function prod(node, metaOf) {
+  const [x, dim, keepdim = false] = node.args, one = `${storageType(node.out.dtype)}(1)`;
+  return reduce({ ...node, args: [x, dim === undefined ? [] : [dim], keepdim] }, metaOf, one, (v) => `acc *= ${v};`);
 }
+
+/** What `sym` ('>' or '<') starts from and how it takes in an element: a NaN wins, as in torch. `then`: WGSL for a new best. */
+function best(sym, dtype, then = '') {
+  const max = sym === '>', nan = dtype === 'float32';
+  const first = nan ? literal(max ? -Infinity : Infinity, 'f32') : dtype === 'bool' ? `u32(${max ? 0 : 1})` : max ? 'i32(-2147483647 - 1)' : 'i32(2147483647)';
+  const wins = nan ? `(${isNan('v')} && !${isNan('acc')}) || (!${isNan('acc')} && v ${sym} acc)` : `v ${sym} acc`;
+  return { first, fold: (v) => `{ let v = ${v}; if (${wins}) { acc = v; ${then} } }` };
+}
+
+/** amax / amin(x, dims, keepdim). */
+const extreme = (sym) => (node, metaOf) => {
+  const { first, fold } = best(sym, node.out.dtype);
+  return reduce(node, metaOf, first, fold);
+};
+
+/** argmax / argmin(x, dim, keepdim): the position of the first best element along dim. */
+const arg = (sym) => (node, metaOf) => {
+  const [x, dim, keepdim = false] = node.args, { dtype } = metaOf(x.ref);
+  if (typeof dim !== 'number') throw new Error(`${node.name} (${node.op}): a dim is needed`);
+  const { first, fold } = best(sym, dtype, 'at = r0;');
+  return reduce({ ...node, args: [x, [dim], keepdim] }, metaOf, `${first};\n  var at = 0u`, fold, storageType(dtype), 'i32(at)');
+};
+
+/** max.dim / min.dim(x, dim, keepdim): (the best value, its position). */
+const withPosition = (sym) => (node, metaOf) => node.outs.flatMap((o, k) => {
+  if (!o) return [];
+  const [x, dim, keepdim = false] = node.args, part = { ...node, outs: undefined, out: o };
+  return [{ ...(k ? arg(sym)(part, metaOf) : extreme(sym)({ ...part, args: [x, [dim], keepdim] }, metaOf)), out: k }];
+});
 
 const ROW = 64; // threads per row (softmax): each takes every ROW-th element, then they combine in workgroup memory
 const MAX_GROUPS = 65535;
@@ -121,7 +147,14 @@ function mean(node, metaOf) {
 export const REDUCE = {
   'aten.sum.dim_IntList': sum,
   'aten.mean.dim': mean,
-  'aten.amax.default': amax,
+  'aten.amax.default': extreme('>'),
+  'aten.amin.default': extreme('<'),
+  'aten.argmax.default': arg('>'),
+  'aten.argmin.default': arg('<'),
+  'aten.max.dim': withPosition('>'),
+  'aten.min.dim': withPosition('<'),
+  'aten.prod.default': prod,
+  'aten.prod.dim_int': prod,
   'aten._log_softmax.default': logSoftmax,
   'aten._softmax.default': softmax,
 };

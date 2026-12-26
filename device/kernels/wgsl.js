@@ -80,13 +80,14 @@ export function bindings(inputs, out) {
   return lines.join('\n');
 }
 
-/** A complete one-thread-per-output-element kernel. Thread (x, y) of the `dispatch` grid handles element x + y * row width. */
-export function kernel(inputs, out, body) {
+/** A complete kernel of `threads` threads, one per output element by default. Thread (x, y) of the `dispatch` grid handles
+ * element x + y * row width. */
+export function kernel(inputs, out, body, threads = numel(out.shape)) {
   return `${bindings(inputs, out)}
 @compute @workgroup_size(${WORKGROUP})
 fn main(@builtin(global_invocation_id) gid: vec3u) {
-  let i = gid.x + gid.y * ${dispatch(numel(out.shape))[0] * WORKGROUP}u;
-  if (i >= ${numel(out.shape)}u) { return; }
+  let i = gid.x + gid.y * ${dispatch(threads)[0] * WORKGROUP}u;
+  if (i >= ${threads}u) { return; }
   var nonfinite = vec3u(0x7f800000u, 0xff800000u, 0x7fc00000u); // +inf, -inf, NaN bits (see literal)
 ${body}
 }
