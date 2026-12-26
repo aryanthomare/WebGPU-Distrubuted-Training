@@ -27,7 +27,7 @@ from aiohttp import web
 from host.coordinator.async_engine import make_coordinator
 from host.coordinator.cert import ensure_cert
 from host.coordinator.server import Server
-from host.experiments.config import SIMULATED_ONLY, RunConfig, load_config, with_overrides
+from host.experiments.config import RunConfig, load_config, with_overrides
 from host.serve import lan_ip
 
 AT = (30, 60, 90, 120, 150, 180)  # seconds of training at which the loss is read (main: every 30 s of the run)
@@ -50,8 +50,6 @@ def variants(base: RunConfig, specs: list[str], devices: int) -> list[tuple[str,
         cfg = replace(base, name=name, mode=mode, buffer=int(k) if k else base.buffer, min_devices=devices,
                       target_loss=0.0, target_accuracy=0.0, patience=0, max_rounds=100_000)
         cfg = with_overrides(cfg, pairs)  # checked like a config file, before any run starts
-        if cfg.mode == "streaming":
-            raise ValueError(f"variant {spec!r}: {SIMULATED_ONLY}")
         if cfg.lr_schedule == "cosine":
             raise ValueError(f"variant {spec!r}: lr_schedule cosine decays over max_rounds, which the series sets to "
                              f"{cfg.max_rounds}, so it would stay at the peak lr")

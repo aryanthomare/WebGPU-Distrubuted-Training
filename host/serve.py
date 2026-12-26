@@ -19,7 +19,7 @@ from host.coordinator.async_engine import make_coordinator
 from host.coordinator.engine import Coordinator, RunSummary
 from host.coordinator.runs import run_until_quit
 from host.coordinator.server import Server
-from host.experiments.config import SIMULATED_ONLY, RunConfig, load_config
+from host.experiments.config import RunConfig, load_config
 
 
 def lan_ip() -> str:
@@ -39,8 +39,6 @@ async def serve(cfg: RunConfig, runs_root: Path, *, port: int, cert_dir: Path, r
     ready(url): called once the server listens (url is the localhost one). on_coordinator(c): called as each run
     starts, e.g. to add log listeners. on_run_end(summary): after each run (None if a force stop abandoned it).
     Returns the last run's summary."""
-    if cfg.mode == "streaming":
-        raise ValueError(SIMULATED_ONLY)
     host = socket.gethostname()
     cert, key = ensure_cert(cert_dir, sorted({"localhost", host, f"{host}.local"}), sorted({"127.0.0.1", lan_ip()}))
     ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)

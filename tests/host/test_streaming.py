@@ -512,18 +512,16 @@ def test_join_after_the_last_round_is_issued_ends_cleanly(tmp_path):
     assert s.stopped_by == "max_rounds" and s.rounds == 2
 
 
-# ---- Task 6: the real-device tools refuse streaming ----
-def test_real_device_tools_refuse_streaming(tmp_path):
+# ---- stage 2: serve and lan_series take streaming runs; replay still refuses them ----
+def test_replay_refuses_streaming(tmp_path):
     from host.experiments.replay import compare, replay
-    from host.serve import serve
-    from scripts.lan_series import variants
-    cfg = replace(S, max_rounds=1)
-    with pytest.raises(ValueError, match="simulated devices only"):
-        asyncio.run(serve(cfg, tmp_path / "runs", port=0, cert_dir=tmp_path / "certs"))
-    assert not (tmp_path / "certs").exists()  # refused before anything is made
-    with pytest.raises(ValueError, match="simulated devices only"):
-        variants(RunConfig(), ["streaming"], 2)
-    run_dir = srun(cfg, [sdev("a"), sdev("b", 3e-3)], tmp_path / "sim")[1].run_dir
+    run_dir = srun(replace(S, max_rounds=1), [sdev("a"), sdev("b", 3e-3)], tmp_path / "sim")[1].run_dir
     for fn in (replay, compare):
-        with pytest.raises(ValueError, match="simulated devices only"):
+        with pytest.raises(ValueError, match="replay does not support"):
             fn(run_dir)
+
+
+def test_lan_series_takes_streaming_variants():
+    from scripts.lan_series import variants
+    [(spec, cfg)] = variants(RunConfig(), ["streaming,fragments=4"], 2)
+    assert (spec, cfg.mode, cfg.fragments, cfg.min_devices) == ("streaming,fragments=4", "streaming", 4, 2)

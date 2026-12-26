@@ -166,7 +166,7 @@ def buffer_size(cfg: RunConfig) -> int:
     return cfg.buffer or cfg.min_devices
 
 
-SIMULATED_ONLY = 'mode = "streaming" runs on simulated devices only for now (python -m host.experiments.compare)'
+NO_REPLAY = 'replay does not support mode = "streaming" (merge steps are not replayed)'
 
 
 def streaming_settings(cfg: RunConfig) -> tuple[int, float]:
