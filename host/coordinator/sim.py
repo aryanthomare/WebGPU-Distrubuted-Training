@@ -26,6 +26,7 @@ class TrainResult:
     seconds: float
     gpu_ms: float | None = None
     change: dict[str, torch.Tensor] | None = None  # float16 runs: the round's change, as the host decoded it
+    merges: list[dict] | None = None  # streaming: {round, step, t} of each merge applied during the job
 
 
 class DeviceDropped(Exception):
@@ -41,6 +42,7 @@ class SimDevice:
     drop_phase: str = "probe"  # "probe" or "train"
     wait: bool = False  # sleep the simulated seconds on the running loop (the virtual clock: simclock.py)
     stalls: Callable[[], float] | None = None  # called once per probe: seconds to stall first (0 = none)
+    merge_delay_s: float = 0.0  # streaming: simulated seconds from merge() until the device can apply it
 
     def _rows(self, batch: dict) -> int:
         return next(iter(batch.values())).shape[0]
@@ -61,6 +63,9 @@ class SimDevice:
         self._consts = {k: v for k, v in weights.items() if k not in self._weights}
         self._start = {k: weights[k] for k in self._weights}  # the params this round started from
         self._probe_rows = self._rows(batch)
+        self._ref = dict(self._start)  # streaming: per tensor, the last global values the device was sent
+        self._inbox: list[tuple[float, int, dict, float]] = []  # streaming: merges not applied yet
+        self._jobs = 0  # streaming jobs since this download
         seconds = self.fixed_s + self.per_sample_s * self._probe_rows
         if self.wait:
             await asyncio.sleep(seconds)
@@ -81,3 +86,47 @@ class SimDevice:
             await asyncio.sleep(seconds)
         return TrainResult(weights=weights, losses=losses, samples=self._probe_rows + rows, seconds=seconds,
                            gpu_ms=seconds * 1000, change=delta)
+
+    # ---- streaming mode (docs/superpowers/specs/2026-11-17-streaming-diloco-design.md) ----
+    def merge(self, rnd: int, tensors: dict[str, torch.Tensor], alpha: float) -> None:
+        """Round rnd's averaged group, usable merge_delay_s from now; applied before a later step of a later job."""
+        self._inbox.append((asyncio.get_running_loop().time() + self.merge_delay_s, rnd, tensors, alpha))
+
+    def _apply_merges(self, now: float, step: int, applied: list[dict]) -> None:
+        ready = sorted((m for m in self._inbox if m[0] <= now), key=lambda m: m[1])
+        for m in ready:
+            self._inbox.remove(m)
+            _, rnd, tensors, alpha = m
+            for k, g in tensors.items():  # the optimizer state is left alone
+                self._weights[k] = alpha * self._weights[k] + (1 - alpha) * g
+                self._ref[k] = g
+            applied.append({"round": rnd, "step": step, "t": now})
+
+    async def stream(self, rnd: int, chunk: dict, hyper: dict, group: list[str], change: bool = False) -> TrainResult:
+        """One streaming job, one step at a time from the device's own weights and optimizer state, applying the
+        merges that have arrived before each step (none during the first job after a download). Returns the group's
+        tensors: the change since their reference (through float16 with `change`) and reference + change."""
+        self._maybe_drop(rnd, "train")
+        loop, b = asyncio.get_running_loop(), self._ir["batch_size"]
+        first = self._jobs == 0
+        self._jobs += 1
+        rows, seconds, losses, merges = self._rows(chunk), 0.0, [], []
+        if first:  # only the first job after a download pays the fixed cost
+            seconds += self.fixed_s
+            if self.wait:
+                await asyncio.sleep(self.fixed_s)
+        for i in range(rows // b):
+            if not first:
+                self._apply_merges(loop.time(), i, merges)
+            part = {k: v[i * b:(i + 1) * b] for k, v in chunk.items()}
+            self._weights, step_losses = run_chunk(self._ir, {**self._weights, **self._consts}, part, hyper,
+                                                   state=self._state)
+            losses += step_losses
+            seconds += self.per_sample_s * b
+            if self.wait:
+                await asyncio.sleep(self.per_sample_s * b)
+        local = {k: self._weights[k] for k in group}
+        delta = sim_change(local, {k: self._ref[k] for k in group}) if change else None
+        weights = local if delta is None else {k: self._ref[k] + delta[k] for k in group}
+        return TrainResult(weights=weights, losses=losses, samples=rows + (self._probe_rows if first else 0),
+                           seconds=seconds, gpu_ms=seconds * 1000, change=delta, merges=merges)

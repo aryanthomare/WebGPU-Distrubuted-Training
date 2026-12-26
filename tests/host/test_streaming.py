@@ -57,3 +57,159 @@ def test_groups_of_baby_gpt():
         groups(w, 28)
     with pytest.raises(ValueError, match="0"):
         groups(w, 0)
+
+
+# ---- Task 3: simulated devices: streaming jobs and merges ----
+import asyncio  # noqa: E402
+
+import torch  # noqa: E402
+
+from host.coordinator.sim import SimDevice  # noqa: E402
+from host.coordinator.simclock import run_virtual  # noqa: E402
+from host.interp import run_chunk  # noqa: E402
+from host.models import MODELS  # noqa: E402
+from host.models.gpt import gpt, lm_loss  # noqa: E402
+from host.models.shakespeare import windows  # noqa: E402
+from host.transfer import sim_change  # noqa: E402
+from test_gpt_run import BLOCK, TEXT  # noqa: E402
+
+GPT = RunConfig(name="s", model="gpt-test", batch_size=4, lr=3e-3, optimizer="adamw", beta1=0.9, beta2=0.99,
+                weight_decay=0.1, test_fraction=0.2)
+H = {"lr": 3e-3}
+PER = 1e-3  # seconds per sample: a step (batch 4) is 4 ms
+
+
+@pytest.fixture
+def tiny(monkeypatch):
+    """Graph, params + consts, and data of a small AdamW GPT (model "gpt-test", no download)."""
+    x, y, chars = windows(TEXT, BLOCK)
+    model_fn = lambda seed: gpt(seed, vocab=len(chars), block=BLOCK, layers=2, heads=2, width=32)  # noqa: E731
+    monkeypatch.setitem(MODELS, "gpt-test", (model_fn, lm_loss, lambda: (x, y)))
+    s = build_run(GPT)
+    return s
+
+
+def _rows(s, start, n):
+    return {"x": s.x[start:start + n], "y": s.y[start:start + n]}
+
+
+def _m3(s, weights, batch, state):
+    """M3 continuing `state`: params out."""
+    return run_chunk(s.ir, {**weights, **s.consts}, batch, H, state=state)
+
+
+def test_two_streaming_jobs_equal_one_long_run(tiny):
+    s, b, names = tiny, GPT.batch_size, list(tiny.weights)
+    d = SimDevice("a", 0.05, PER, wait=True)
+
+    async def go():
+        await d.probe(1, s.ir, {**s.weights, **s.consts}, _rows(s, 0, b), H)
+        return await d.stream(1, _rows(s, b, 3 * b), H, names), await d.stream(2, _rows(s, 4 * b, 3 * b), H, names)
+
+    (r1, r2), _ = run_virtual(go())
+    state = {}
+    w, _ = _m3(s, s.weights, _rows(s, 0, b), state)
+    w, losses = _m3(s, w, _rows(s, b, 6 * b), state)
+    assert all(torch.equal(r2.weights[k], w[k]) for k in w) and r1.losses + r2.losses == losses
+    assert (r1.samples, r2.samples) == (4 * b, 3 * b) and r1.change is None and r1.merges == [] == r2.merges
+    assert r1.seconds == pytest.approx(0.05 + PER * 3 * b) and r2.seconds == pytest.approx(PER * 3 * b)
+
+
+def _after_one_job(s, d, group, change=False):
+    """Probe + a one-step first job on the device; returns (its result, M3's weights and state after the same)."""
+    b = GPT.batch_size
+
+    async def go():
+        await d.probe(1, s.ir, {**s.weights, **s.consts}, _rows(s, 0, b), H)
+        return await d.stream(1, _rows(s, b, b), H, group, change=change)
+
+    r1, _ = run_virtual(go())
+    state = {}
+    w, _ = _m3(s, s.weights, _rows(s, 0, b), state)
+    w, _ = _m3(s, w, _rows(s, b, b), state)
+    return r1, w, state
+
+
+def test_merge_blends_only_its_group(tiny):
+    s, b = tiny, GPT.batch_size
+    g0 = list(s.weights)[:3]
+    d = SimDevice("a", 0.05, PER, wait=True)
+    _, w, state = _after_one_job(s, d, list(s.weights))
+    glob = {k: torch.full_like(s.weights[k], 0.01) for k in g0}
+
+    async def go():
+        d.merge(5, glob, 0.5)
+        return await d.stream(2, _rows(s, 2 * b, b), H, list(s.weights))
+
+    r2, _ = run_virtual(go())
+    blended = {k: (0.5 * w[k] + 0.5 * glob[k]) if k in g0 else w[k] for k in w}
+    want, _ = _m3(s, blended, _rows(s, 2 * b, b), state)  # the optimizer state carried on untouched
+    assert all(torch.equal(r2.weights[k], want[k]) for k in want)
+    assert [(m["round"], m["step"]) for m in r2.merges] == [(5, 0)]
+
+
+def test_merge_arrives_mid_job(tiny):
+    s, b = tiny, GPT.batch_size
+    d = SimDevice("a", 0.05, PER, wait=True, merge_delay_s=2.5 * PER * b)
+    _after_one_job(s, d, list(s.weights))
+
+    async def go():
+        d.merge(5, {k: s.weights[k] for k in list(s.weights)[:2]}, 0.5)
+        return await d.stream(2, _rows(s, 2 * b, 6 * b), H, list(s.weights))
+
+    r2, _ = run_virtual(go())
+    assert [(m["round"], m["step"]) for m in r2.merges] == [(5, 3)]
+
+
+def test_change_covers_the_group_since_its_reference(tiny):
+    s, b = tiny, GPT.batch_size
+    g = list(s.weights)[1:4]
+    d = SimDevice("a", 0.05, PER, wait=True)
+    r1, w, state = _after_one_job(s, d, g, change=True)
+    start = {k: s.weights[k] for k in g}
+    assert set(r1.change) == set(g) == set(r1.weights)
+    want = sim_change({k: w[k] for k in g}, start)
+    assert all(torch.equal(r1.change[k], want[k]) and torch.equal(r1.weights[k], start[k] + want[k]) for k in g)
+    glob = {k: s.weights[k] + 0.01 for k in g}
+
+    async def go():
+        d.merge(5, glob, 0.5)
+        return await d.stream(2, _rows(s, 2 * b, b), H, g, change=True)
+
+    r2, _ = run_virtual(go())
+    w2, _ = _m3(s, {k: (0.5 * w[k] + 0.5 * glob[k]) if k in g else w[k] for k in w}, _rows(s, 2 * b, b), state)
+    want = sim_change({k: w2[k] for k in g}, glob)  # relative to the merged values, the device's new reference
+    assert all(torch.equal(r2.change[k], want[k]) for k in g)
+
+
+def test_first_job_holds_merges(tiny):
+    s, b = tiny, GPT.batch_size
+    d = SimDevice("a", 0.05, PER, wait=True)
+    names = list(s.weights)
+
+    async def go():
+        await d.probe(1, s.ir, {**s.weights, **s.consts}, _rows(s, 0, b), H)
+        job = asyncio.ensure_future(d.stream(1, _rows(s, b, 6 * b), H, names))
+        await asyncio.sleep(0.05 + 2 * PER * b)  # two steps into the first job
+        d.merge(5, {names[0]: s.weights[names[0]]}, 0.5)
+        r1 = await job
+        return r1, await d.stream(2, _rows(s, 7 * b, 2 * b), H, names)
+
+    (r1, r2), _ = run_virtual(go())
+    assert r1.merges == [] and [(m["round"], m["step"]) for m in r2.merges] == [(5, 0)]
+
+
+def test_merge_survives_a_cut_off_job(tiny):                          # Review Focus 1
+    s, b = tiny, GPT.batch_size
+    d = SimDevice("a", 0.05, PER, wait=True, merge_delay_s=5 * PER * b)
+    _after_one_job(s, d, list(s.weights))
+    names = list(s.weights)
+
+    async def go():
+        d.merge(5, {names[0]: s.weights[names[0]]}, 0.5)
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(d.stream(2, _rows(s, 2 * b, 10 * b), H, names), 2.5 * PER * b)
+        return await d.stream(3, _rows(s, 12 * b, 10 * b), H, names)
+
+    r3, _ = run_virtual(go())
+    assert [m["round"] for m in r3.merges] == [5] and r3.merges[0]["step"] > 0
