@@ -55,7 +55,7 @@ class RunConfig:
     mode: str = "sync"  # "sync": rounds; "async": results applied as they arrive, every `buffer` of them
     buffer: int | None = None  # async only: results per host update (default: min_devices)
     fragments: int | None = None  # streaming only: weight groups, one averaged per round (default 2)
-    merge_alpha: float | None = None  # streaming only: how much of its own weights a device keeps on a merge (0.5)
+    merge_alpha: float | None = None  # streaming only: how much of its own weights a device keeps on a merge (0)
     weights: str = "float32"  # "float16": devices download float16 weights and upload their change as float16
     compress_uploads: bool = False  # float16 runs: devices gzip their change uploads (protocol 5)
 
@@ -171,7 +171,7 @@ NO_REPLAY = 'replay does not support mode = "streaming" (merge steps are not rep
 
 def streaming_settings(cfg: RunConfig) -> tuple[int, float]:
     """Streaming mode's (fragments, merge_alpha), with their defaults."""
-    return (2 if cfg.fragments is None else cfg.fragments), (0.5 if cfg.merge_alpha is None else float(cfg.merge_alpha))
+    return (2 if cfg.fragments is None else cfg.fragments), (0.0 if cfg.merge_alpha is None else float(cfg.merge_alpha))
 
 
 def _check_mode(cfg: RunConfig) -> None:

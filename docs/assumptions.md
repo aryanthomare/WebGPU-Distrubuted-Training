@@ -457,7 +457,7 @@ When an assumption gets confirmed or overturned, move or edit it here.
   docs/superpowers/specs/2026-11-17-streaming-diloco-design.md): `mode = "streaming"`, on simulated devices only.
   Devices train job after job from their own weights and AdamW state; round r (on a clock of `target_seconds`) averages
   weight group `r mod F` (`fragments`, default 2) once every device given a job for it has reported (the barrier);
-  each device blends the averaged group in as `α·own + (1 − α)·global` (`merge_alpha`, default 0.5), optimizer state
+  each device blends the averaged group in as `α·own + (1 − α)·global` (`merge_alpha`, default 0 since 2026-12-26, user's choice after the LAN runs; was 0.5), optimizer state
   untouched. Groups: each tensor, in order, to the group with the fewest values so far. Only the join check runs.
   **The bar for stage 2 (user's choice, 2026-12-25):** the RTX 5080 and the M4 together, streaming, reach validation
   1.45 on Baby GPT at least 10% sooner in simulated time than the RTX 5080 alone, with a best validation loss no

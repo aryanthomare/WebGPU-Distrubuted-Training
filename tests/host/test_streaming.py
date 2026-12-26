@@ -20,7 +20,7 @@ def test_streaming_config(tmp_path):
     cfg = load_config(_write(tmp_path, '[rounds]\nmode = "streaming"\nfragments = 4\nmerge_alpha = 0\n'))
     assert (cfg.mode, cfg.fragments, cfg.merge_alpha) == ("streaming", 4, 0)
     assert streaming_settings(cfg) == (4, 0.0)
-    assert streaming_settings(RunConfig(mode="streaming")) == (2, 0.5)
+    assert streaming_settings(RunConfig(mode="streaming")) == (2, 0.0)  # 0: LAN, 2026-12-26 (docs/benchmarks.md)
 
 
 @pytest.mark.parametrize("text, match", [

@@ -129,8 +129,8 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   (Baby GPT, F = 2, simulated: validation 3.37 after round 2, when group 1 held only the first second's training).
 - A resumed streaming run loses each device's weights and optimizer state (checkpoints hold the global model), and
   only the join check runs (a device's later jobs start from weights the host doesn't know).
-- **`merge_alpha` 0.5 (the default, from the paper) is slow on the LAN**: Baby GPT, PC + Mac, reached 1.45 only at
-  ~600 s, against ~90 s with `merge_alpha = 0` (docs/benchmarks.md). Open: make 0 the default? Untested on other models.
+- **`merge_alpha` 0 is the default since 2026-12-26** (the paper's 0.5 reached 1.45 only at ~600 s on Baby GPT, PC +
+  Mac, against ~90 s; docs/benchmarks.md). Open: untested on other models, and 0 against 0.1 rests on one run.
 - `fragments = 4` was worse still on Baby GPT (validation 1.80-1.88 after 5 min, `merge_alpha` 0.5; stopped there).
 - The blend runs on the CPU (~21 MB a round for nanogpt-char); a GPU kernel if merges show up in step timings.
 - No prefetch in streaming mode: a job's first part downloads when the job starts.

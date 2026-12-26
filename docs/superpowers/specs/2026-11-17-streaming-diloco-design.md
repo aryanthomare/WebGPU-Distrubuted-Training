@@ -45,7 +45,7 @@ relies on its join check.
 |---|---|---|
 | `mode = "streaming"` | this engine | - |
 | `fragments` | F, the number of groups; an int >= 1 (1 = the whole model each round, overlap only) | 2 |
-| `merge_alpha` | α, how much of its own weights a device keeps on a merge; 0 <= α < 1 (0 = overwrite) | 0.5 |
+| `merge_alpha` | α, how much of its own weights a device keeps on a merge; 0 <= α < 1 (0 = overwrite) | 0 (was 0.5, the paper's; changed 2026-12-26 after the LAN runs, docs/benchmarks.md) |
 
 Config errors: `fragments` or `merge_alpha` outside streaming; `verify_every > 0` or `quick_checks = true` with
 streaming (only the join check can work, see below); `lr_schedule = "cosine"` and `buffer` (existing rules: sync

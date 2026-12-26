@@ -42,7 +42,7 @@ targets and `patience` stop a run one round late. `nanogpt-char` rounds on PC + 
 (docs/benchmarks.md, "Evaluation off the round").
 Streaming DiLoCo (`mode = "streaming"` in `[rounds]`, protocol 6, branch `streaming-diloco`): devices keep their own
 weights and AdamW state and train job after job; each round averages one of `fragments` weight groups and devices
-merge it in mid-job (`merge_alpha`). Baby GPT on PC + Mac with `fragments=2,merge_alpha=0`: validation 1.45 in ~90 s,
+merge it in mid-job (`merge_alpha`, default 0: take the average). Baby GPT on PC + Mac with `fragments=2`: validation 1.45 in ~90 s,
 which the PC alone never reached in 10 min (docs/benchmarks.md, "Streaming DiLoCo on the LAN").
 Next: a bigger model (`nanogpt-char` over the LAN).
 Each step is planned in `docs/superpowers/plans/`, built test-first, reviewed, then tested on the Mac.
