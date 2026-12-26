@@ -249,3 +249,4 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   operation has a kernel; not each was run on a GPU), up from 13: BatchNorm, group and instance norm,
   Conv1d, transposed convolution, upsampling, adaptive pooling, RNN / LSTM / GRU, attention dropout, stochastic depth,
   constants and tensor indexing in a model, regression losses. Most are rewritten at export (`host/exporter/rewrites.py`).
+  A ResNet with BatchNorm reaches 99% on MNIST in 58 s on the PC + Mac (docs/benchmarks.md, 2026-12-26).

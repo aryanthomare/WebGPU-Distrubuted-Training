@@ -924,3 +924,24 @@ What it shows:
 - **The model trains as well as expected:** the validation and test halves of the last 10% of the text average 1.467 and
   1.460, next to nanoGPT's 1.47 on that 10%.
 - **It overfits after round 12-13** in both, even with dropout 0.2: this text limits quality, not computing power.
+
+## A ResNet with BatchNorm, and the new layers on real devices (2026-12-26)
+
+`mnist-resnet` (77,754 trained parameters, 3 residual stages, BatchNorm), batch 32, headless Chrome on the PC (RTX 5080) and
+the Mac M4 (through an SSH tunnel). Step time: 200 steps, three times each, the `tiled` matmul kernel.
+
+| | RTX 5080 | Mac M4 |
+|---|---|---|
+| Step | 8.44, 8.47, 8.49 ms | 18.17, 18.18, 18.20 ms |
+| Convolution backward (17 kernels) | 3.8-5.0 ms | 12.4-12.6 ms |
+| `sum` (22, mostly BatchNorm's backward) | 2.2-2.5 ms (26-30%) | 3.5-3.6 ms (19-20%) |
+| Convolution (9) | 0.3-0.4 ms | 2.1 ms |
+| `mean` (37) | 0.25 ms | 0.35 ms |
+
+**Checks against M3** (`ops_zoo`, `image_zoo`, `sequence_zoo`): on both devices six training steps of each model match, and
+so does every graph node on its own (2,645 nodes, 0 failures). The iPhone was not checked.
+
+**LAN run** (`configs/mnist-resnet-lan.toml`, 2 s rounds, run 20261226-003320): 95% test accuracy after 12 s, 98% after 20 s,
+98.6% after 27 s and the target of 99% after 58 s (round 23, 99.05%, test loss 0.0313). It stopped after round 24. Median
+round 2.4 s, with ~205 steps on the RTX and ~90 on the Mac; no drops. Both checks on join passed (1.6e-4 and 1.0e-4 over 3
+steps, limit 3e-3). One run; the RTX alone was not run, so this doesn't show whether the Mac helps.

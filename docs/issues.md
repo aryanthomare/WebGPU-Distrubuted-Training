@@ -24,6 +24,9 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   with its means off by 2e-6 (the GPU's rounding there) drifts the same way: losses by up to 3e-3 in 6 steps, a round of
   53 steps' weights by 0.4-0.5. Both ResNet configs check only the
   first 3 steps, within 3e-3 (the RTX is 3e-4 off there).
+- **BatchNorm's sums take 26-30% of a ResNet step on the RTX 5080** (19-20% on the Mac M4; docs/benchmarks.md, 2026-12-26). Each
+  output of a `sum` over samples and positions is one thread looping over 25,088 values at batch 32 on the first stage. The
+  split sums only cover sums over leading dims, and these keep dim 1.
 - **AlexNet and VGG need single buffers of 144 and 392 MiB,** which some phones refuse (WebGPU's default is 128 MiB).
 - **Convolution kernels are still direct** (one thread per output element; matmul is tiled since 2026-11-10).
   Convolution backward's weight gradient loops over every sample and position per weight. LeNet-5 on the RTX 5080
