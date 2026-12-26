@@ -326,8 +326,31 @@ def test_jobs_follow_the_round_clock(tmp_path):
     for d, per in (("a", 1e-3), ("b", 3e-3)):
         results = [x for x in t if x[0] == "result" and x[1] == d]
         assert len(results) >= 6
-        for _, _, r, now in results[1:]:  # after the first job (sized from the probe, to half the time left)
+        # from the third job: the first is sized from the probe (half the time left), the second from the first's
+        # rate, which counts its fixed costs per step, so it ends early (never late: a probe's compile is no help)
+        for _, _, r, now in results[2:]:
             assert abs(now - (t0 + r * S.target_seconds)) <= per * S.batch_size + 1e-9
+
+
+class Compiles(SimDevice):
+    """A real device's first probe: its time holds the graph's download and shader compile, which jobs don't pay
+    (2.9 s of the M4's 15 s round on the LAN: a fifth of a round, as here)."""
+    async def probe(self, *a, **kw):
+        p = await super().probe(*a, **kw)
+        await asyncio.sleep(0.06)  # gpu_ms: the steps alone, as a browser reports it
+        return replace(p, seconds=p.seconds + 0.06, gpu_ms=self.per_sample_s * S.batch_size * 1000)
+
+
+def test_a_slow_first_probe_does_not_oversize_the_next_job(tmp_path):
+    """LAN, 2026-12-25: a line through the compile-heavy probe and the first job made the M4's second job 16,073
+    steps (about 96 s) in a 15 s round; it was cut off and its later parts were gone from the store."""
+    t = []
+    srun(replace(S, max_rounds=6), [Compiles(d, 0.0, per, wait=True) for d, per in (("a", 1e-3), ("b", 3e-3))], tmp_path, watch=_times(t))
+    t0 = next(x[3] for x in t if x[0] == "run_start")
+    assert not [x for x in t if x[0] == "dropped"]
+    for d, per in (("a", 1e-3), ("b", 3e-3)):
+        for _, _, r, now in [x for x in t if x[0] == "result" and x[1] == d][1:]:
+            assert now <= t0 + r * S.target_seconds + per * S.batch_size + 1e-9, (d, r, now - t0)
 
 
 def test_fedopt_steps_only_the_group(tmp_path):                         # Review Focus 4

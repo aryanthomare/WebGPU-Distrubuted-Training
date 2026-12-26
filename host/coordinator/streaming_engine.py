@@ -11,7 +11,7 @@ import torch
 from host.coordinator.engine import Coordinator, RunSummary, Work
 from host.coordinator.groups import groups
 from host.coordinator.netdevice import StartSet
-from host.coordinator.sizing import chunk_rows, first_round, fit_timing
+from host.coordinator.sizing import chunk_rows, first_round
 from host.coordinator.strategy import Result
 from host.experiments.config import streaming_settings
 from host.transfer import start_weights
@@ -42,7 +42,6 @@ class StreamingCoordinator(Coordinator):
         self._ready: dict[str, int] = {}  # device -> the round its download held (it has weights to train)
         self._last: dict[str, int] = {}  # device -> the round of its latest job
         self._probes: dict[str, tuple] = {}  # device -> (start weights, probe samples, ProbeResult) for its first job
-        self._probed: dict[str, tuple[int, float]] = {}  # device -> (rows, seconds) of its probe, until the next fit
         self._uploads: dict[int, float] = {}  # closed round -> time of its last result (merge delays)
         self._reported = asyncio.Event()
         self._sending: set[asyncio.Task] = set()  # merge sends to network devices, not awaited
@@ -78,7 +77,6 @@ class StreamingCoordinator(Coordinator):
         did = device.device_id
         self._ready.pop(did, None)
         self._probes.pop(did, None)
-        self._probed.pop(did, None)
         if did in self._loops and self._loops[did].done():
             del self._loops[did]
         super().join(device)
@@ -99,9 +97,8 @@ class StreamingCoordinator(Coordinator):
         if cfg.timing_override:
             return chunk_rows(cfg.fixed_s, cfg.per_sample_s, time_left, b)
         last = self.last_chunk.get(did)
-        if last and did in self._probed:  # the job after a download, whose time held the download's fixed costs
-            _, per = fit_timing(self._probed.pop(did), last)
-            return chunk_rows(0.0, per, time_left, b)
+        # no fit through the probe: its time holds the graph download and shader compile, which jobs don't pay (LAN,
+        # 2026-12-25: that line sized the M4's second job at 16,073 steps, ~96 s, for a 15 s round)
         if last:
             return chunk_rows(0.0, last[1] / last[0], time_left, b, last)
         first = first_round(b, p.gpu_ms, time_left)
@@ -154,7 +151,6 @@ class StreamingCoordinator(Coordinator):
         self.log.event("probe", round=r, device=did, samples=probe_idx, loss=p.loss, seconds=p.seconds,
                        gpu_ms=p.gpu_ms, **({"seed": hyper["seed"]} if "seed" in hyper else {}))
         self._probes[did] = (start, probe_idx, p)
-        self._probed[did] = (cfg.batch_size, p.seconds)
         self._last[did] = self.round  # the first job takes the earliest round still far enough away
         return True
 
