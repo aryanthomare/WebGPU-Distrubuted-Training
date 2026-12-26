@@ -924,3 +924,30 @@ What it shows:
 - **The model trains as well as expected:** the validation and test halves of the last 10% of the text average 1.467 and
   1.460, next to nanoGPT's 1.47 on that 10%.
 - **It overfits after round 12-13** in both, even with dropout 0.2: this text limits quality, not computing power.
+
+## Does the Mac help the RTX? Baby GPT, sync, at equal time (2026-12-25)
+
+`configs/nanogpt-baby-lan.toml` (sync, fedavg, 15 s rounds, float16 transfers), `scripts/lan_series` with
+`--variants sync --repeat 2 --seconds 600`: two 10-minute runs with the PC's RTX 5080 alone (`--devices 1`), then two
+with the RTX and the Mac M4 (`--devices 2`). Host on the PC, both on the same Wi-Fi; the Mac's headless Chrome, started
+over SSH, could not open the LAN address (macOS's local-network permission, probably), so it joined through Tailscale,
+which ran direct over the LAN (9 ms). Runs: `runs/lan-baby/`. No drops; every join check passed.
+
+| | RTX + M4 (2 runs) | RTX alone (2 runs) |
+|---|---|---|
+| Steps per round | ~9,400 + ~2,500 | ~8,300-9,200 |
+| Validation loss 1.50 reached after | **43 / 50 s** | 71 / 65 s |
+| ... 1.47 | **59 / 82 s** | 411 / 250 s |
+| ... 1.45 | **105 / 114 s** | not in 600 s |
+| Best validation loss | **1.421 / 1.421** | 1.458 / 1.453 |
+| Test loss at that round | **1.568 / 1.571** | 1.603 / 1.596 |
+
+What it shows:
+- **On Baby GPT the Mac helps, a lot:** the pair reached 1.47 three to seven times sooner and ended 0.03 lower, with the
+  M4 doing about 21% of the steps. More steps alone don't explain it; probable reason, not tested: averaging two copies
+  each round cuts the noise of a constant learning rate of 1e-3, which keeps the RTX alone bouncing around 1.46-1.48.
+  A learning-rate decay for the RTX alone may close part of the gap (not run).
+- It is the opposite of `nanogpt-char` (above), where the M4 did 28 steps to the RTX's 255 (10% of the samples).
+- The simulator's RTX speed is stale: it uses 4.59 ms a step (`MODEL_SECONDS` in `host/experiments/compare.py`), the
+  RTX ran Baby GPT at 1.6-1.8 ms a step in these runs. In simulation (24 rounds, 3 seeds) the RTX alone never reached
+  1.45 either and the pair reached it in 2 of 3, so the simulator agreed on the direction.
