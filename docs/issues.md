@@ -16,6 +16,10 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   with torch-generated expected outputs. (First 21 ops: see spike results in assumptions.md.)
 - Measure later: at what model size does a laptop or phone run out of GPU memory? Data point: `nanogpt-char` at
   batch 64 × 256 plans 4.1 GB (docs/benchmarks.md); the iPhone ran a 616 MB step.
+- **Deep BatchNorm networks amplify float noise.** Moving ResNet-50's input by one rounding step changes a training step's
+  update by about 3% (batch 2; MnasNet 2%, GoogLeNet 0.3%), so a GPU can differ from M3 that much without a fault. The
+  coverage tests compare only the losses of deep networks, and a run's check on join may need a wider tolerance for them.
+- **AlexNet and VGG need single buffers of 144 and 392 MiB,** which some phones refuse (WebGPU's default is 128 MiB).
 - **Convolution kernels are still direct** (one thread per output element; matmul is tiled since 2026-11-10).
   Convolution backward's weight gradient loops over every sample and position per weight. LeNet-5 on the RTX 5080
   gains only 1.4x from batch 8 to 64 because of it (docs/benchmarks.md). Tile it when a CNN's speed matters.

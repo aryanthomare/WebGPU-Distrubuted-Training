@@ -39,14 +39,22 @@ Float16 *transfer only* (float16 on the wire, compute in float32) is built (2026
 transfers"); only float16 compute stays parked.
 
 ## Non-parameter state (batchnorm)
-**Idea:** support layers that aren't a pure function of params + batch. (Dropout, the random half of this idea, was
-built 2026-11-12: `[train] dropout`, docs/benchmarks.md "Dropout".)
-- **Buffers (batchnorm running stats):** a new input/output role next to params; decide whether they're
-  averaged across devices like weights or kept per device.
+Built: dropout on 2026-11-12, BatchNorm on 2026-12-25 (assumptions.md, "Wider PyTorch coverage").
+Still refused: `momentum=None` (a cumulative average needs a batch counter) and InstanceNorm with `track_running_stats`.
 
-**Why it's parked:** neither the spiral MLP nor a basic MNIST CNN needs them; the exporter refuses them for now.
+## Models that still don't export
+**Idea:** the 5 of the 62 surveyed cases (`tests/host/coverage_cases.py`) that fail with a clear error, and what each needs:
+- **Conv3d and 3D pooling:** the convolution and pooling kernels with a third dimension.
+- **`topk` routing (mixtures of experts):** a sort kernel, and `scatter` by its result.
+- **Noise inside the model (VAEs):** seeded normal random numbers, bit-exact between M3 and the devices, as the masks are.
+- **`cumsum`:** a running-sum kernel. **FFT:** complex numbers, a new data type everywhere.
 
-**Brings it back:** a model that needs batchnorm (likely the "more ops" sub-project).
+Also untested: Hugging Face models (the library isn't installed), models with more than one input or target. Refused:
+boolean mask indexing (its result has no fixed size), `x[index] = value`, vector norms other than order 2.
+
+**Why it's parked:** each needs a new kind of kernel or data type for few models.
+
+**Brings it back:** a model someone wants to train that needs one.
 
 ## In-place ops removed at export (functionalization)
 Built 2026-11-10 with transformers: the exporter re-traces a step that has in-place ops through
@@ -81,10 +89,10 @@ instead of fixed non-overlapping windows, so the model sees every character at e
 **Brings it back:** GPT runs that overfit the fixed windows, or a data pipeline that already samples per step.
 
 ## More CNN layers
-**Idea:** transposed convolution and upsampling (decoders, U-Nets), adaptive pooling to sizes other than 1,
-`ceil_mode` and dilation in pooling.
+Built 2026-12-25: transposed convolution, upsampling, adaptive average pooling to any size, `ceil_mode`.
+Still refused: dilation in pooling, `divisor_override`, and adaptive max pooling.
 
-**Why it's parked:** classification CNNs don't need them; the CNN step refuses them with a clear error.
+**Why it's parked:** no surveyed model uses them.
 
 **Brings it back:** a model that uses one.
 

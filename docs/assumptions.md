@@ -4,11 +4,19 @@
 When an assumption gets confirmed or overturned, move or edit it here.
 
 ## Decided
+- Wider PyTorch coverage (approved 2026-12-25, docs/superpowers/specs/2026-12-25-pytorch-coverage-design.md):
+  - An operation without a kernel is rewritten at export into ones that have a kernel (`host/exporter/rewrites.py`), so M3
+    and the devices run the same graph; new kernels only where that isn't possible.
+  - BatchNorm's running mean and variance are ordinary `param` entries: sent with the weights, updated by the graph, and
+    averaged by samples trained. No optimizer, on a device or the host, touches them. `momentum=None` is refused.
+  - A tensor the model makes itself is a `const` input named `const.<n>`. The dropout seed is an input whenever the traced
+    model asks for a mask, attention dropout and stochastic depth included (their rates are rounded to 1/256).
+  - A run with float targets (regression) reports accuracy 0. `torchvision` is a test-only dependency.
 - Dropout (approved 2026-11-12, docs/superpowers/specs/2026-11-12-accuracy-design.md Part 2): `[train] dropout` for
   the nanoGPT models, traced as `x * mask` with the op `wgdt.dropout_mask.default` (graph version 4). Masks come
   from Threefry2x32-20 with **8 masks per call** (one byte each; the rate that runs is round(p * 256) / 256), keyed by
-  a per-job `seed` hyper and a `dropout.step` state; M3 is the reference. The flash path
-  (`scaled_dot_product_attention` with `dropout_p`) stays refused: every config uses the non-flash path.
+  a per-job `seed` hyper and a `dropout.step` state; M3 is the reference. (`scaled_dot_product_attention` with
+  `dropout_p` was refused until 2026-12-25; it now puts a mask on the attention weights.)
 - Validation set, best round and patience (approved 2026-11-12, docs/superpowers/specs/2026-11-12-accuracy-design.md):
   `[data] val_fraction` holds out a validation set next to the test set (text with `window_stride`: train, then
   validation, then test along the text; otherwise a random slice with the run's seed). Validation picks the best round
@@ -190,8 +198,8 @@ When an assumption gets confirmed or overturned, move or edit it here.
     - Activations: ReLU, LeakyReLU, ELU, GELU (erf), Sigmoid, Tanh, Hardswish, ReLU6/Hardtanh, Softplus, with the
       element-wise ops their backward passes use (`add`, `div.Scalar`, `clamp`, `gt`/`ge`/`lt`, `bitwise_or`, `erf`,
       `log1p`). WGSL has no `erf` or `log1p`: they are approximated within the verification tolerance.
-    - Not covered: SiLU (its backward uses in-place ops), BatchNorm (buffers), Dropout (random), transposed
-      convolution and upsampling, adaptive pooling to sizes other than 1.
+    - Not covered then, and built since: SiLU, dropout, BatchNorm, transposed convolution, upsampling, `ceil_mode`, and
+      adaptive pooling to sizes other than 1.
   - Convolution and pooling kernels are direct (one GPU thread per output element); matmul is tiled ("Performance").
   - **Model `mnist-cnn`:** `Unflatten → Conv(1→8, 5×5) → ReLU → MaxPool 2 → Conv(8→16, 5×5) → ReLU → MaxPool 2 →
     Flatten → Linear(256→10)`, the same 784-pixel rows as `mnist-mlp`; `configs/mnist-cnn-lan.toml`, target 98%.
@@ -407,9 +415,8 @@ When an assumption gets confirmed or overturned, move or edit it here.
 - **Graph capture: `make_fx` over a functional training step** (loss → `torch.func.grad` → SGD update → new params
   + loss), with core ATen decompositions, giving one flat graph of forward + backward + update. The `torch` version
   is pinned because `make_fx` lives in `torch.fx.experimental`. A tracing spike checks this before M2's spec is fixed.
-- **The exporter refuses random ops and non-parameter state for now.** If the traced graph contains a random op
-  (e.g. dropout) or updates a buffer that isn't a parameter (e.g. batchnorm running stats), export fails with a
-  clear error. Parked in [future.md](future.md).
+- **The exporter refuses random ops and non-parameter state,** with a clear error, except dropout and other Bernoulli
+  draws (seeded masks) and BatchNorm's running statistics (params).
 - **The device runtime (M5) runs in a dedicated web worker,** off the page's main thread, so the tab stays
   responsive. If Chrome slows a hidden tab, the device just measures slower and per-round sizing gives it less.
 - **Kernel and runtime tests run in headless Chrome** via `playwright-core` (driving the installed Chrome, no browser
@@ -455,6 +462,10 @@ When an assumption gets confirmed or overturned, move or edit it here.
   the self-signed certificate is generated with the `cryptography` package (same on Windows and the Mac).
 
 ## Assumed
+- **Wider PyTorch coverage, choices of the rewrites:** adaptive pooling and upsampling are two matmuls with constant
+  matrices; indexing goes through `embedding` and `index_put` on flattened rows; a running variance that rounding or a stale
+  change takes below 0 becomes 0; a kept stochastic-depth row is scaled by the model's own 1 / q, though the rate that runs
+  is rounded to 1/256; the host evaluates image rows 4096 at a time; `sin` and `cos` are accurate to 2e-7 up to ~8,000.
 - **MNIST data (MNIST MLP step):** the four standard files from PyTorch's mirror (ossci-datasets.s3.amazonaws.com),
   checked by MD5, cached in `data/mnist/` (git-ignored). All 70k images form one dataset and the run's seeded
   `test_fraction` split picks the test part (not the official 60k/10k split). Pixels are float32 in [0, 1], no

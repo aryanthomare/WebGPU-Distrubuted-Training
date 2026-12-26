@@ -114,10 +114,10 @@ fixtures/  exported graphs + expected outputs shared by Python and JS tests
    (uint8 chunks, ~47 MB for the full training set per epoch), which puts M10 and bulk transfer under real load.
    Built as "CNNs" (2026-11-09): multi-output graph nodes plus the kernels for common CNN building blocks.
 3. **More ops.** layernorm, attention, Adam (Adam is just more ops in the graph), toward bigger models.
-   Built as "Transformers" (2026-11-10). Still not built: dropout, BatchNorm, learning-rate schedules, clipping.
+   Built as "Transformers" (2026-11-10). Dropout, learning-rate schedules and BatchNorm came later; not built: clipping.
    What each model family needs beyond one kernel per new op (traced 2026-11-09):
-   - **BatchNorm:** buffers (state carried between steps that isn't a weight), a graph role next to params.
-   - **Dropout:** seeded random ops, so M3 replays the device's random numbers exactly.
+   - **BatchNorm (built 2026-12-25):** its running statistics are `param` entries the graph updates without a gradient.
+   - **Dropout (built 2026-11-12):** seeded random ops, so M3 replays the device's random numbers exactly.
    - **SiLU, transformers:** in-place ops removed at export (functionalization); transformers also need the
      exporter to avoid device-specific fused attention ops (`_scaled_dot_product_flash_attention_for_cpu`).
    - **Bigger models in general:** GPU buffer limits (128 MiB per binding by default), faster kernels (tiled
@@ -244,3 +244,8 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
 - [x] Evaluation off the round (2026-12-25): a sync round is evaluated while the next one trains, so a target stops a run
   one round late. `nanogpt-char` on the PC + Mac: 59.9 s rounds before both changes, 34.3 s now (docs/benchmarks.md,
   "Evaluation off the round").
+- [x] Wider PyTorch model coverage (2026-12-25; docs/superpowers/specs/2026-12-25-pytorch-coverage-design.md): 57 of the
+  62 models, layers and losses in `tests/host/coverage_cases.py` can train (they export and every
+  operation has a kernel; not each was run on a GPU), up from 13: BatchNorm, group and instance norm,
+  Conv1d, transposed convolution, upsampling, adaptive pooling, RNN / LSTM / GRU, attention dropout, stochastic depth,
+  constants and tensor indexing in a model, regression losses. Most are rewritten at export (`host/exporter/rewrites.py`).

@@ -40,6 +40,13 @@ Host work off the round: each device is checked against M3 once, when it joins (
 and `quick_checks = true` check more), in the background, and a sync round is evaluated while the next one trains, so
 targets and `patience` stop a run one round late. `nanogpt-char` rounds on PC + Mac: 59.9 -> 34.3 s
 (docs/benchmarks.md, "Evaluation off the round").
+Model coverage: 57 of the 62 PyTorch models, layers and losses in `tests/host/coverage_cases.py` can train (they export and
+every operation has a kernel; not each was run on a GPU): BatchNorm, U-Nets, RNN / LSTM / GRU, regression losses,
+constants and tensor indexing in a model. An operation without a kernel is
+rewritten at export into ones that have one (`host/exporter/rewrites.py`; try that before writing WGSL), and each family has
+one test model in `host/models/zoo.py`, checked on the GPU against M3. BatchNorm's running statistics are untrained
+`param` entries, averaged with the weights (`mnist-resnet`, `configs/mnist-resnet-lan.toml`). What a graph still lacks on a
+device: `node device/coverage.js < graph.json`.
 Next: a bigger model (`nanogpt-char` over the LAN).
 Each step is planned in `docs/superpowers/plans/`, built test-first, reviewed, then tested on the Mac.
 **Adding a new feature** (a kernel change, a new option, anything beyond a one-file fix): once the design is approved,
