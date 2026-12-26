@@ -336,6 +336,14 @@ test('abs, sign, log, reciprocal, expm1 and fmod', async () => {
   near(await maths('fmod.Scalar', [[-5, 5, 7.5], 3]), [-2, 2, 1.5]);
 });
 
+test('sin and cos are accurate far from 0 (WGSL promises 2^-11, and only within pi)', async () => {
+  const xs = [0, 1e-3, -0.7, 1.6, 3.2, -4.8, 100, -1000.5, 8000].map(Math.fround);
+  for (const fn of ['sin', 'cos']) {
+    const got = await maths(`${fn}.default`, [xs]);
+    xs.forEach((x, k) => assert.ok(Math.abs(got[k] - Math[fn](x)) <= 2e-7, `${fn}(${x}): got ${got[k]}, want ${Math[fn](x)}`));
+  }
+});
+
 test('minimum, maximum and amax keep a NaN; eq and ne treat it as unequal', async () => {
   const a = [1, NaN, 3, -2], b = [2, 0, NaN, -2];
   near(await maths('minimum.default', [a, b]), [1, NaN, NaN, -2]);
@@ -361,8 +369,10 @@ test('ops zoo: every op has a kernel and all values match M3', async () => {
   assert.ok(await testOps(ops, 'ops_zoo') > 100);
 });
 
-test('image zoo: every op has a kernel and all values match M3', async () => {
-  const ops = await inPage('graphOps', 'image_zoo');
-  assert.deepEqual(ops.filter((op) => !(op in KERNELS)), []);
-  assert.ok(await testOps(ops, 'image_zoo') > 200);
-});
+for (const [zoo, nodes] of [['image_zoo', 200], ['sequence_zoo', 400]]) {
+  test(`${zoo}: every op has a kernel and all values match M3`, async () => {
+    const ops = await inPage('graphOps', zoo);
+    assert.deepEqual(ops.filter((op) => !(op in KERNELS)), []);
+    assert.ok(await testOps(ops, zoo) > nodes);
+  });
+}

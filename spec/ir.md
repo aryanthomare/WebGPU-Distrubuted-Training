@@ -195,3 +195,6 @@ scalar), `step` (ref, int32 scalar), the output shape (ints), `p` (float), `stre
   (0x13198a2e, 0x03707344) / (0x243f6a88, 0x85a308d3) → (0xc4923a9c, 0x483df7a0).
 - The exporter writes `x * mask` for each dropout, so the gradient multiplies by the same mask. It refuses a mask of
   2^32 elements or more.
+- The same op stands for any Bernoulli draw in a model (stochastic depth, the dropout between LSTM layers): `mask > 0`
+  is 1 with probability 1 − t / 256. A draw that keeps with probability q has t = round((1 − q) × 256); with t = 0 or
+  256 it is all ones or zeros and there is no mask. The model's own scaling by 1 / q stays as it wrote it.

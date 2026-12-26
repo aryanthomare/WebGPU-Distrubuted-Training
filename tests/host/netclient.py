@@ -90,7 +90,10 @@ class NetClient:
     async def on_prefetch(self, msg: dict) -> None:
         self._held = {k: v for k, v in self._held.items() if v[0] == self._probed}  # keep the running job's
         for oid in (msg["batch_id"], msg["chunk_ids"][0]):
-            self._held[oid] = (msg["round"], await self.get(oid))
+            try:
+                self._held[oid] = (msg["round"], await self.get(oid))
+            except aiohttp.ClientResponseError:  # the run ended and the host dropped it: not an error, as in agent.js
+                pass
 
     async def post_upload(self, rnd, body: bytes, token: str | None = None,
                           content_type: str = "application/octet-stream") -> tuple[int, dict]:

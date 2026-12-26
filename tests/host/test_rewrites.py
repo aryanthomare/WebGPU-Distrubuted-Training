@@ -164,6 +164,32 @@ def test_image_layer_matches_pytorch(name):
     assert_step_matches(lambda: Between(make(), size), IMAGES, CLASSES, F.cross_entropy, 2e-5)
 
 
+TOKENS = torch.randint(0, 20, (3, 6), generator=G)
+
+
+class Tokens(nn.Module):
+    def __init__(self, middle, **embedding):
+        super().__init__()
+        self.e, self.middle, self.head = nn.Embedding(20, 8, **embedding), middle, nn.Linear(12 if middle else 8, 5)
+
+    def forward(self, x):
+        x = self.e(x)
+        return self.head((self.middle(x)[0] if self.middle else x).mean(1))
+
+
+@pytest.mark.parametrize("name, make", {
+    "RNN": lambda: Tokens(nn.RNN(8, 12, nonlinearity="relu")), "LSTM": lambda: Tokens(nn.LSTM(8, 12, num_layers=2, batch_first=True)),
+    "LSTM both ways": lambda: Tokens(nn.LSTM(8, 6, bidirectional=True, batch_first=True)), "GRU": lambda: Tokens(nn.GRU(8, 12, batch_first=True)),
+    "padded embedding": lambda: Tokens(None, padding_idx=3)}.items(), ids=lambda v: v if isinstance(v, str) else "")
+def test_sequence_model_matches_pytorch(name, make):
+    model = make()
+    before = model(TOKENS)
+    assert (TOKENS == 3).any()
+    assert_step_matches(make, TOKENS, torch.tensor([0, 4, 2]), F.cross_entropy)
+    export(model, F.cross_entropy, TOKENS, torch.tensor([0, 4, 2]))
+    assert torch.equal(model(TOKENS), before)  # tracing leaves the model's own weights in place
+
+
 @pytest.mark.parametrize("n, cats", [(7, 1), (8, 3), (50, 10)])  # a kernel reads at most 7 tensors
 def test_cat_of_many(n, cats):
     ir = step(lambda h, x: torch.cat([h[:, k % 16:k % 16 + 1] * (k + 1) for k in range(n)], 1)[:, -7:].repeat(1, 3)[:, :16])

@@ -51,6 +51,46 @@ class _Image(nn.Module):
         return self.head(x[:, :, :2, :2].flatten(1))
 
 
+class _Llama(nn.Module):
+    """A Llama-style block: root-mean-square norms, rotary positions, causal attention with dropout, a gated MLP."""
+
+    def __init__(self, width=16, heads=2):
+        super().__init__()
+        self.heads = heads
+        self.n1, self.n2 = nn.RMSNorm(width), nn.RMSNorm(width)
+        self.qkv, self.out = nn.Linear(width, 3 * width, bias=False), nn.Linear(width, width, bias=False)
+        self.gate, self.up, self.down = (nn.Linear(width, width, bias=False) for _ in range(3))
+
+    def forward(self, x):
+        n, t, w = x.shape
+        q, k, v = (p.view(n, t, self.heads, -1).transpose(1, 2) for p in self.qkv(self.n1(x)).chunk(3, -1))
+        angles = torch.outer(torch.arange(t), torch.tensor([1.0, 0.1])).repeat(1, 2)
+        turn = lambda a: a * angles.cos() + torch.cat([-a[..., 2:4], a[..., :2]], -1) * angles.sin()  # noqa: E731
+        x = x + self.out(F.scaled_dot_product_attention(turn(q[..., :4]), turn(k[..., :4]), v, is_causal=True, dropout_p=0.1)
+                         .transpose(1, 2).reshape(n, t, w))
+        h = self.n2(x)
+        return x + self.down(F.silu(self.gate(h)) * self.up(h))
+
+
+class _Sequence(nn.Module):
+    """Sequence layers: tokens (N, 16) -> (N, 16, 65)."""
+
+    def __init__(self, width=16):
+        super().__init__()
+        self.embed = nn.Embedding(65, width, padding_idx=0)
+        self.recurrent = nn.ModuleList([nn.RNN(width, width, batch_first=True), nn.GRU(width, width, batch_first=True),
+                                        nn.LSTM(width, width // 2, bidirectional=True, batch_first=True)])
+        self.llama = _Llama(width)
+        self.encoder = nn.TransformerEncoderLayer(width, 2, 2 * width, dropout=0.1, batch_first=True)
+        self.head = nn.Linear(width, 65)
+
+    def forward(self, idx):
+        x = self.embed(idx)
+        steps = x[:, ::4]  # 4 time steps: each one is some 50 graph nodes
+        x = x + sum(layer(steps)[0] for layer in self.recurrent).repeat_interleave(4, 1)
+        return self.head(self.encoder(self.llama(x)))
+
+
 def _seeded(make):
     def build(seed: int = 0) -> nn.Module:
         torch.manual_seed(seed)
@@ -60,3 +100,4 @@ def _seeded(make):
 
 ops_zoo = _seeded(_Ops)
 image_zoo = _seeded(_Image)
+sequence_zoo = _seeded(_Sequence)

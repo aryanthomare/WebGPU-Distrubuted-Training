@@ -31,6 +31,18 @@ const EXPM1 = `fn expm1_(x: f32) -> f32 {
   if (abs(x) < 0.1) { return x * (1.0 + x / 2.0 * (1.0 + x / 3.0 * (1.0 + x / 4.0 * (1.0 + x / 5.0)))); } // exp(x) - 1 would cancel
   return exp(x) - 1.0;
 }`;
+// sin(x + quarter * pi / 2): x minus the nearest multiple of pi / 2 (in three parts, so little is lost), then Cephes'
+// polynomials for sin and cos on [-pi/4, pi/4]. shortcut: loses accuracy beyond |x| ~ 8,000, needs a longer reduction then
+const SIN = `fn sin_(x: f32, quarter: i32) -> f32 {
+  let k = round(x * 0.636619772);
+  let r = ((x - k * 1.5703125) - k * 4.837512969970703e-4) - k * 7.54978995489188e-8;
+  let z = r * r;
+  let s = r + r * z * (-0.16666654611 + z * (8.3321608736e-3 + z * -1.9515295891e-4));
+  let c = 1.0 - 0.5 * z + z * z * (4.166664568298827e-2 + z * (-1.388731625493765e-3 + z * 2.443315711809948e-5));
+  let q = (i32(k) + quarter) & 3;
+  let v = select(s, c, (q & 1) == 1);
+  return select(v, -v, q >= 2);
+}`;
 // pow(x, e) for any x: WGSL's pow is undefined below zero. A negative x needs a whole e, whose parity gives the sign
 const POW = `fn pow_(x: f32, e: f32, whole: bool, odd: bool) -> f32 {
   var special = vec2u(0x7fc00000u, 0x7f800000u); // NaN, +inf
@@ -138,6 +150,8 @@ const SPECS = {
   'aten.log.default': { expr: ([a]) => `select(select(log(${a}), ${literal(NaN, 'f32')}, (${a}) < 0.0), ${literal(-Infinity, 'f32')}, (${a}) == 0.0)` },
   'aten.reciprocal.default': { expr: ([a]) => `1.0 / (${a})` },
   'aten.expm1.default': { helpers: [EXPM1], expr: ([a]) => `expm1_(${a})` },
+  'aten.sin.default': { helpers: [SIN], expr: ([a]) => `sin_(${a}, 0)` },
+  'aten.cos.default': { helpers: [SIN], expr: ([a]) => `sin_(${a}, 1)` },
   'aten.fmod.Scalar': { expr: ([a, b]) => `(${a}) % (${b})` },
   'aten.minimum.default': pick('<'),
   'aten.maximum.default': pick('>'),

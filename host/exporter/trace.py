@@ -29,15 +29,13 @@ class Trace:
     params: list[str]   # state_dict names, in placeholder order
     consts: dict[str, torch.Tensor]  # buffer name (const.<n>: made by the model) -> value, in placeholder order
     state: list[str]    # optimizer state names, in placeholder order (and in output order)
-    hypers: list[str]   # hyper names, in placeholder order: lr, plus seed when the model has dropout
+    hypers: list[str]   # hyper names, in placeholder order: lr, plus seed when the model draws dropout masks
     stats: list[str]    # the params that are BatchNorm's running mean and variance (the last ones)
 
 
 def _attention(query, key, value, attn_mask=None, dropout_p=0.0, is_causal=False, scale=None, enable_gqa=False):
     """F.scaled_dot_product_attention as plain ops (the equivalent given in its documentation). The built-in traces to
     a fused CPU-only op whose backward can't run on a device."""
-    if dropout_p:
-        raise UnsupportedModel("scaled_dot_product_attention with dropout is not supported (random ops)")
     if enable_gqa:
         raise UnsupportedModel("scaled_dot_product_attention with enable_gqa is not supported")
     L, S = query.size(-2), key.size(-2)
@@ -48,15 +46,25 @@ def _attention(query, key, value, attn_mask=None, dropout_p=0.0, is_causal=False
         bias = bias.masked_fill(blocked, float("-inf"))
     if attn_mask is not None:
         bias = bias.masked_fill(attn_mask.logical_not(), float("-inf")) if attn_mask.dtype == torch.bool else bias + attn_mask
-    return torch.softmax(query @ key.transpose(-2, -1) * scale + bias, dim=-1) @ value
+    return F.dropout(torch.softmax(query @ key.transpose(-2, -1) * scale + bias, dim=-1), dropout_p) @ value
+
+
+class _SeedNeeded(Exception):
+    """The model asks for a dropout mask, and the graph being traced has no seed."""
 
 
 @contextmanager
-def _dropout_masks(seed: torch.Tensor, step: torch.Tensor):
+def _dropout_masks(seed: torch.Tensor | None, step: torch.Tensor | None, traced: list):
     """While tracing, F.dropout(x) becomes x * dropout_mask(seed, step, ...), one stream per call in forward order
-    (spec/ir.md, op wgdt.dropout_mask.default)."""
+    (spec/ir.md, op wgdt.dropout_mask.default); so do other Bernoulli draws, in rewrites.py. Those run below functorch's
+    transforms, so they read the seed and step as the tracer sees them (`traced`)."""
     original = F.dropout
-    streams = [0]
+    streams = itertools.count()
+
+    def draw(seed, step, shape, p, t):
+        if seed is None:
+            raise _SeedNeeded
+        return torch.ops.wgdt.dropout_mask.default(seed, step, list(shape), float(p), next(streams), t, masks.scale_of(t))
 
     def dropout(x, p=0.5, training=True, inplace=False):
         if not training or p == 0:
@@ -67,14 +75,13 @@ def _dropout_masks(seed: torch.Tensor, step: torch.Tensor):
             raise UnsupportedModel(str(e)) from None
         if x.numel() >= 2**32:
             raise UnsupportedModel(f"dropout on a tensor of {x.numel()} elements (the limit is 2^32)")
-        stream, streams[0] = streams[0], streams[0] + 1
-        return x * torch.ops.wgdt.dropout_mask.default(seed, step, list(x.shape), float(p), stream, t, masks.scale_of(t))
+        return x * draw(seed, step, x.shape, p, t)
 
-    F.dropout = dropout
+    F.dropout, rewrites.draw_mask = dropout, lambda *a: draw(*traced, *a)
     try:
         yield
     finally:
-        F.dropout = original
+        F.dropout, rewrites.draw_mask = original, None
 
 
 def _running_stats(model: nn.Module) -> list[str]:
@@ -198,8 +205,12 @@ def trace_step(model: nn.Module, loss_fn: Callable[[torch.Tensor, torch.Tensor],
     o = {**defaults[kind], **o}
 
     stats = _running_stats(model)
-    with _without_batch_counters(model):
-        return _trace(model, loss_fn, example_x, example_y, tracing_mode, kind, o, functionalize, stats)
+    args = (model, loss_fn, example_x, example_y, tracing_mode, kind, o, functionalize, stats)
+    with _without_batch_counters(model), torch.backends.mkldnn.flags(enabled=False):  # MKL-DNN's LSTM is one CPU-only op
+        try:
+            return _trace(*args, dropout=False)
+        except _SeedNeeded:
+            return _trace(*args, dropout=True)
 
 
 def _constants_to_inputs(gm: torch.fx.GraphModule, consts: dict[str, torch.Tensor], at: int) -> None:
@@ -222,13 +233,12 @@ def _constants_to_inputs(gm: torch.fx.GraphModule, consts: dict[str, torch.Tenso
         gm.graph.erase_node(node)
 
 
-def _trace(model, loss_fn, example_x, example_y, tracing_mode, kind, o, functionalize, stats) -> Trace:
+def _trace(model, loss_fn, example_x, example_y, tracing_mode, kind, o, functionalize, stats, dropout) -> Trace:
     trained = {name: p.detach() for name, p in model.named_parameters()}
     buffers = {name: b.detach() for name, b in model.named_buffers()}
     params = {**trained, **{name: buffers.pop(name) for name in stats}}
     consts = buffers
     by_muon = muon_params(model, {id(p): name for name, p in model.named_parameters()}) if kind == "muon" else set()
-    dropout = any(isinstance(m, nn.Dropout) and m.p > 0 for m in model.modules())
     state = {}
     if kind != "sgd":
         state["adamw.t"] = torch.zeros((), dtype=torch.float32)
@@ -246,7 +256,7 @@ def _trace(model, loss_fn, example_x, example_y, tracing_mode, kind, o, function
         params = {k: params[k] for k in trained}
 
         def loss_of(p, consts, running, x, y, seed, count):
-            with _dropout_masks(seed, count) if dropout else nullcontext(), _batch_norms(running) as latest:
+            with _dropout_masks(seed, count, traced), _batch_norms(running) as latest:
                 loss = loss_fn(functional_call(model, {**p, **consts, **running}, (x,)), y)
             # an unused layer's statistics: a copy, as an output is never the input itself
             return loss, {k: t.clone() if t is running[k] else t for k, t in latest.items()}
@@ -266,22 +276,24 @@ def _trace(model, loss_fn, example_x, example_y, tracing_mode, kind, o, function
                     p, grads[k], lr, after["adamw.t"], state[f"adamw.m.{k}"], state[f"adamw.v.{k}"], o, decay=p.dim() >= 2)
         return {**new, **running}, {k: after[k] for k in state}, loss  # state outputs in the inputs' order
 
+    fn = torch.func.functionalize(core, remove="mutations_and_views") if functionalize else core
+    traced = [None, None]  # the seed and step counter
+
     def step(params, consts, state, x, y, lr):  # make_fx traces exactly these positional inputs
-        return core(params, consts, state, x, y, lr, None)
+        return fn(params, consts, state, x, y, lr, None)
 
     def step_dropout(params, consts, state, x, y, lr, seed):
-        return core(params, consts, state, x, y, lr, seed)
+        traced[:] = seed, state["dropout.step"]
+        return fn(params, consts, state, x, y, lr, seed)
 
     lr = torch.tensor(0.1, dtype=torch.float32)
     hypers = (lr, torch.tensor(0, dtype=torch.int32)) if dropout else (lr,)
-    step = step_dropout if dropout else step
-    fn = torch.func.functionalize(step, remove="mutations_and_views") if functionalize else step
     inputs, fake = (params, consts, state, example_x, example_y, *hypers), nullcontext()
     if tracing_mode == "fake":  # make_fx's own fake mode refuses the real tensors a model makes itself
         fake = FakeTensorMode(allow_non_fake_inputs=True)
         inputs = tree_map_only(torch.Tensor, fake.from_tensor, inputs)
     with _plain_attention(), fake:
-        gm = make_fx(fn, decomposition_table=rewrites.table(), tracing_mode="real")(*inputs)
+        gm = make_fx(step_dropout if dropout else step, decomposition_table=rewrites.table(), tracing_mode="real")(*inputs)
     if functionalize:
         gm.graph.eliminate_dead_code()
     _constants_to_inputs(gm, consts, len(params) + len(consts))

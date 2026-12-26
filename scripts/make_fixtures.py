@@ -16,7 +16,7 @@ from host.models.cnn import cnn_zoo, mnist_cnn
 from host.models.gpt import gpt, lm_loss, transformer_zoo
 from host.models.mnist import mnist_mlp
 from host.models.spiral import make_spiral, spiral_loss, spiral_mlp
-from host.models.zoo import image_zoo, ops_zoo
+from host.models.zoo import image_zoo, ops_zoo, sequence_zoo
 
 LR = 0.1
 OUT = Path(__file__).resolve().parents[1] / "fixtures" / "ir" / "spiral_mlp"
@@ -99,8 +99,9 @@ def _rows(*shape: int, classes: int = 10):
     return lambda g, rows: (torch.randn(rows, *shape, generator=g), torch.randint(0, classes, (rows,), generator=g))
 
 
-# Models from host/models/zoo.py: (model, optimizer, lr, data)
-LAYER_FIXTURES = {"ops_zoo": (ops_zoo, None, 0.1, _rows(16)), "image_zoo": (image_zoo, None, 0.01, _rows(64))}
+# Models from host/models/zoo.py: (model, optimizer, lr, data); tokens go with lm_loss, rows with a class each with spiral_loss
+LAYER_FIXTURES = {"ops_zoo": (ops_zoo, None, 0.1, _rows(16)), "image_zoo": (image_zoo, None, 0.01, _rows(64)),
+                  "sequence_zoo": (sequence_zoo, None, 0.1, _tokens)}
 
 
 def make_token_fixtures(out_dir: Path, model_fn, optimizer: dict | None, lr: float, batch: int = 4, data=_tokens, loss=lm_loss) -> None:
@@ -142,5 +143,5 @@ if __name__ == "__main__":
     for name, (model_fn, optimizer, lr) in TOKEN_FIXTURES.items():
         make_token_fixtures(OUT.parent / name, model_fn, optimizer, lr)
     for name, (model_fn, optimizer, lr, data) in LAYER_FIXTURES.items():
-        make_token_fixtures(OUT.parent / name, model_fn, optimizer, lr, data=data, loss=spiral_loss)
+        make_token_fixtures(OUT.parent / name, model_fn, optimizer, lr, data=data, loss=lm_loss if data is _tokens else spiral_loss)
     print(f"wrote {OUT}, {MNIST_OUT}, {MNIST_CNN_OUT} and {ZOO_OUT}")

@@ -138,20 +138,6 @@ def test_sdpa_exports_without_the_fused_op():
     assert F.scaled_dot_product_attention is builtin  # the patch is undone
 
 
-def test_sdpa_dropout_is_refused():
-    class Dropped(nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.emb, self.head = nn.Embedding(65, 8), nn.Linear(8, 65)
-
-        def forward(self, idx):
-            x = self.emb(idx).unsqueeze(1)
-            return self.head(F.scaled_dot_product_attention(x, x, x, dropout_p=0.1).squeeze(1))
-
-    with pytest.raises(ExportError, match="dropout"):
-        export(Dropped(), lm_loss, *tokens(4))
-
-
 def test_in_place_models_export_functionalized():
     res = export(transformer_zoo(), lm_loss, *tokens(4))
     validate_ir(res.ir)
@@ -257,17 +243,3 @@ def test_dropout_step_matches_pytorch():
     assert losses == pytest.approx(eager, rel=1e-5)
     for name, prm in params.items():
         torch.testing.assert_close(weights[name], prm.detach(), rtol=1e-5, atol=1e-6)
-
-
-def test_flash_dropout_still_refused():
-    class Flash(nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.w = nn.Linear(8, 8)
-
-        def forward(self, x):
-            q = self.w(x).view(2, 1, 4, 8)
-            return F.scaled_dot_product_attention(q, q, q, dropout_p=0.1).sum(-1).view(2, 4)
-
-    with pytest.raises(ExportError, match="dropout"):
-        export(Flash(), lambda o, t: ((o - t) ** 2).mean(), torch.randn(2, 4, 8), torch.randn(2, 4))

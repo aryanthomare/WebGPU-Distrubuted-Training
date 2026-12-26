@@ -63,6 +63,20 @@ def constant(make):
         return make()
 
 
+draw_mask = None  # while tracing: (shape, drop rate, its threshold) -> a dropout mask (trace.py)
+
+
+def _bernoulli(x, p=0.5, *, generator=None):
+    t = round((1 - p) * 256)  # as dropout: the rate that runs is a multiple of 1/256
+    if t in (0, 256):
+        return torch.full_like(x, 1 if t == 0 else 0)
+    return (draw_mask(x.shape, 1 - p, t) > 0).to(x.dtype)
+
+
+def _unbind(x, dim=0):
+    return tuple(x.select(dim, k) for k in range(x.shape[dim]))
+
+
 def _flat_index(x, indices):
     """Indexing `x` with integer tensors at some dims, as one flat index over those dims:
     (the indexed dims, the others, the flat index, where its dims go in the result)."""
@@ -240,6 +254,10 @@ REWRITES = {
     A._adaptive_avg_pool2d_backward.default: _adaptive_pool_backward,
     A.convolution.default: _convolution,
     A.convolution_backward.default: _convolution_backward,
+    A.bernoulli.p: _bernoulli,
+    A.unbind.int: _unbind,
+    # padding_idx and the other options only matter in the backward, a separate operation
+    A.embedding.default: lambda w, i, *options, **kw: A.embedding.default(w, i) if options or kw else NotImplemented,
     A.index.Tensor: _index,
     A.index_put.default: _index_put,
     A.index_select.default: lambda x, dim, index: _index(x, [None] * (dim % x.dim()) + [index]),

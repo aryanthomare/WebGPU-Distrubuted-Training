@@ -6,7 +6,7 @@ import { closeBrowser, inPage } from './browser.js';
 after(closeBrowser);
 
 // transformers: graph version 3 (constants and optimizer state)
-for (const fixture of ['gpt_tiny', 'gpt_tiny_adamw', 'gpt_tiny_muon', 'transformer_zoo', 'ops_zoo', 'image_zoo']) {
+for (const fixture of ['gpt_tiny', 'gpt_tiny_adamw', 'gpt_tiny_muon', 'transformer_zoo', 'ops_zoo', 'image_zoo', 'sequence_zoo']) {
   test(`${fixture}: probe then chunk in parts match M3`, async () => {
     const r = await inPage('runtimeScenario', 'probe+parts', fixture);
     assert.deepEqual(r.steps, [1, 2, 3]);

@@ -14,8 +14,6 @@ from host.interp import run_step, validate_ir  # noqa: E402
 
 # cases that can't train yet: a case that starts working fails its test until it is taken out of here
 UNSUPPORTED = {
-    # sequence models and dropout
-    "encoder post-norm", "encoder pre-norm", "RNN", "LSTM", "GRU", "padded embedding", "convnext_tiny", "efficientnet_b0", "swin_t",
     # parked (docs/future.md)
     "Conv3d", "topk mixture", "noise layer", "cumsum", "FFT",
 }
