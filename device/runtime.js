@@ -21,8 +21,7 @@ const numelOf = (shape) => shape.reduce((a, b) => a * b, 1);
 /**
  * Load a graph: check format/version, refuse unsupported ops (all listed at once), compile every node, allocate buffers.
  * `options`: lower.js's (`{ fuse: false }` runs one kernel per element-wise node, for debugging; `{ splitK: false }`
- * runs every matmul whole, or `splitK: { minK, minChunk, targetTiles, maxSplit }` sets split-K's thresholds;
- * `{ splitSum: false }` runs every sum in one pass), and `matmul`:
+ * runs every matmul whole, or `splitK: { minK, minChunk, targetTiles, maxSplit }` sets split-K's thresholds), and `matmul`:
  * 'auto' (the default: time whole steps with each matmul kernel on this device and keep the faster, autotune.js),
  * or 'tiled' / 'reg8' to use one everywhere (repeatable results, debugging); with 'auto', `matmulCache`
  * ({ get(key), set(key, { kernel }) }, async; the device agent's is IndexedDB) remembers the choice per graph and
@@ -122,7 +121,6 @@ export class Runtime {
   }
 
   async #build() {
-    checkSizes(this.metas, this.device.limits);
     const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
     const metaOf = (r) => this.metas.get(r);
     const bytesOf = (name) => Math.max(BYTES, numelOf(metaOf(name).shape) * BYTES);
@@ -131,6 +129,8 @@ export class Runtime {
     // except free views (lower.js), which run no kernel and use their source's buffer
     const viewOf = new Map(this.nodes.filter((n) => n.view).map((n) => [n.name, n.args[0].ref]));
     const parts = this.nodes.filter((n) => !n.view).flatMap((node) => generateNode(node, metaOf));
+    for (const p of parts) if (p.scratch) this.metas.set(p.out, p.scratch);
+    checkSizes(this.metas, this.device.limits);
     const pinned = new Set([...this.ir.inputs.map((i) => i.name), ...this.ir.outputs.map((o) => o.ref),
       ...parts.filter((p) => p.numel === 0).map((p) => p.out)]);
     const plan = planBuffers(parts.filter((p) => p.numel > 0), bytesOf, pinned, viewOf);

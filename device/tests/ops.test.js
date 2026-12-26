@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { after, test } from 'node:test';
 
+import { generateNode } from '../gpu.js';
 import { closeBrowser, inPage } from './browser.js';
 
 after(closeBrowser);
@@ -110,4 +111,93 @@ test('flip along one and two dims', async () => {
 test('permute with dims counted from the end', async () => {
   const x = { shape: [1, 2, 3], values: [1, 2, 3, 4, 5, 6] };
   assert.deepEqual((await run('permute.default', [x, { dims: [0, -1, -2] }], { dtype: 'float32', shape: [1, 3, 2] })).data, [1, 4, 2, 5, 3, 6]);
+});
+
+// ---- kernels that run in several parts ----
+const size = (shape) => shape.reduce((a, b) => a * b, 1);
+const random = (n, seed = 5) => Array.from({ length: n }, () => { seed = (seed * 48271) % 2147483647; return seed / 2147483647; });
+/** How many kernels a node runs as, with inputs given as { name: [dtype, shape] }. */
+const partsOf = (op, args, out, inputs, kwargs = {}) => generateNode({ name: 'y', op: `aten.${op}`, args, kwargs, out },
+  (r) => ({ dtype: inputs[r][0], shape: inputs[r][1] })).length;
+
+test('index_put with many entries: repeats add up or the last stays, negative rows, rows out of range write nothing', async () => {
+  const V = 200, C = 3, n = 3000, f = (shape) => ({ dtype: 'float32', shape });
+  const x = random(V * C).map(Math.fround), v = random(n * C, 9).map(Math.fround);
+  const rows = random(n, 11).map((u, j) => (j % 500 === 7 ? V + 5 : j % 500 === 8 ? -V - 1 : Math.floor(u * 2 * V) - V));
+  for (const add of [true, false]) {
+    const want = [...x];
+    rows.forEach((r, j) => { if (r >= -V && r < V) for (let c = 0; c < C; c++) { const at = ((r + V) % V) * C + c; want[at] = (add ? want[at] : 0) + v[j * C + c]; } });
+    const args = [ref('x'), [ref('i')], ref('v'), add];
+    near((await inPage('runSynthetic', 'aten.index_put.default', args, f([V, C]), { x: t('float32', [V, C], x), i: t('int64', [n], rows), v: t('float32', [n, C], v) })).data,
+      want, add ? 1e-6 : 0);
+    assert.equal(partsOf('index_put.default', args, f([V, C]), { x: ['float32', [V, C]], i: ['int64', [n]], v: ['float32', [n, C]] }), 3);
+  }
+});
+
+test('the scatter family with many entries, along each dim, with an index smaller than x and than the source', async () => {
+  const X = [30, 40], I = [25, 90], S = [26, 95], f = { dtype: 'float32', shape: null };
+  for (const dim of [0, 1]) {
+    const flip = (s) => (dim ? s : [s[1], s[0]]), [xs, is, ss] = [X, I, S].map(flip);
+    const x = random(size(xs)).map(Math.fround), s = random(size(ss), 3).map(Math.fround), i = random(size(is), 4).map((u) => Math.floor(u * 40));
+    const inputs = { x: t('float32', xs, x), i: t('int64', is, i), s: t('float32', ss, s) }, out = { ...f, shape: xs };
+    const folds = { add: (a, b) => a + b, last: (a, b) => b, amax: Math.max, amin: Math.min };
+    const expected = (fold, keep, mean) => {
+      const y = [...x], n = y.map(() => (keep ? 1 : 0));
+      for (let a = 0; a < is[0]; a++) for (let b = 0; b < is[1]; b++) {
+        const to = i[a * is[1] + b], at = dim ? a * xs[1] + to : to * xs[1] + b, v = s[a * ss[1] + b];
+        y[at] = n[at]++ ? folds[fold](y[at], v) : v;
+      }
+      return mean ? y.map((v, k) => v / Math.max(n[k], 1)) : y;
+    };
+    const go = async (op, rest = [], kwargs = {}) => (await inPage('runSynthetic', `aten.${op}`, [ref('x'), dim, ref('i'), ref('s'), ...rest], out, inputs, kwargs)).data;
+    near(await go('scatter.src'), expected('last', true), 0);
+    near(await go('scatter_add.default'), expected('add', true), 1e-6);
+    near(await go('scatter_reduce.two', ['mean'], { include_self: false }), expected('add', false, true), 1e-6);
+    near(await go('scatter_reduce.two', ['amax'], { include_self: false }), expected('amax', false), 0);
+    near(await go('scatter_reduce.two', ['amin']), expected('amin', true), 0);
+    assert.equal(partsOf('scatter_add.default', [ref('x'), dim, ref('i'), ref('s')], out, { x: ['float32', xs], i: ['int64', is], s: ['float32', ss] }), 3);
+  }
+});
+
+test('running sums of long rows run in blocks: any length, any dim, whole numbers, NaN and infinity from where they are on', async () => {
+  for (const [shape, dim] of [[[3, 256], 1], [[3, 1000], 1], [[2, 1031], -1], [[5000], 0], [[1031, 4], 0], [[2, 700, 3], 1]]) {
+    const d = (dim + shape.length) % shape.length, step = size(shape.slice(d + 1)), len = shape[d];
+    for (const dtype of ['float32', 'int64']) {
+      const x = random(size(shape)).map((u) => (dtype === 'float32' ? Math.fround(u - 0.4) : Math.floor(u * 100) - 40));
+      if (dtype === 'float32' && shape.length === 2 && dim === 1 && len === 1000) { x[1500] = NaN; x[2400] = Infinity; }
+      const want = [...x];
+      want.forEach((_, k) => { if (Math.floor(k / step) % len) want[k] += want[k - step]; });
+      near((await run('cumsum.default', [{ shape, values: x }, dim], { dtype, shape }, dtype)).data, want, dtype === 'float32' ? 1e-5 : 0);
+      assert.equal(partsOf('cumsum.default', [ref('x'), dim], { dtype, shape }, { x: [dtype, shape] }), len > 256 ? 2 : 1);
+    }
+  }
+  const x = random(1031).map((u) => Math.fround(u * 20 - 10)), want = [];
+  x[0] = -Infinity;
+  x.reduce((a, v) => { want.push(Math.log(a + Math.exp(v))); return a + Math.exp(v); }, 0);
+  near((await run('logcumsumexp.default', [x, 0], { dtype: 'float32', shape: [1031] })).data, want, 1e-5);
+});
+
+test('reductions of many values into few run in blocks: any dims, NaN, whole numbers', async () => {
+  for (const [shape, dims] of [[[100003], []], [[257, 7], [0]], [[7, 257], [1]], [[6, 5, 20, 21], [0, 2, 3]], [[3, 40, 5, 30], [1, 3]], [[4, 9, 300], [-1]], [[4, 9], [1]]]) {
+    const all = dims.length ? dims.map((d) => (d + shape.length) % shape.length) : shape.map((_, d) => d), many = all.reduce((a, d) => a * shape[d], 1) >= 256;
+    for (const keep of [false, true]) {
+      const out = shape.flatMap((n, d) => (all.includes(d) ? (keep ? [1] : []) : [n]));
+      const x = random(size(shape)).map((u) => Math.fround(u - 0.3));
+      if (keep) x[size(shape) - 2] = NaN;
+      const groups = Array.from({ length: size(out) }, () => []);
+      x.forEach((v, k) => {
+        let at = 0, rest = k;
+        const c = shape.map((_, d) => { const st = size(shape.slice(d + 1)), q = Math.floor(rest / st); rest -= q * st; return q; });
+        shape.forEach((n, d) => { if (!all.includes(d)) at = at * n + c[d]; });
+        groups[at].push(v);
+      });
+      const best = (f) => (g) => (g.some(Number.isNaN) ? NaN : g.reduce((a, b) => f(a, b))), total = (g) => g.reduce((a, b) => a + b, 0);
+      for (const [op, want, tol] of [['sum.dim_IntList', total, 1e-5], ['mean.dim', (g) => total(g) / g.length, 1e-6], ['amax.default', best(Math.max), 0], ['amin.default', best(Math.min), 0]]) {
+        near((await run(op, [{ shape, values: x }, { dims }, keep], { dtype: 'float32', shape: out })).data, groups.map(want), tol);
+        assert.equal(partsOf(op, [ref('x'), dims, keep], { dtype: 'float32', shape: out }, { x: ['float32', shape] }), many ? 2 : 1, `${op} ${shape} ${dims}`);
+      }
+    }
+  }
+  const trues = random(5000).map((u) => (u > 0.5 ? 1 : 0));
+  assert.deepEqual((await run('sum.dim_IntList', [{ shape: [5000], values: trues }, { dims: [] }], { dtype: 'int64', shape: [] }, 'bool')).data, [trues.reduce((a, b) => a + b)]);
 });

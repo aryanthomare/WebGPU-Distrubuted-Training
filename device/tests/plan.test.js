@@ -23,7 +23,7 @@ function assertSafe(parts, plan, pinned, viewOf = new Map()) {
     assert.notEqual(slot, undefined, `${p.out} has no slot`);
     for (const r of p.refs) assert.notEqual(plan.slotOf.get(root(r)), slot, `${p.out} shares a buffer with its input ${r}`);
     const prev = holder.get(slot);
-    if (prev !== undefined) assert.ok(!(lastUse.get(prev) >= k), `${p.out} overwrites ${prev}, still read by part ${lastUse.get(prev)}`);
+    if (prev !== undefined && prev !== p.out) assert.ok(!(lastUse.get(prev) >= k), `${p.out} overwrites ${prev}, still read by part ${lastUse.get(prev)}`);
     holder.set(slot, p.out);
   });
 }
@@ -66,6 +66,14 @@ test("a value read through a view keeps its buffer until the view's last reader"
   assert.notEqual(plan2.slotOf.get('c'), plan2.slotOf.get('a'));
 });
 
+test('a scratch value two parts write keeps one buffer, free after its last reader', () => {
+  const parts = [{ refs: [], out: 'd#links' }, { refs: ['i'], out: 'd#links' }, { refs: ['x', 'd#links'], out: 'd' }, { refs: ['d'], out: 'e' }];
+  const plan = planBuffers(parts, () => 16, new Set(['x', 'i']));
+  assert.equal(plan.slotBytes.length, 2); // d#links and e share one
+  assert.equal(plan.slotOf.get('e'), plan.slotOf.get('d#links'));
+  assertSafe(parts, plan, new Set(['x', 'i']));
+});
+
 for (const name of readdirSync(new URL('../../fixtures/ir/', import.meta.url))) {
   test(`${name}: no output overwrites a value that is still needed, and memory shrinks`, () => {
     const ir = JSON.parse(fixture(`fixtures/ir/${name}/graph.json`));
@@ -78,6 +86,7 @@ for (const name of readdirSync(new URL('../../fixtures/ir/', import.meta.url))) 
     for (const n of nodes) if (!n.outs && !metas.has(n.name)) metas.set(n.name, n.out); // made by lower.js, as the runtime does
     const viewOf = new Map(nodes.filter((n) => n.view).map((n) => [n.name, n.args[0].ref]));
     const parts = nodes.filter((n) => !n.view).flatMap((n) => generateNode(n, (r) => metas.get(r))).filter((p) => p.numel > 0);
+    for (const p of parts) if (p.scratch) metas.set(p.out, p.scratch);
     const pinned = new Set([...ir.inputs.map((i) => i.name), ...ir.outputs.map((o) => o.ref)]);
     const plan = planBuffers(parts, bytesOf, pinned, viewOf);
     assertSafe(parts, plan, pinned, viewOf);

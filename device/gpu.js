@@ -42,14 +42,15 @@ function upload(device, t) {
 
 /**
  * Generate one node's kernels (no GPU): one part per value it writes (a single-output node has one; a multi-output
- * node, graph version 2, one per non-null output).
- * @returns Array<{ code, refs: string[], numel, out: value name, workgroups: number[] }>
+ * node, graph version 2, one per non-null output). A part with `scratch` ({ name, dtype, shape }) writes a value only the
+ * node's later parts read; several parts may write the same one, in turn.
+ * @returns Array<{ code, refs: string[], numel, out: value name, workgroups: number[], scratch? }>
  */
 export function generateNode(node, metaOf) {
   const gen = KERNELS[node.op];
   if (!gen) throw new Error(`no kernel for ${node.op}`);
   const generated = gen(node, metaOf);
-  const parts = Array.isArray(generated) ? generated.map((g) => ({ ...g, out: node.outs[g.out].name }))
+  const parts = Array.isArray(generated) ? generated.map((g) => ({ ...g, out: g.scratch?.name ?? (node.outs ? node.outs[g.out].name : node.name) }))
     : [{ ...generated, out: node.name }];
   return parts.map((p) => ({ ...p, workgroups: p.workgroups ?? dispatch(p.numel) }));
 }
@@ -62,8 +63,8 @@ export function generateNode(node, metaOf) {
  */
 export async function compileNode(device, node, metaOf) {
   const compiled = [];
-  for (const { code, refs, numel, out, workgroups } of generateNode(node, metaOf)) {
-    if (numel === 0) { compiled.push({ pipeline: null, refs, numel, code, out, workgroups }); continue; }
+  for (const { code, refs, numel, out, workgroups, scratch } of generateNode(node, metaOf)) {
+    if (numel === 0) { compiled.push({ pipeline: null, refs, numel, code, out, workgroups, scratch }); continue; }
     let pipeline, err;
     device.pushErrorScope('validation');
     try {
@@ -73,7 +74,7 @@ export async function compileNode(device, node, metaOf) {
       err = await device.popErrorScope(); // always pop, even if a call above threw
     }
     if (err) throw new Error(`node ${node.name} (${node.op}): ${err.message}\n${code}`);
-    compiled.push({ pipeline, refs, numel, code, out, workgroups });
+    compiled.push({ pipeline, refs, numel, code, out, workgroups, scratch });
   }
   return compiled;
 }
@@ -92,12 +93,12 @@ export async function runNode(device, node, inputs, metaOf) {
   const results = new Map();
   for (const part of parts) {
     const env = results.size ? new Map([...inputs, ...results]) : inputs;
-    results.set(part.out, await runPart(device, node, part, outMeta(node, part.out), env));
+    results.set(part.out, await runPart(device, node, part, part.scratch ?? outMeta(node, part.out), env));
   }
   return node.outs ? node.outs.map((o) => (o ? results.get(o.name) : null)) : results.get(node.name);
 }
 
-async function runPart(device, node, { pipeline, refs, numel, code, workgroups }, meta, inputs) {
+async function runPart(device, node, { pipeline, refs, numel, code, workgroups, out: name }, meta, inputs) {
   const Ctor = DTYPES[meta.dtype][1];
   if (numel === 0) return { dtype: meta.dtype, shape: meta.shape, data: new Ctor(0) };
 
@@ -115,7 +116,8 @@ async function runPart(device, node, { pipeline, refs, numel, code, workgroups }
     try {
       const ins = tensors.map((t) => upload(device, t));
       buffers.push(...ins);
-      const out = device.createBuffer({ size: Math.max(4, size), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+      const out = device.createBuffer({ size: Math.max(4, size), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+      if (inputs.has(name)) device.queue.writeBuffer(out, 0, inputs.get(name).data); // a scratch value an earlier part began
       read = device.createBuffer({ size: Math.max(4, size), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
       buffers.push(out, read);
       const bindGroup = device.createBindGroup({

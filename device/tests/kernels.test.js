@@ -222,15 +222,6 @@ test("the device agent's IndexedDB store: missing is null, a value round-trips, 
   assert.deepEqual(await inPage('idbStoreCase'), { missing: null, back: { kernel: 'reg8' }, blocked: null });
 });
 
-test('a split sum equals the float64 sum', async () => {
-  for (const c of [{ shape: [48, 64, 128], dims: [0, 1] }, { shape: [3072], dims: [] }, { shape: [1000, 7], dims: [0] },
-    { shape: [96, 32, 64], dims: [0, 1], viewInput: true }]) {
-    const { nodes, err } = await inPage('splitSumCase', c);
-    assert.ok(nodes >= (c.viewInput ? 4 : 3), `${JSON.stringify(c)}: ${nodes} nodes (not split)`);
-    assert.ok(err <= 1e-5, `${JSON.stringify(c)}: error ${err}`);
-  }
-});
-
 test('a fused one-element operand gives the same value at every element', async () => {
   assert.ok(await inPage('fusedScalarCase') <= 1e-6);
 });

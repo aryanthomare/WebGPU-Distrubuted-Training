@@ -28,9 +28,46 @@ function scan(x, dim, metaOf, out, step, result = 'acc', type = storageType(out.
   return { code: kernel([meta], out, body, rows), refs: [x.ref], numel: numel(out.shape), workgroups: dispatch(rows) };
 }
 
-const running = (step) => (node, metaOf) => {
+const LONG_ROW = 256; // longer rows run in blocks
+
+/**
+ * A running sum of long rows in blocks of about sqrt(length), so a row keeps many threads busy: one thread per block
+ * totals it (scratch), then one per block takes in the totals before it and goes along the block. `step` has to be
+ * associative (sums are; a block's product could overflow where the running product doesn't).
+ */
+function scanBlocks(node, metaOf, step) {
+  const [x, dim] = node.args, meta = metaOf(x.ref), { s, len, rows, base } = rowsOf(meta.shape, dim), type = storageType(node.out.dtype);
+  const block = Math.ceil(Math.sqrt(len)), blocks = Math.ceil(len / block), threads = rows * blocks;
+  const totals = { name: `${node.name}#totals`, dtype: node.out.dtype, shape: [rows, blocks] };
+  const start = `  let row = i / ${blocks}u;
+  let b = i % ${blocks}u;
+  let base = ${base};
+  let begin = b * ${block}u;`;
+  const along = (first, then) => `  for (var j = ${first}; j < min(begin + ${block}u, ${len}u); j++) {
+    let v = ${type}(in0[base + j * ${s}u]);
+    ${then}
+  }`;
+  const total = `${start}
+  var acc = ${type}(in0[base + begin * ${s}u]);
+${along('begin + 1u', step)}
+  out[i] = acc;`;
+  const body = `${start}
+  var acc = ${type}(in0[base]);
+  if (b > 0u) { acc = in1[row * ${blocks}u]; }
+  for (var k = 1u; k < b; k++) {
+    let v = in1[row * ${blocks}u + k];
+    ${step}
+  }
+${along('begin', `if (j > 0u) { ${step} }\n    out[base + j * ${s}u] = acc;`)}`;
+  return [{ code: kernel([meta], totals, total), refs: [x.ref], numel: threads, scratch: totals },
+    { code: kernel([meta, totals], node.out, body, threads), refs: [x.ref, totals.name], numel: numel(node.out.shape), workgroups: dispatch(threads) }];
+}
+
+const running = (step, inBlocks = false) => (node, metaOf) => {
   checkKwargs(node, ['dtype']);
-  return scan(node.args[0], node.args[1], metaOf, node.out, step);
+  const [x, dim] = node.args;
+  if (inBlocks && rowsOf(metaOf(x.ref).shape, dim).len > LONG_ROW) return scanBlocks(node, metaOf, step);
+  return scan(x, dim, metaOf, node.out, step);
 };
 
 /** cummax / cummin: (values, positions). Of equal values the latest counts, and a NaN stays, as in torch. */
@@ -99,10 +136,10 @@ fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: ve
 }
 
 export const SCAN = {
-  'aten.cumsum.default': running('acc += v;'),
+  'aten.cumsum.default': running('acc += v;', true),
   'aten.cumprod.default': running('acc *= v;'),
   // log(exp(acc) + exp(v)); two -inf stay -inf
-  'aten.logcumsumexp.default': running(`let m = max(acc, v); if (m > ${literal(-3.4e38, 'f32')}) { acc = m + log(1.0 + exp(min(acc, v) - m)); }`),
+  'aten.logcumsumexp.default': running(`let m = max(acc, v); if (m > ${literal(-3.4e38, 'f32')}) { acc = m + log(1.0 + exp(min(acc, v) - m)); }`, true),
   'aten.cummax.default': runningBest('>='),
   'aten.cummin.default': runningBest('<='),
   'aten.sort.stable': sort,

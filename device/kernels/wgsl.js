@@ -73,10 +73,11 @@ export function broadcastIndex(outShape, inShape, i = 'i') {
   return terms.length ? terms.join(' + ') : '0u';
 }
 
-/** Binding declarations: inputs at 0..k-1 (read), output at k (read_write). */
+/** Binding declarations: inputs at 0..k-1 (read), output at k (read_write; `out.atomic`: elements written by several threads). */
 export function bindings(inputs, out) {
   const lines = inputs.map((m, b) => `@group(0) @binding(${b}) var<storage, read> in${b}: array<${storageType(m.dtype)}>;`);
-  lines.push(`@group(0) @binding(${inputs.length}) var<storage, read_write> out: array<${storageType(out.dtype)}>;`);
+  const type = storageType(out.dtype);
+  lines.push(`@group(0) @binding(${inputs.length}) var<storage, read_write> out: array<${out.atomic ? `atomic<${type}>` : type}>;`);
   return lines.join('\n');
 }
 

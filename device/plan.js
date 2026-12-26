@@ -21,7 +21,7 @@ export function planBuffers(parts, bytesOf, pinned, viewOf = new Map()) {
     free.get(bytes).push(slot);
   };
   parts.forEach((p, k) => {
-    if (!pinned.has(p.out)) {
+    if (!pinned.has(p.out) && !slotOf.has(p.out)) { // (several parts may write one scratch value)
       const bytes = bytesOf(p.out);
       // the output is placed before this part's inputs are released, so it never shares a buffer with them
       slotOf.set(p.out, free.get(bytes)?.pop() ?? slotBytes.push(bytes) - 1);
