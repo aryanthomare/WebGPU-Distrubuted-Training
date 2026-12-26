@@ -54,7 +54,8 @@ check every node on the GPU. Older layer families have test models in `host/mode
 inputs; noise in a model comes from the dropout-mask op (`configs/mnist-vae-lan.toml`; top-k routing: `configs/mnist-moe-lan.toml`).
 What a graph still lacks on a device: `node device/coverage.js < graph.json`.
 A kernel generator may return several parts that share scratch values (`device/gpu.js`, `generateNode`): index writes, long running
-sums and reductions with few outputs run that way (docs/benchmarks.md, "Index writes, running sums and reductions"). Entries
+sums and reductions with few outputs run that way (docs/benchmarks.md, "Index writes, running sums and reductions"). Convolutions with 16 or more
+channels run on the matmul kernels (`tiles` in `matrix.js`: any WGSL expression as a load; docs/benchmarks.md, "Convolutions as matmuls"). Entries
 aimed at one target are added in their own order, so the same job on the same device gives the same bits; keep it that way.
 Next: a bigger model (`nanogpt-char` over the LAN).
 Each step is planned in `docs/superpowers/plans/`, built test-first, reviewed, then tested on the Mac.

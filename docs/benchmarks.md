@@ -1098,3 +1098,26 @@ What was tried and dropped: atomic adds (55 ms when every entry hits one row, RT
 exactly); partial sums laid out by output (`bench_mlp` 5% slower on the Mac: neighbouring threads read far-apart rows).
 
 Left: convolution backward is 77-81% of the kernel time of `mnist-resnet`, `mnist-vae` and Conv3d. The iPhone was not measured.
+
+## Convolutions as matmuls (2026-12-26)
+
+Whole training steps before and after, ms (timed as `npm run bench` does, headless Chrome, one run each, nothing else on the GPU):
+
+| Step | RTX 5080 | Mac M4 | Convolution kernels, forward + backward, RTX; Mac |
+|---|---|---|---|
+| `mnist-resnet`, batch 32 | 6.65 -> 2.31 | 16.2 -> 6.5 | 5.3 -> 1.0; 14.5 -> 4.7 |
+| `mnist-vae`, batch 64 | 3.39 -> 1.25 | 5.5 -> 1.9 | 2.2 -> 0.25; 4.5 -> 1.0 |
+| LeNet-5, batch 64 | 3.44 -> 0.54 | 5.1 -> 1.2 | 3.0 -> 0.15; 4.6 -> 0.7 |
+| Conv3d, 4 x 16 x 8 x 32 x 32 | 4.75 -> 2.40 | 14.3 -> 5.7 | 2.8 -> 0.5; 11.8 -> 3.2 |
+| `nanogpt-baby`, batch 12 (no convolution) | 2.56 -> 2.80 | 6.4 -> 6.5 | - |
+
+`nanogpt-baby` runs the same shaders as before (its generated matmul code is byte for byte the same); a second run of the new code gave 2.55 ms on the RTX, so the difference is noise.
+
+Single layers, ms per call (prototypes of the same kernels, one run): docs/superpowers/specs/2026-12-26-faster-conv-design.md. With 8 or fewer
+channels the direct kernels stayed faster on both machines, and for depthwise layers by 5-10x. Without grouping pixels by their position in
+the stride, a stride-2 input gradient takes 2-4x as long (128 channels: RTX 0.73 against 0.21, Mac 4.2 against 1.15).
+
+Check on join against M3, Mac alone, 3 rounds: `mnist-resnet` 7.3e-8 over 3 steps (run 20261226-160500), `mnist-vae` 7.9e-7 over 16 (run
+20261226-160526).
+
+The iPhone was not measured.

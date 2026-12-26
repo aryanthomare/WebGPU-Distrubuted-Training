@@ -263,3 +263,6 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   kernel may use scratch values between its parts; `index_put` and `scatter` read only the entries aimed at each output; long
   `cumsum` rows and `sum` / `mean` / `amax` / `amin` with few outputs run in blocks. STFT step 73 -> 2.4 ms and graph network step
   30 -> 0.6 ms on the Mac M4, `mnist-resnet` 9.7 -> 6.8 ms on the RTX 5080 (docs/benchmarks.md).
+- [x] Faster convolutions (2026-12-26; docs/superpowers/specs/2026-12-26-faster-conv-design.md): with 16 or more channels they run as
+  tiled matmuls, forward and backward, reading straight from the image; other weight gradients run in blocks. `mnist-resnet` step
+  6.7 -> 2.3 ms on the RTX 5080 and 16.2 -> 6.5 ms on the Mac M4 (docs/benchmarks.md).
