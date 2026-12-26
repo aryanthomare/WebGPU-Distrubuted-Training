@@ -44,13 +44,15 @@ Streaming DiLoCo (`mode = "streaming"` in `[rounds]`, protocol 6, branch `stream
 weights and AdamW state and train job after job; each round averages one of `fragments` weight groups and devices
 merge it in mid-job (`merge_alpha`, default 0: take the average). Baby GPT on PC + Mac with `fragments=2`: validation 1.45 in ~90 s,
 which the PC alone never reached in 10 min (docs/benchmarks.md, "Streaming DiLoCo on the LAN").
-Model coverage: 57 of the 62 PyTorch models, layers and losses in `tests/host/coverage_cases.py` can train (they export and
-every operation has a kernel; not each was run on a GPU): BatchNorm, U-Nets, RNN / LSTM / GRU, regression losses,
-constants and tensor indexing in a model. An operation without a kernel is
-rewritten at export into ones that have one (`host/exporter/rewrites.py`; try that before writing WGSL), and each family has
-one test model in `host/models/zoo.py`, checked on the GPU against M3. BatchNorm's running statistics are untrained
-`param` entries, averaged with the weights (`mnist-resnet`, `configs/mnist-resnet-lan.toml`). What a graph still lacks on a
-device: `node device/coverage.js < graph.json`.
+Model coverage: all 62 PyTorch models, layers and losses in `tests/host/coverage_cases.py` and 288 of the 299 single
+operations in `host/models/op_cases.py` can train (`UNSUPPORTED` there lists the rest: mostly linear algebra; docs/future.md).
+An operation without a kernel is rewritten at export into ones that have one (`host/exporter/rewrites*.py`; functions PyTorch
+runs as one piece in `replaced.py`, FFT in `complexes.py`); try that before writing WGSL. A new operation needs a case in
+`op_cases.py`: M3 is checked against PyTorch, and the family graphs built from the cases (`python -m scripts.make_fixtures`, then `scripts.make_kernel_cases`)
+check every node on the GPU. Older layer families have test models in `host/models/zoo.py`. BatchNorm's running statistics are untrained
+`param` entries, averaged with the weights (`mnist-resnet`, `configs/mnist-resnet-lan.toml`); frozen parameters are `const`
+inputs; noise in a model comes from the dropout-mask op (`configs/mnist-vae-lan.toml`; top-k routing: `configs/mnist-moe-lan.toml`).
+What a graph still lacks on a device: `node device/coverage.js < graph.json`.
 Next: a bigger model (`nanogpt-char` over the LAN).
 Each step is planned in `docs/superpowers/plans/`, built test-first, reviewed, then tested on the Mac.
 **Adding a new feature** (a kernel change, a new option, anything beyond a one-file fix): once the design is approved,

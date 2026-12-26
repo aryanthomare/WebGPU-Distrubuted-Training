@@ -43,20 +43,27 @@ Built: dropout on 2026-11-12, BatchNorm on 2026-12-25 (assumptions.md, "Wider Py
 Still refused: `momentum=None` (a cumulative average needs a batch counter) and InstanceNorm with `track_running_stats`.
 
 ## Models that still don't export
-**Idea:** the 5 of the 62 surveyed cases (`tests/host/coverage_cases.py`) that fail with a clear error, and what each needs:
-- **Conv3d and 3D pooling:** the convolution and pooling kernels with a third dimension.
-- **`topk` routing (mixtures of experts):** a sort kernel, and `scatter` by its result.
-- **Noise inside the model (VAEs):** seeded normal random numbers, bit-exact between M3 and the devices, as the masks are.
-- **`cumsum`:** a running-sum kernel. **FFT:** complex numbers, a new data type everywhere.
+**Idea:** what is left after the wider operation coverage of 2026-12-26 (`UNSUPPORTED` in `host/models/op_cases.py`, 11 of 299):
+- **Linear algebra** (`inv`, `det`, `slogdet`, `solve`, `cholesky`, `qr`, `svdvals`, `matrix_exp`, the `orthogonal`
+  parametrization): each is an iterative algorithm with its own kernel.
+- **`spectral_norm`:** it updates a buffer in place on every step. Only BatchNorm's running statistics may change today.
+- **`fractional_max_pool2d`:** pooling windows at random places.
 
-Not in the survey:
-- **Frozen parameters (`requires_grad=False`, fine-tuning):** the exporter refuses them (it used to train them). They could be
-  `const` inputs, as buffers are; that adds a case to `const` in spec/ir.md. Comes back with the first fine-tuning run.
+Some of these export and only then turn out to lack a kernel (`node device/coverage.js < graph.json` names it).
 
-Also untested: Hugging Face models (the library isn't installed), models with more than one input or target. Refused:
-boolean mask indexing (its result has no fixed size), `x[index] = value`, vector norms other than order 2.
+Refused in part:
+- `x[mask]` read as a list, and `x[mask] = values` with one value per element: the length isn't fixed (`x[mask] = one value` works).
+- Complex parameters and buffers (keep two real ones, `torch.view_as_complex`); Fourier transforms longer than 4,096, whose
+  cost grows with the square of the length. An FFT kernel would lift that.
+- `embedding_bag` with `offsets`, `ctc_loss` with concatenated targets, `grid_sample(mode="bicubic")`, `randint` over more
+  than 65,536 numbers.
 
-**Why it's parked:** each needs a new kind of kernel or data type for few models.
+Untested: Hugging Face models (the library isn't installed), models with more than one input or target.
+
+**Slow, not refused:** `scatter_add` looks at the whole row for each output, so its time grows with the square of the row
+length (106 ms for 64 rows of 16,384 on the Mac M4; docs/benchmarks.md, 2026-12-26). Sorting by index first would fix it.
+
+**Why it's parked:** each needs a new kind of kernel, or a change to what a step may update, for few models.
 
 **Brings it back:** a model someone wants to train that needs one.
 

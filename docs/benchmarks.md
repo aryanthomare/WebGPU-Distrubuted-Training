@@ -1046,3 +1046,26 @@ soon as it is averaged, and rounds that close during an evaluation, but the newe
 
 The 0.5 s rounds now train as steadily as the 2 s ones. The 2 s runs don't show a speed-up: up to 98.5% they are within 2 s of
 each other, and the first crossing of 99% is a matter of luck in a single run. No drops; all checks on join passed.
+
+## Wider operations: checks, kernel times, a VAE and a mixture of experts (2026-12-26)
+
+**Checks against M3** (`device/tests/ops.test.js`, `ops-families.test.js`): every node of the eight family graphs (~15,600
+nodes) and their training steps match on the RTX 5080 and the Mac M4, 45 tests on each. The iPhone was not checked.
+
+**Kernel times**, median ms per call with the readback included, so the copy row is the floor (RTX 5080 / Mac M4):
+
+| Rows x length | Copy | `cumsum` | Sort (positions) | `scatter_add` |
+|---|---|---|---|---|
+| 1,024 x 1,024 | 4.0 / 2.6 | 4.5 / 2.4 | 4.6 / 4.7 | 6.2 / 11.5 |
+| 64 x 16,384 | 4.5 / 1.9 | 4.2 / 3.4 | 6.9 / 12.6 | 14 / 105.8 |
+
+`scatter_add` grows with the square of the row length (docs/future.md, "Models that still don't export").
+
+**LAN runs**, PC + Mac, 20 rounds of 2 s, one run each:
+
+| | Test loss | Accuracy | Time | Check on join (16 steps; Mac, PC) |
+|---|---|---|---|---|
+| `mnist-vae` (run 20261226-125501) | 0.694 at the start, 0.243 after round 1, best 0.1228 (round 19) | - | 61 s | 2.5e-6, 2.2e-6 |
+| `mnist-moe` (run 20261226-125620) | best 0.0849 (round 7) | 97.8% | 79 s | 2.2e-7, 1.6e-7 |
+
+Neither was compared with the RTX alone.

@@ -4,6 +4,12 @@
 When an assumption gets confirmed or overturned, move or edit it here.
 
 ## Decided
+- Wider operation coverage (approved 2026-12-26, docs/superpowers/specs/2026-12-26-wider-ops-design.md):
+  - Rewrites first, plus a few general kernels: running scan, sort, scatter, arg-reduce, and one-line maths.
+  - A frozen parameter (`requires_grad=False`) is a `const` input: sent to devices, never trained or averaged.
+  - Noise inside a model is built from `wgdt.dropout_mask.default`, so M3 and every device draw the same bits.
+  - A Fourier transform is a multiplication by constant cosine and sine matrices on pairs of real tensors.
+  - Neither the graph version nor the protocol changes.
 - Wider PyTorch coverage (approved 2026-12-25, docs/superpowers/specs/2026-12-25-pytorch-coverage-design.md):
   - An operation without a kernel is rewritten at export into ones that have a kernel (`host/exporter/rewrites.py`), so M3
     and the devices run the same graph; new kernels only where that isn't possible.
@@ -496,6 +502,10 @@ When an assumption gets confirmed or overturned, move or edit it here.
   - With network devices the run waits for `min_devices` before its first round, then carries on below it.
   - The host keeps bulk objects of the last `ceil(deadline_factor) + 1` rounds.
   - No `prefetch` in streaming mode; `replay` refuses streaming runs.
+- **Wider operation coverage, choices of the rewrites:** a random number has 16 bits: `rand` takes 65,536 values, `randn` is a
+  table of 65,536 normal quantiles (at most 4.32 from the mean), and a probability is rounded to 1/65536. Of equal values `topk`
+  takes the lowest position and `x[i] = v` keeps the last write (PyTorch leaves both open). `erfc` is `1 - erf`, so it loses
+  relative accuracy above ~3. Running sums add in float32 from the front.
 - **Wider PyTorch coverage, choices of the rewrites:** adaptive pooling and upsampling are two matmuls with constant
   matrices; indexing goes through `embedding` and `index_put` on flattened rows; a running variance that rounding or a stale
   change takes below 0 becomes 0; a kept stochastic-depth row is scaled by the model's own 1 / q, though the rate that runs

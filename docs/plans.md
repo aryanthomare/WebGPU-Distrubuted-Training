@@ -254,3 +254,8 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   Conv1d, transposed convolution, upsampling, adaptive pooling, RNN / LSTM / GRU, attention dropout, stochastic depth,
   constants and tensor indexing in a model, regression losses. Most are rewritten at export (`host/exporter/rewrites.py`).
   A ResNet with BatchNorm reaches 99% on MNIST in 58 s on the PC + Mac (docs/benchmarks.md, 2026-12-26).
+- [x] Wider operation coverage (2026-12-26; docs/superpowers/specs/2026-12-26-wider-ops-design.md): 288 of 299 single layers,
+  functions and losses (`host/models/op_cases.py`; 122 of the first 297 before), and all 62 cases of the survey above. 3D convolution
+  and pooling, sorting and `topk`, running sums, scatter, noise in a model, Fourier transforms, `x[i] = v`, frozen parameters,
+  resampling, CTC and other losses. Every supported case matches PyTorch on M3 (noise by its statistics), and every node of the eight family graphs
+  matches M3 on the RTX 5080 and the Mac M4. A VAE and a mixture of experts train on the PC + Mac.
