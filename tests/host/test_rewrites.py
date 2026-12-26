@@ -62,6 +62,52 @@ def test_basic_maths_matches_pytorch(name):
     step(BASIC[name])
 
 
+I, J = torch.tensor([3, -1, 0, 3]), torch.tensor([[0, 5], [-2, 5]])  # negative and repeated
+
+
+def _added(h, x):
+    return torch.zeros_like(h).index_add(0, torch.tensor([1, 1, 3, 0]), h)
+
+
+INDEXING = {
+    "rows and a constant": lambda h, x: h[I] * torch.arange(16.0) + x * torch.tensor([[2.0], [1.0], [0.5], [3.0]]),
+    "columns": lambda h, x: h[:, J].flatten(1) @ torch.ones(4, 16),
+    "pairs": lambda h, x: h[I[:, None], J.view(1, 4)] @ torch.ones(4, 16),
+    "split pairs": lambda h, x: h.view(4, 2, 8)[I, :, -I.abs() - 1].repeat(1, 8),
+    "a later dim": lambda h, x: h.view(4, 4, 4)[:, I].flatten(1),
+    "one row": lambda h, x: h[torch.tensor(-1)] + x,
+    "index_select": lambda h, x: h.index_select(1, torch.arange(15, -1, -1)),
+    "index_add": _added,
+    "index_put, adding": lambda h, x: torch.zeros(4, 16).index_put((torch.tensor([-1, 0, -1, 2]),), h, accumulate=True),
+    "index_put, broadcast": lambda h, x: x.index_put((I[:, None], J.view(1, 4)), h[:, :1], accumulate=True) * h,
+}
+
+
+@pytest.mark.parametrize("name", INDEXING)
+def test_indexing_matches_pytorch(name):
+    step(INDEXING[name])
+
+
+def test_an_open_ended_slice_beside_in_place_writes():
+    ir = step(lambda h, x: _filled(h, x)[:, 4:].repeat(1, 2)[:, 8:])
+    assert max(v for n in ir["nodes"] if "slice" in n["op"] for v in n["args"] if isinstance(v, int)) <= 24
+
+
+@pytest.mark.parametrize("fn, word", [(lambda h, x: h * h[x > 0].sum(), "boolean mask"),
+                                      (lambda h, x: x.index_put((I,), h), "accumulate")])
+def test_other_indexing_is_refused(fn, word):
+    with pytest.raises(ExportError, match=word):
+        step(fn)
+
+
+def test_constants_become_const_inputs():
+    c = torch.arange(16.0)
+    res = export(Fn(lambda h, x: h[I] * c + x / c.exp()), lambda out, y: (out * y).sum(), X, TARGET)
+    const = [i for i in res.ir["inputs"] if i["role"] == "const"]
+    assert res.ir["version"] == 3 and [i["state_dict"] for i in const] == list(res.consts) == [f"const.{n}" for n in range(len(const))]
+    assert sum(torch.equal(v, c) for v in res.consts.values()) == 1  # used twice, sent once
+
+
 def test_other_norms_are_refused():
     with pytest.raises(ExportError, match="norm of order 1"):
         step(lambda h, x: h * torch.linalg.vector_norm(h, 1))

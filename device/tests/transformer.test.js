@@ -27,6 +27,12 @@ test('index_put accumulates repeated indices (embedding backward: every batch re
   close(got, [8, 9, 1, 1, 10, 13], 'index_put');
 });
 
+test('index_put counts a negative index from the end', async () => {
+  const got = await inPage('runSynthetic', 'aten.index_put.default', [ref('x'), [ref('i')], ref('v'), true], f32([3, 2]),
+    { x: t('float32', [3, 2], [0, 0, 0, 0, 0, 0]), i: t('int64', [3], [-1, 0, -3]), v: t('float32', [3, 2], [1, 2, 3, 4, 5, 6]) });
+  close(got, [8, 10, 0, 0, 1, 2], 'index_put');
+});
+
 test('index_put without accumulate is refused', async () => {
   await assert.rejects(inPage('runSynthetic', 'aten.index_put.default', [ref('x'), [ref('i')], ref('v'), false], f32([3, 2]),
     { x: t('float32', [3, 2], [0, 0, 0, 0, 0, 0]), i: t('int64', [1], [0]), v: t('float32', [1, 2], [1, 2]) }), /accumulate/);

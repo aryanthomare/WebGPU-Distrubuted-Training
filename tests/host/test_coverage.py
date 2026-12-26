@@ -14,13 +14,11 @@ from host.interp import run_step, validate_ir  # noqa: E402
 
 # cases that can't train yet: a case that starts working fails its test until it is taken out of here
 UNSUPPORTED = {
-    # constants made inside a model, indexing
-    "swin_t", "graph network", "reflection pad",
     # image layers
     "alexnet", "vgg11", "vgg11_bn", "squeezenet1_1", "googlenet", "densenet121", "UNet transposed", "UNet nearest", "UNet bilinear",
     "InstanceNorm", "adaptive pool 7 to 3", "Conv1d",
     # sequence models and dropout
-    "encoder post-norm", "encoder pre-norm", "RNN", "LSTM", "GRU", "padded embedding", "convnext_tiny", "efficientnet_b0",
+    "encoder post-norm", "encoder pre-norm", "RNN", "LSTM", "GRU", "padded embedding", "convnext_tiny", "efficientnet_b0", "swin_t",
     # parked (docs/future.md)
     "Conv3d", "topk mixture", "noise layer", "cumsum", "FFT",
 }

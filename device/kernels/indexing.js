@@ -51,7 +51,7 @@ function embedding(node, metaOf) {
 
 /**
  * index_put(x, [indices], values, accumulate=true): out = x, then out[indices[j]] += values[j] for every j (rows along
- * dim 0). Embedding's backward. One thread per output element sums every matching j, so repeats add up with no races.
+ * dim 0; a negative index counts from the end). Embedding's backward. One thread per output element sums every matching j, so repeats add up with no races.
  */
 function indexPut(node, metaOf) {
   checkKwargs(node);
@@ -67,7 +67,7 @@ function indexPut(node, metaOf) {
   let c = i % ${row}u;
   var acc = in0[i];
   for (var j = 0u; j < ${n}u; j++) {
-    if (in1[j] == r) { acc += in2[j * ${row}u + c]; }
+    if (in1[j] == r || in1[j] == r - ${xMeta.shape[0]}) { acc += in2[j * ${row}u + c]; }
   }
   out[i] = acc;`;
   return { code: kernel([xMeta, iMeta, vMeta], node.out, body), refs: [x.ref, indices[0].ref, values.ref], numel: numel(node.out.shape) };

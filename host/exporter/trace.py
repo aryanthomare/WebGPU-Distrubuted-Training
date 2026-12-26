@@ -1,4 +1,5 @@
 """Trace one full training step (forward, loss, backward, optimizer update) into one flat ATen graph."""
+import itertools
 import math
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
@@ -8,7 +9,9 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.func import functional_call, grad_and_value
+from torch._subclasses.fake_tensor import FakeTensor, FakeTensorMode
 from torch.fx.experimental.proxy_tensor import make_fx
+from torch.utils._pytree import tree_map_only
 
 from host import dropout as masks  # registers torch.ops.wgdt.dropout_mask
 from host.exporter import rewrites
@@ -24,7 +27,7 @@ NS_EPS = 1e-7
 class Trace:
     gm: torch.fx.GraphModule
     params: list[str]   # state_dict names, in placeholder order
-    consts: dict[str, torch.Tensor]  # buffer name -> value, in placeholder order
+    consts: dict[str, torch.Tensor]  # buffer name (const.<n>: made by the model) -> value, in placeholder order
     state: list[str]    # optimizer state names, in placeholder order (and in output order)
     hypers: list[str]   # hyper names, in placeholder order: lr, plus seed when the model has dropout
     stats: list[str]    # the params that are BatchNorm's running mean and variance (the last ones)
@@ -199,6 +202,26 @@ def trace_step(model: nn.Module, loss_fn: Callable[[torch.Tensor, torch.Tensor],
         return _trace(model, loss_fn, example_x, example_y, tracing_mode, kind, o, functionalize, stats)
 
 
+def _constants_to_inputs(gm: torch.fx.GraphModule, consts: dict[str, torch.Tensor], at: int) -> None:
+    """Tensors the model made itself (get_attr nodes) become inputs after the first `at`, and entries `const.<n>` of
+    `consts`. Equal ones become one input."""
+    after = [n for n in gm.graph.nodes if n.op == "placeholder"][at]
+    known, names = {}, (name for name in (f"const.{n}" for n in itertools.count()) if name not in consts)
+    for node in [n for n in gm.graph.nodes if n.op == "get_attr"]:
+        value = getattr(gm, node.target)
+        if not isinstance(value, torch.Tensor) or isinstance(value, FakeTensor):
+            raise UnsupportedModel(f"{node.target}: a value made in the model whose numbers the exporter can't read")
+        value = value.detach().contiguous()
+        key = (value.dtype, value.shape, value.reshape(-1).numpy().tobytes())
+        if key not in known:
+            name = next(names)
+            with gm.graph.inserting_before(after):
+                known[key] = gm.graph.placeholder(name.replace(".", "_"))
+            known[key].meta["val"] = consts[name] = value.clone()
+        node.replace_all_uses_with(known[key])
+        gm.graph.erase_node(node)
+
+
 def _trace(model, loss_fn, example_x, example_y, tracing_mode, kind, o, functionalize, stats) -> Trace:
     trained = {name: p.detach() for name, p in model.named_parameters()}
     buffers = {name: b.detach() for name, b in model.named_buffers()}
@@ -253,9 +276,13 @@ def _trace(model, loss_fn, example_x, example_y, tracing_mode, kind, o, function
     hypers = (lr, torch.tensor(0, dtype=torch.int32)) if dropout else (lr,)
     step = step_dropout if dropout else step
     fn = torch.func.functionalize(step, remove="mutations_and_views") if functionalize else step
-    with _plain_attention():
-        gm = make_fx(fn, decomposition_table=rewrites.table(), tracing_mode=tracing_mode)(
-            params, consts, state, example_x, example_y, *hypers)
+    inputs, fake = (params, consts, state, example_x, example_y, *hypers), nullcontext()
+    if tracing_mode == "fake":  # make_fx's own fake mode refuses the real tensors a model makes itself
+        fake = FakeTensorMode(allow_non_fake_inputs=True)
+        inputs = tree_map_only(torch.Tensor, fake.from_tensor, inputs)
+    with _plain_attention(), fake:
+        gm = make_fx(fn, decomposition_table=rewrites.table(), tracing_mode="real")(*inputs)
     if functionalize:
         gm.graph.eliminate_dead_code()
+    _constants_to_inputs(gm, consts, len(params) + len(consts))
     return Trace(gm, list(params), consts, list(state), ["lr", "seed"] if dropout else ["lr"], stats)

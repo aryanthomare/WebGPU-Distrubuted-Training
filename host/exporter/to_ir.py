@@ -118,7 +118,7 @@ def _node(node: torch.fx.Node) -> dict:
     if t is torch.ops.aten.empty_permuted.default:  # uninitialized memory (only its shape is used): write zeros,
         op, args = "aten.full.default", [args[0], 0]  # so the graph has one defined result everywhere
     # an open-ended slice (x[:, 4:]) traces with end = 2**63 - 1, as does its backward: clamp end to the dim's size
-    at = {torch.ops.aten.slice.Tensor: 1, torch.ops.aten.slice_scatter.default: 2}.get(t)  # position of `dim`
+    at = {"aten.slice.Tensor": 1, "aten.slice_scatter.default": 2}.get(op)  # position of `dim`
     if at is not None and len(args) > at + 2 and isinstance(args[at + 2], int):
         dim = args[at] if isinstance(args[at], int) else 0
         args[at + 2] = min(args[at + 2], args[0].meta["val"].shape[dim])
@@ -148,7 +148,7 @@ def graph_to_ir(gm: torch.fx.GraphModule, param_names: list[str], batch_size: in
         if n.op == "call_function":
             nodes.append(_node(n))
         elif n.op in ("get_attr", "call_module", "call_method"):
-            raise ExportError(f"node {n.name}: unsupported {n.op} (constant tensors or modules in the graph)")
+            raise ExportError(f"node {n.name}: unsupported {n.op} (a module in the graph)")
 
     (out_vals,) = next(n for n in gm.graph.nodes if n.op == "output").args
     n_params, n_state = len(param_names), len(state_names)

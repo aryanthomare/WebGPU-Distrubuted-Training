@@ -5,6 +5,7 @@ import math
 
 import torch
 from torch._decomp import core_aten_decompositions
+from torch.utils._python_dispatch import _disable_current_modes
 
 A = torch.ops.aten
 
@@ -56,6 +57,48 @@ def _pad(x, pad, value=0):
     return x
 
 
+def constant(make):
+    """A tensor computed now, outside the trace: it enters the graph as a `const` input."""
+    with _disable_current_modes():
+        return make()
+
+
+def _flat_index(x, indices):
+    """Indexing `x` with integer tensors at some dims, as one flat index over those dims:
+    (the indexed dims, the others, the flat index, where its dims go in the result)."""
+    at = [d for d, i in enumerate(indices) if i is not None]
+    if any(indices[d].dtype in (torch.bool, torch.uint8) for d in at):
+        raise UnsupportedModel("a boolean mask index is not supported (its result has no fixed size); use torch.where")
+    flat = None
+    for d, i in zip(at, torch.broadcast_tensors(*(indices[d] for d in at))):
+        i = torch.where(i < 0, i + x.shape[d], i)
+        flat = i if flat is None else flat * x.shape[d] + i
+    rest = [d for d in range(x.dim()) if d not in at]
+    return at, rest, flat, at[0] if at == list(range(at[0], at[-1] + 1)) else 0  # split indices: their dims go first
+
+
+def _index(x, indices):
+    at, rest, flat, pos = _flat_index(x, indices)
+    rows = x.permute(at + rest).reshape(math.prod(x.shape[d] for d in at), -1)
+    k, kept = flat.dim(), [x.shape[d] for d in rest]
+    y = A.embedding.default(rows, flat).reshape([*flat.shape, *kept])
+    return y.permute([*range(k, k + pos), *range(k), *range(k + pos, k + len(kept))]) if pos else y
+
+
+def _index_put(x, indices, values, accumulate=False):
+    if not accumulate:
+        raise UnsupportedModel("assigning through an index (x[i] = v) is not supported, only index_put with accumulate=True")
+    if len(indices) == 1 and indices[0].dtype not in (torch.bool, torch.uint8) and values.shape == indices[0].shape + x.shape[1:]:
+        return NotImplemented  # the one form M3 and the device run
+    at, rest, flat, pos = _flat_index(x, indices)
+    k, kept, order = flat.dim(), [x.shape[d] for d in rest], at + rest
+    values = values.expand([*kept[:pos], *flat.shape, *kept[pos:]])
+    values = values.permute([*range(pos, pos + k), *range(pos), *range(pos + k, values.dim())])
+    rows = x.permute(order).reshape(math.prod(x.shape[d] for d in at), -1)
+    rows = A.index_put.default(rows, [flat.reshape(-1)], values.reshape(flat.numel(), -1), True)
+    return rows.reshape([x.shape[d] for d in order]).permute([order.index(d) for d in range(x.dim())])
+
+
 def _per_channel(t):
     """(N, C, ...) -> (C,): the mean over positions, then over samples (shorter sums round less)."""
     return (t.flatten(2).mean(2) if t.dim() > 2 else t).mean(0)
@@ -96,6 +139,9 @@ REWRITES = {
     A.repeat.default: _repeat,
     A.constant_pad_nd.default: _pad,
     A.native_batch_norm.default: _batch_norm,
+    A.index.Tensor: _index,
+    A.index_put.default: _index_put,
+    A.index_select.default: lambda x, dim, index: _index(x, [None] * (dim % x.dim()) + [index]),
 }
 
 

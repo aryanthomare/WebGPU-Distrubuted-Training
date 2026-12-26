@@ -67,6 +67,8 @@ A graph holds no tensor values. Weights and data arrive separately as tensor set
 | `state` (version 3) | zeros when weights are set; after that, the previous step's output | `state_name`: a name for logs and tests |
 
 `name` is the graph's internal name (from the tracer). The link fields are the names the outside world uses.
+A tensor the model makes itself (`torch.tensor([0, 2])` in its forward pass, a plain attribute, an interpolation matrix
+the exporter writes) is also a `const`: `state_dict` is then `const.<n>`, counted from 0.
 
 A `param` need not be trained: BatchNorm's running mean and variance are `param` entries (after the trained ones) that
 each step's output replaces with the layer's new running value, with no gradient or optimizer involved. To a runtime they
