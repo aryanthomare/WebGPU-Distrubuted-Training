@@ -81,12 +81,14 @@ def apply(func, args, kwargs):
     name = func.__name__.strip("_").removeprefix("fft_")
     name = {"rmul": "mul", "div": "truediv", "divide": "truediv", "true_divide": "truediv", "absolute": "abs", "conj_physical": "conj",
             "resolve_conj": "clone", "subtract": "sub", "to": "clone"}.get(name, name)
+    if func.__name__ == "to" and any(isinstance(v, torch.dtype) and not v.is_complex for v in (*args, *kwargs.values())):
+        raise UnsupportedModel("a complex tensor turned into a real type is not supported; use .real")
     if name in PARTWISE:
         if name == "clone":
             args, kwargs = args[:1], {}
         if name in ("cat", "concat", "stack"):
             args = ([pair(v) for v in args[0]], *args[1:])
-        part = getattr(torch, name, None) or getattr(torch.fft, name, None) or getattr(torch.Tensor, name)
+        part = getattr(torch.Tensor, name, None) or getattr(torch, name, None) or getattr(torch.fft, name)
         re, im = (part(*_parts(args, k), **kwargs) for k in (0, 1))
         return tuple(Pair(a, b) for a, b in zip(re, im)) if isinstance(re, (list, tuple)) else Pair(re, im)
     if name in BILINEAR:

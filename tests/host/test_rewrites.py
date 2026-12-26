@@ -95,7 +95,7 @@ def test_an_open_ended_slice_beside_in_place_writes():
 
 
 @pytest.mark.parametrize("fn, word", [(lambda h, x: h * h[x > 0].sum(), "boolean mask"),
-                                      (lambda h, x: x.index_put((x > 0,), h.reshape(-1)[: int((X > 0).sum())]), "per element of the mask")])
+                                      (lambda h, x, n=int((X > 0).sum()): x.index_put((x > 0,), h.reshape(-1)[:n]), "per element of the mask")])
 def test_other_indexing_is_refused(fn, word):
     with pytest.raises(ExportError, match=word):
         step(fn)

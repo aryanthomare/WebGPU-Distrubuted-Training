@@ -3,6 +3,7 @@ from host.models.gpt import gpt, lm_loss
 from host.models.shakespeare import load_shakespeare
 from host.models.mnist import load_mnist, mnist_mlp
 from host.models.spiral import make_spiral, spiral_loss, spiral_mlp
+from host.models.vae_moe import load_pictures, mnist_moe, mnist_vae, vae_loss
 
 # run-config model name -> (model_fn(seed) -> nn.Module, loss_fn(logits, y), data_fn() -> (x, y));
 # a text model's data_fn(stride) also gives windows every `stride` characters: (x, y, pos)
@@ -11,6 +12,8 @@ MODELS = {
     "mnist-mlp": (mnist_mlp, spiral_loss, load_mnist),  # spiral_loss is plain cross-entropy
     "mnist-cnn": (mnist_cnn, spiral_loss, load_mnist),
     "mnist-resnet": (mnist_resnet, spiral_loss, load_mnist),
+    "mnist-vae": (mnist_vae, vae_loss, load_pictures),
+    "mnist-moe": (mnist_moe, spiral_loss, load_mnist),
     "lenet5": (lenet5, spiral_loss, load_mnist),
     # nanoGPT's "baby GPT" (README) and shakespeare_char config on tiny-Shakespeare characters: dropout 0, and no biases
     # (nanoGPT's train.py default; attention's key bias has a zero gradient that Adam would turn into float noise)

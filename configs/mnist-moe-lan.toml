@@ -1,0 +1,31 @@
+# LAN run, a mixture of experts on MNIST (each row through its 2 best of 8): python -m host.serve configs/mnist-moe-lan.toml
+name = "mnist-moe-lan"
+seed = 0
+model = "mnist-moe"
+
+[data]
+test_fraction = 0.2
+
+[train]
+batch_size = 64
+lr = 0.1
+strategy = "fedavg"
+
+[rounds]
+target_seconds = 2.0
+deadline_factor = 3.0   # deadline = deadline_factor * target_seconds
+min_devices = 2
+max_rounds = 20
+target_accuracy = 0.98  # 0 = off
+checkpoint_every = 10
+verify_steps = 16
+verify_tolerance = 1e-3 # checked losses: max |gpu - ref| / (1 + |ref|)
+round_tolerance = 0.05  # weights, when the whole round fits in verify_steps: ||gpu - ref|| / ||ref - start||
+
+[timing_override]       # deterministic mode: size chunks from these instead of measured timings
+enabled = false
+fixed_s = 0.05
+per_sample_s = 0.001
+
+[server]
+port = 8443

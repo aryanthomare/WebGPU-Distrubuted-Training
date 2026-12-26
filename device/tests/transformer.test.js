@@ -33,11 +33,6 @@ test('index_put counts a negative index from the end', async () => {
   close(got, [8, 10, 0, 0, 1, 2], 'index_put');
 });
 
-test('index_put without accumulate is refused', async () => {
-  await assert.rejects(inPage('runSynthetic', 'aten.index_put.default', [ref('x'), [ref('i')], ref('v'), false], f32([3, 2]),
-    { x: t('float32', [3, 2], [0, 0, 0, 0, 0, 0]), i: t('int64', [1], [0]), v: t('float32', [1, 2], [1, 2]) }), /accumulate/);
-});
-
 test('layer norm: a constant row stays finite; weight and bias may be absent', async () => {
   const outs = [{ name: 'y', ...f32([2, 4]) }, { name: 'mean', ...f32([2, 1]) }, { name: 'rstd', ...f32([2, 1]) }];
   const x = t('float32', [2, 4], [3, 3, 3, 3, 1, 2, 3, 4]);

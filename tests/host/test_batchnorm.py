@@ -100,7 +100,7 @@ def test_export_leaves_the_model_as_it_was():
     export(model, spiral_loss, X[0], Y[0])
     assert list(model.state_dict()) == list(before) and all(torch.equal(v, before[k]) for k, v in model.state_dict().items())
     with pytest.raises(ExportError):
-        export(model, lambda out, y: torch.linalg.vector_norm(out, 1), X[0], Y[0])
+        export(model, lambda out, y: out[out > 0].sum(), X[0], Y[0])
     assert list(model.state_dict()) == list(before)
 
 

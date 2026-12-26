@@ -41,7 +41,7 @@ test('remainder of whole numbers takes the sign of the divisor', async () => {
 
 // ---- sorting and running reductions ----
 const nanLast = (a, b) => (Number.isNaN(a) ? (Number.isNaN(b) ? 0 : 1) : Number.isNaN(b) ? -1 : a - b);
-for (const [rows, len, axis] of [[1, 1, 1], [3, 2, 1], [5, 7, 1], [2, 64, 1], [3, 65, 1], [2, 1000, 1], [4, 300, 0]]) {
+for (const [rows, len, axis] of [[1, 1, 1], [3, 2, 1], [5, 7, 1], [2, 64, 1], [3, 65, 1], [2, 1000, 1], [4, 300, 0], [70000, 3, 1]]) {
   test(`sort of ${rows} rows of ${len} along dim ${axis}: values and stable positions, both ways, with ties and NaN`, async () => {
     let seed = 7;
     const next = () => { seed = (seed * 48271) % 2147483647; return seed; };
