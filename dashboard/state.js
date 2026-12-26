@@ -24,7 +24,7 @@ function feedText(state, e) {
     case 'joined': return `${name(e.device)} joined${gpuLabel(e.gpu) ? ` (${gpuLabel(e.gpu)})` : ''}`;
     case 'left': return `${name(e.device)} left`;
     case 'refused': return `device refused (${e.reason})`;
-    case 'dropped': return `${name(e.device)} dropped from ${e.job != null ? `job ${e.job}` : `round ${state.run.round}`} (${e.reason}, ${e.phase})`;
+    case 'dropped': return `${name(e.device)} dropped from ${e.job != null ? `job ${e.job}` : `round ${e.round ?? state.run.round}`} (${e.reason}, ${e.phase})`;
     case 'paused': return `waiting for devices (${e.devices.length} active, need ${e.need ?? state.run.min_devices})`;
     case 'min_devices': return `devices needed: ${e.value} (was ${e.was})`;
     case 'checkpoint': return `checkpoint at ${state.run.mode === 'async' ? 'version' : 'round'} ${e.round}`;
@@ -65,7 +65,8 @@ function settle(state, id) { // a device is back (or gone) from the host's curre
 
 /** Apply one event (mutates and returns the state). */
 export function applyEvent(state, e) {
-  const round = state.rounds.at(-1);
+  const streaming = state.run.mode === 'streaming'; // rounds overlap: an event belongs to the round it names
+  const round = streaming ? state.rounds.find((r) => r.round === e.round) : state.rounds.at(-1);
   switch (e.event) {
     case 'run_start':
       state.run.startedT ??= e.t;
@@ -73,6 +74,9 @@ export function applyEvent(state, e) {
       if (e.mode === 'async') { // no rounds: devices run their own jobs; the host applies every `buffer` results
         Object.assign(state.run, { mode: 'async', buffer: e.buffer });
         state.host = { phase: 'async', of: e.buffer, waiting: new Set(), probed: new Set(), buffered: 0 };
+      } else if (e.mode === 'streaming') { // devices train job after job; each round averages one of `fragments` groups
+        Object.assign(state.run, { mode: 'streaming', fragments: e.fragments });
+        state.host = { phase: 'streaming', of: 0, waiting: new Set(), probed: new Set() };
       }
       break;
     case 'min_devices': // set from a dashboard
@@ -91,6 +95,16 @@ export function applyEvent(state, e) {
       state.run.round = e.round;
       break;
     case 'round_start':
+      if (streaming) { // logged at a round's first job, so a later round can start first
+        state.run.epoch = e.epoch;
+        state.rounds.push(newRound(e.round));
+        state.rounds.sort((a, b) => a.round - b.round);
+        if (e.round > state.run.round) {
+          state.run.round = e.round;
+          Object.assign(state.bytes, { roundDown: 0, roundUp: 0 });
+        }
+        break;
+      }
       Object.assign(state.run, { round: e.round, epoch: e.epoch });
       for (const id of e.devices) Object.assign(device(state, id), { status: 'probing', phaseT: e.t });
       state.probes = {};
@@ -105,13 +119,14 @@ export function applyEvent(state, e) {
     case 'sent':
       state.bytes.roundDown += e.wire_bytes ?? e.bytes; // over the network; older logs have only bytes
       state.bytes.runDown += e.wire_bytes ?? e.bytes;
+      if (streaming && e.what === 'probe') Object.assign(device(state, e.device), { status: 'probing', phaseT: e.t });
       break;
     case 'job': {
       const d = device(state, e.device);
       Object.assign(d, { status: 'training', steps: e.steps, rows: e.steps * state.run.batch_size, phaseT: e.t });
       if (state.run.mode === 'async') break;
       // every device whose probe came back gets a job, logged together: count them all from the first one on
-      if (state.host.phase !== 'training') {
+      if (!streaming && state.host.phase !== 'training') {
         const sent = new Set([...(state.host.probed ?? []), e.device]);
         state.host = { phase: 'training', of: sent.size, waiting: sent, probed: new Set(sent) };
       }
@@ -128,7 +143,8 @@ export function applyEvent(state, e) {
       break;
     case 'result': {
       const d = device(state, e.device);
-      const p = state.probes[e.device] ?? { seconds: 0, gpu_ms: null };
+      const p = state.probes[e.device] ?? { seconds: 0, gpu_ms: streaming ? 0 : null };
+      if (streaming) delete state.probes[e.device]; // only a device's first job has a probe
       const roundS = p.seconds + e.seconds;
       const gpuS = p.gpu_ms != null && e.gpu_ms != null ? (p.gpu_ms + e.gpu_ms) / 1000 : null;
       Object.assign(d, { status: 'idle', roundS, gpuS, netS: gpuS == null ? null : roundS - gpuS, phaseT: e.t });
@@ -141,6 +157,7 @@ export function applyEvent(state, e) {
     case 'dropped':
       Object.assign(device(state, e.device), { status: 'dropped', phaseT: e.t });
       state.host.probed?.delete(e.device);
+      if (streaming) delete state.probes[e.device];
       settle(state, e.device);
       break;
     case 'joined':
@@ -155,7 +172,7 @@ export function applyEvent(state, e) {
       const scored = state.rounds.find((r) => r.round === e.round);
       if (scored) Object.assign(scored, m);
       Object.assign(state.run, m);
-      if (state.run.mode !== 'async' && e.round === state.run.round) state.host.phase = 'idle';
+      if (!state.run.mode && e.round === state.run.round) state.host.phase = 'idle';
       break;
     }
     case 'best': // round 0 (the weights before training) comes before any round exists
@@ -163,6 +180,10 @@ export function applyEvent(state, e) {
       break;
     case 'run_end':
       state.run.endedT = e.t;
+      if (streaming) { // jobs for rounds that never closed are abandoned
+        state.run.round = e.round;
+        for (const d of state.devices.values()) if (d.status !== 'dropped') d.status = 'idle';
+      }
       break;
     case 'checkpoint':
       state.run.checkpoint = e.round;

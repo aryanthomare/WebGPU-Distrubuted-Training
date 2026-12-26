@@ -101,3 +101,7 @@ test('packetFor labels a prefetch', () => {
   assert.equal(p.dir, 'down');
   assert.match(p.label, /prefetch/);
 });
+
+test('packetFor labels a merge', () => {
+  assert.equal(packetFor({ event: 'sent', device: 'a', what: 'merge', bytes: 2048, wire_bytes: 1024 }).label, '↓ merge · 1.0 KB');
+});

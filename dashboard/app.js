@@ -116,7 +116,8 @@ function deviceColor(index) {
 
 function renderHeader() {
   const r = state.run;
-  $('#run-name').textContent = r.name + (r.mode === 'async' ? ` · async, buffer ${r.buffer}` : '');
+  $('#run-name').textContent = r.name + (r.mode === 'async' ? ` · async, buffer ${r.buffer}`
+    : r.mode === 'streaming' ? ` · streaming, ${r.fragments} group${r.fragments === 1 ? '' : 's'}` : '');
   $('#run-state').textContent = r.state;
   $('#run-state').dataset.state = r.state;
   $('#run-round').textContent = String(r.round);

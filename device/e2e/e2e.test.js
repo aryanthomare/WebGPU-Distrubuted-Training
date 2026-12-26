@@ -272,7 +272,17 @@ test('two Chrome clients stream the spiral (protocol 6): float16 changes of one 
   const h = await startHost(['--once'], 'configs/spiral-e2e-stream.toml');
   await openPage(h, '', 'device 0');
   await openPage(h, '', 'device 1');
+  const dash = await openPage(h, 'dashboard', 'dashboard');
   assert.equal(await hostExit(h, 240_000), 0, h.out);
+  await dash.waitForFunction(() => document.querySelector('#run-state')?.textContent === 'done', null, { timeout: 5000 });
+  assert.doesNotMatch(h.out, /\[dashboard\]/); // no event threw
+  const seen = await dash.evaluate(() => ({ name: document.querySelector('#run-name').textContent, round: document.querySelector('#run-round').textContent,
+    points: ['accuracy', 'round-time', 'chunk'].map((c) => document.querySelector(`#chart-${c} polyline`)?.getAttribute('points').trim().split(/\s+/).length ?? 0),
+    status: [...document.querySelectorAll('tr[data-device]')].map((r) => r.dataset.status) }));
+  assert.match(seen.name, /streaming, 2 groups$/);
+  assert.equal(seen.round, '6');
+  assert.ok(seen.points.every((n) => n >= 2), `chart points: ${JSON.stringify(seen)}`);
+  assert.deepEqual(seen.status, ['idle', 'idle']);
   const [, ev] = runEvents(h);
   assert.equal(ev.find((e) => e.event === 'run_end').stopped_by, 'max_rounds');
   assert.deepEqual(ev.filter((e) => e.event === 'dropped'), []);

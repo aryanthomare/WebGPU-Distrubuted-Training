@@ -47,7 +47,7 @@ export function fmtBytes(n) {
 /** The packet an event sends along a spoke, or null. */
 export function packetFor(e) {
   switch (e.event) {
-    case 'sent': return { device: e.device, dir: 'down', label: `↓ ${{ job: 'chunk', prefetch: 'prefetch' }[e.what] ?? 'probe'} · ${fmtBytes(e.wire_bytes ?? e.bytes)}`, small: false };
+    case 'sent': return { device: e.device, dir: 'down', label: `↓ ${{ job: 'chunk', prefetch: 'prefetch', merge: 'merge' }[e.what] ?? 'probe'} · ${fmtBytes(e.wire_bytes ?? e.bytes)}`, small: false };
     case 'uploaded': return { device: e.device, dir: 'up', label: `↑ weights · ${fmtBytes(e.wire_bytes ?? e.bytes)}`, small: false };
     case 'probe': return { device: e.device, dir: 'up', label: '↑ probe result', small: true };
     default: return null;
@@ -63,6 +63,10 @@ export function hostLabel(state) {
     case 'probing': return `probing · ${back} of ${h.of} back`;
     case 'training': return `training · ${back} of ${h.of} back`;
     case 'averaging': return 'averaging and evaluating';
+    case 'streaming': {
+      const ds = [...state.devices.values()].filter((d) => d.connected);
+      return `streaming · ${ds.filter((d) => d.status === 'training').length} of ${ds.length} training`;
+    }
     case 'async': return `async · buffer ${h.buffered} of ${h.of}`;
     default: return 'between rounds';
   }

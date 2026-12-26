@@ -368,6 +368,9 @@ When an assumption gets confirmed or overturned, move or edit it here.
   - **Real time (build choice, 5d review):** each `probe` event is logged as its device answers (so `events.jsonl`
     lists a round's probes in arrival order, not device-ID order); in training a device counts as back on its
     `uploaded` event, since results are logged together once every device is done.
+  - **Streaming runs (2026-12-26, build choice):** rounds overlap, so each event goes to the round it names; the header shows
+    the newest round started, then the last one closed. The host box shows how many devices are training, and merges
+    are packets of their own. Rounds without an evaluation leave no point in the accuracy and loss charts.
   - **Reload / opening mid-run:** the map is rebuilt from the history (phases, totals); only live events animate.
   - **Reduced motion:** no moving dots; the spoke highlights briefly and the label still shows. The devices table
     stays the text equivalent; the map has an `aria-label` summary.
