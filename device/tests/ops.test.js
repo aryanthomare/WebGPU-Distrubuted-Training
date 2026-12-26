@@ -130,8 +130,19 @@ test('index_put with many entries: repeats add up or the last stays, negative ro
     const args = [ref('x'), [ref('i')], ref('v'), add];
     near((await inPage('runSynthetic', 'aten.index_put.default', args, f([V, C]), { x: t('float32', [V, C], x), i: t('int64', [n], rows), v: t('float32', [n, C], v) })).data,
       want, add ? 1e-6 : 0);
-    assert.equal(partsOf('index_put.default', args, f([V, C]), { x: ['float32', [V, C]], i: ['int64', [n]], v: ['float32', [n, C]] }), 3);
+    assert.equal(partsOf('index_put.default', args, f([V, C]), { x: ['float32', [V, C]], i: ['int64', [n]], v: ['float32', [n, C]] }), 4);
   }
+});
+
+test('entries of one row are added in their own order: crowded rows, long lists and short ones', async () => {
+  const V = 4000, n = 40000, f = (shape) => ({ dtype: 'float32', shape }), v = random(n, 21).map((u) => Math.fround(u * 1000 - 500));
+  // row 1 gets a quarter of the entries (looked through in full), row 2 about 1,000 (a long list), the others ~7
+  const rows = random(n, 8).map((u) => (u < 0.25 ? 1 : u < 0.275 ? 2 : 3 + Math.floor(u * (V - 3))));
+  const want = new Float32Array(V);
+  rows.forEach((r, j) => { want[r] = Math.fround(want[r] + v[j]); });
+  const inputs = { x: t('float32', [V, 1], Array(V).fill(0)), i: t('int64', [n], rows), v: t('float32', [n, 1], v) };
+  const got = await inPage('runSynthetic', 'aten.index_put.default', [ref('x'), [ref('i')], ref('v'), true], f([V, 1]), inputs);
+  assert.deepEqual(got.data, [...want]); // bit for bit
 });
 
 test('the scatter family with many entries, along each dim, with an index smaller than x and than the source', async () => {
@@ -155,7 +166,7 @@ test('the scatter family with many entries, along each dim, with an index smalle
     near(await go('scatter_reduce.two', ['mean'], { include_self: false }), expected('add', false, true), 1e-6);
     near(await go('scatter_reduce.two', ['amax'], { include_self: false }), expected('amax', false), 0);
     near(await go('scatter_reduce.two', ['amin']), expected('amin', true), 0);
-    assert.equal(partsOf('scatter_add.default', [ref('x'), dim, ref('i'), ref('s')], out, { x: ['float32', xs], i: ['int64', is], s: ['float32', ss] }), 3);
+    assert.equal(partsOf('scatter_add.default', [ref('x'), dim, ref('i'), ref('s')], out, { x: ['float32', xs], i: ['int64', is], s: ['float32', ss] }), 4);
   }
 });
 
