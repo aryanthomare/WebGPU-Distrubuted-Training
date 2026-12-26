@@ -56,10 +56,9 @@ class _Noise(nn.Module):  # a random op other than dropout (dropout is traced as
         return x + torch.rand_like(x)
 
 
-@pytest.mark.parametrize("layer, word", [(_Noise(), "random"), (nn.BatchNorm1d(16), "in-place")])
-def test_refused_layers(layer, word):
-    model = nn.Sequential(nn.Linear(2, 16), layer, nn.Linear(16, 3)).train()
-    with pytest.raises(ExportError, match=word):
+def test_random_ops_are_refused():
+    model = nn.Sequential(nn.Linear(2, 16), _Noise(), nn.Linear(16, 3)).train()
+    with pytest.raises(ExportError, match="random"):
         export(model, spiral_loss, torch.randn(8, 2), torch.zeros(8, dtype=torch.int64))
 
 

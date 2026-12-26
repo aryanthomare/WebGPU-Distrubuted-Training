@@ -1,4 +1,5 @@
 """Round strategies: how device results become the next global weights."""
+from collections.abc import Collection
 from dataclasses import dataclass
 
 import torch
@@ -17,12 +18,17 @@ class FedAvg:
 
     name = "fedavg"
 
+    def __init__(self, stats: Collection[str] = ()):
+        self.stats = stats  # BatchNorm's running statistics: averaged, never optimized (spec/protocol.md)
+
     def combine(self, global_weights: dict[str, torch.Tensor], results: list[Result]) -> dict[str, torch.Tensor]:
         if not results:
             return dict(global_weights)
         ordered = sorted(results, key=lambda res: res.device_id)
         total = sum(res.samples for res in ordered)
-        return {k: sum(res.weights[k] * (res.samples / total) for res in ordered) for k in global_weights}
+        out = {k: sum(res.weights[k] * (res.samples / total) for res in ordered) for k in global_weights}
+        # float16 rounding or a stale change can take a variance below 0, whose square root is NaN
+        return {k: w.clamp(min=0) if k in self.stats and k.endswith("running_var") else w for k, w in out.items()}
 
     steps = 0
 
@@ -50,7 +56,9 @@ class FedOpt:
 
     name = "fedopt"
 
-    def __init__(self, optimizer: str, lr: float, momentum=0.9, beta1=0.9, beta2=0.99, tau=1e-3):
+    def __init__(self, optimizer: str, lr: float, momentum=0.9, beta1=0.9, beta2=0.99, tau=1e-3,
+                 stats: Collection[str] = ()):
+        self.stats = stats
         self.optimizer, self.lr, self.momentum = optimizer, lr, momentum
         self.beta1, self.beta2, self.tau = beta1, beta2, tau
         self.m: dict[str, torch.Tensor] = {}
@@ -60,10 +68,13 @@ class FedOpt:
     def combine(self, global_weights: dict[str, torch.Tensor], results: list[Result]) -> dict[str, torch.Tensor]:
         if not results:
             return dict(global_weights)
-        avg = FedAvg().combine(global_weights, results)
+        avg = FedAvg(self.stats).combine(global_weights, results)
         adaptive = self.optimizer in ("adam", "yogi")
         out = {}
         for k, w in global_weights.items():
+            if k in self.stats:
+                out[k] = avg[k]
+                continue
             d = avg[k] - w
             if self.optimizer == "sgd":
                 out[k] = w + self.lr * d
@@ -97,8 +108,9 @@ class FedOpt:
 STRATEGIES = {"fedavg": FedAvg, "fedopt": FedOpt}
 
 
-def make_strategy(cfg) -> FedAvg | FedOpt:
-    """The run's strategy from its config (RunConfig); raises ValueError for settings that would be ignored."""
+def make_strategy(cfg, stats: Collection[str] = ()) -> FedAvg | FedOpt:
+    """The run's strategy from its config (RunConfig); raises ValueError for settings that would be ignored.
+    stats: the names of the weights that are running statistics (ExportResult.stats)."""
     given = {k: getattr(cfg, f"server_{k}") for k in ("lr", "momentum", "beta1", "beta2", "tau")}
     given = {k: v for k, v in given.items() if v is not None}
     if cfg.strategy not in STRATEGIES:
@@ -107,7 +119,7 @@ def make_strategy(cfg) -> FedAvg | FedOpt:
         if cfg.server_optimizer or given:
             names = (["server_optimizer"] if cfg.server_optimizer else []) + [f"server_{k}" for k in given]
             raise ValueError(f"{', '.join(names)} needs strategy = \"fedopt\"")
-        return FedAvg()
+        return FedAvg(stats)
     if not cfg.server_optimizer:
         raise ValueError(f"strategy \"fedopt\" needs server_optimizer ({', '.join(OPTIMIZERS)})")
     if cfg.server_optimizer not in OPTIMIZERS:
@@ -116,4 +128,4 @@ def make_strategy(cfg) -> FedAvg | FedOpt:
     unused = [f"server_{k}" for k in given if k not in defaults]
     if unused:
         raise ValueError(f"{', '.join(unused)} not used by server_optimizer {cfg.server_optimizer!r}")
-    return FedOpt(cfg.server_optimizer, **{**defaults, **given})
+    return FedOpt(cfg.server_optimizer, **{**defaults, **given}, stats=stats)

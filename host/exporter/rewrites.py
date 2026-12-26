@@ -56,6 +56,29 @@ def _pad(x, pad, value=0):
     return x
 
 
+def _per_channel(t):
+    """(N, C, ...) -> (C,): the mean over positions, then over samples (shorter sums round less)."""
+    return (t.flatten(2).mean(2) if t.dim() > 2 else t).mean(0)
+
+
+def _batch_norm(x, weight, bias, running_mean, running_var, training, momentum, eps):
+    """(output, batch mean, 1 / batch deviation); the running statistics are updated in trace.py."""
+    channel = [1, x.shape[1]] + [1] * (x.dim() - 2)
+    if training:
+        mean = _per_channel(x)
+        d = x - mean.view(channel)
+        scale = (_per_channel(d * d) + eps).sqrt().reciprocal()
+    else:
+        mean, scale = running_mean, (running_var + eps).sqrt().reciprocal()
+        d = x - mean.view(channel)
+    y = d * scale.view(channel)
+    if weight is not None:
+        y = y * weight.view(channel)
+    if bias is not None:
+        y = y + bias.view(channel)
+    return (y, mean, scale) if training else (y, x.new_zeros(0), x.new_zeros(0))
+
+
 # Functionalized in-place writes call this functional copy, which PyTorch has no derivative for
 _AUTOGRAD = torch.library.Library("aten", "IMPL")
 _AUTOGRAD.impl("copy", _copy, "Autograd")
@@ -72,6 +95,7 @@ REWRITES = {
     A.copy.default: _copy,
     A.repeat.default: _repeat,
     A.constant_pad_nd.default: _pad,
+    A.native_batch_norm.default: _batch_norm,
 }
 
 

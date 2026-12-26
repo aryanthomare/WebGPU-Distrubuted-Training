@@ -107,7 +107,7 @@ float32 on the device), as a tensor set whose every tensor is wire float16 with 
 ([encoding.md](encoding.md), "Float16"), stored as 2 byte planes (`"shuffle": 2`, protocol 5; the host accepts it either
 way). `upload_encoding` (protocol 5) is present only in a float16 run with `[network] compress_uploads = true`, and is
 `"gzip"`: the device gzips the set before uploading it (below). A device that does not know the value uploads the set
-uncompressed. The change holds exactly the graph's params (no consts, no optimizer state),
+uncompressed. The change holds exactly the graph's params (BatchNorm's running statistics included; no consts, no optimizer state),
 each in its own shape. The host adds it to its master weights.
 `hyper` has one value per `hyper` input of the graph. A graph with dropout (version 4) also has an integer `seed`, in
 the int32 range and the same in the round's probe and job, e.g. `{"lr": 0.001, "seed": -1834712207}`.
@@ -130,7 +130,8 @@ The response is `{"id": "<sha256>"}` (of the inflated set).
 `samples` counts probe + chunk (here 8 + 320). `losses` has one entry per chunk step, across all parts in order;
 `gpu_ms` is the sum over the parts. The host times `job` sent →
 `result` received (this whole-round time drives sizing), waits for every device still in the round, then averages
-in device-ID order.
+in device-ID order. A server optimizer applies to the trained params only: BatchNorm's running statistics are always the
+plain average, and a running variance that rounding or a stale change would take below 0 is set to 0.
 
 ### Weights cache (protocol 3)
 A device keeps the weights of its latest `probe`, with their content ID, **if** that weights object is at most the

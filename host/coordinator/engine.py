@@ -76,6 +76,7 @@ class RunSetup:
     ir: dict
     weights: dict[str, torch.Tensor]
     consts: dict[str, torch.Tensor]  # model buffers: sent with the weights, never averaged or checkpointed
+    stats: list[str]  # the weights that are running statistics (BatchNorm): averaged, never optimized
 
 
 def build_run(cfg: RunConfig) -> RunSetup:
@@ -94,7 +95,7 @@ def build_run(cfg: RunConfig) -> RunSetup:
     b = cfg.batch_size
     res = export(model, loss_fn, x[train_idx[:b]], y[train_idx[:b]], optimizer=optimizer_spec(cfg))
     model.eval()  # traced in training mode (dropout on); the host's evaluation runs with dropout off
-    return RunSetup(model, loss_fn, x, y, train_idx, val_idx, test_idx, res.ir, res.weights, res.consts)
+    return RunSetup(model, loss_fn, x, y, train_idx, val_idx, test_idx, res.ir, res.weights, res.consts, res.stats)
 
 
 def job_seed(run_seed: int, n: int, device: str) -> int:
@@ -132,7 +133,7 @@ class Coordinator:
         self.test_x, self.test_y = self.x[setup.test_idx], self.y[setup.test_idx]
         self.val_x, self.val_y = (self.x[setup.val_idx], self.y[setup.val_idx]) if len(setup.val_idx) else (None, None)
         self.pool = SamplePool(setup.train_idx, cfg.seed)
-        self.strategy = make_strategy(cfg)
+        self.strategy = make_strategy(cfg, setup.stats)
         self.devices = {d.device_id: d for d in devices}
         self.active = set(self.devices)
         self.last_chunk: dict[str, tuple[int, float]] = {}  # device -> (rows, seconds) of its previous chunk

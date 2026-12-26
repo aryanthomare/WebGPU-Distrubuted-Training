@@ -2,13 +2,14 @@
 import torch
 from torch.func import functional_call
 
-TOKEN_BATCH = 64  # rows per forward pass for token models (attention memory grows with block^2)
+IMAGE_BATCH = 4096  # rows per forward pass: a ResNet's activations for all 14,000 MNIST test rows take gigabytes
+TOKEN_BATCH = 64  # the same for token models (attention memory grows with block^2)
 
 
 def evaluate(model: torch.nn.Module, loss_fn, weights: dict[str, torch.Tensor], x: torch.Tensor, y: torch.Tensor) -> dict:
-    """Image and feature rows run in one pass, as before; token rows (an integer x) in batches, with the loss averaged
-    over rows (every row has the same number of positions)."""
-    step = TOKEN_BATCH if not x.is_floating_point() else max(1, len(x))
+    """Rows run in batches (smaller ones for tokens, an integer x), with the loss averaged over rows
+    (every row has the same number of positions)."""
+    step = IMAGE_BATCH if x.is_floating_point() else TOKEN_BATCH
     loss, correct = 0.0, 0.0
     labels = not y.is_floating_point()  # float targets (regression) have no accuracy: reported as 0
     with torch.no_grad():

@@ -32,6 +32,7 @@ class ExportResult:
     ir: dict
     weights: dict[str, torch.Tensor]
     consts: dict[str, torch.Tensor]  # model buffers the graph reads: sent with the weights, never trained
+    stats: list[str]  # the weights that are BatchNorm's running mean and variance: updated by the step, not trained
 
 
 def _int32(v: int, where: str) -> int:
@@ -177,7 +178,6 @@ def export(model: nn.Module, loss_fn: Callable[[torch.Tensor, torch.Tensor], tor
            example_x: torch.Tensor, example_y: torch.Tensor, optimizer: dict | None = None) -> ExportResult:
     """optimizer: see trace_step (None is plain SGD). Model buffers become `const` inputs; an optimizer's state becomes
     `state` inputs and outputs (spec/ir.md, version 3)."""
-    weights = {name: p.detach().clone() for name, p in model.named_parameters()}
     try:
         trace = trace_step(model, loss_fn, example_x, example_y, optimizer=optimizer)
         if _in_place(trace.gm):  # e.g. nn.MultiheadAttention, SiLU's backward: trace again without mutations
@@ -187,4 +187,6 @@ def export(model: nn.Module, loss_fn: Callable[[torch.Tensor, torch.Tensor], tor
     except (RuntimeError, AssertionError) as e:  # e.g. torch.func refusing an in-place buffer update (batchnorm running stats)
         raise ExportError(f"tracing failed: {e}") from e
     ir = graph_to_ir(trace.gm, trace.params, int(example_x.shape[0]), list(trace.consts), trace.state, trace.hypers)
-    return ExportResult(ir=ir, weights=weights, consts={k: v.clone() for k, v in trace.consts.items()})
+    tensors = {**dict(model.named_parameters()), **dict(model.named_buffers())}
+    return ExportResult(ir=ir, weights={k: tensors[k].detach().clone() for k in trace.params},
+                        consts={k: v.clone() for k, v in trace.consts.items()}, stats=trace.stats)

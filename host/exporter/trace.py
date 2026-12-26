@@ -27,6 +27,7 @@ class Trace:
     consts: dict[str, torch.Tensor]  # buffer name -> value, in placeholder order
     state: list[str]    # optimizer state names, in placeholder order (and in output order)
     hypers: list[str]   # hyper names, in placeholder order: lr, plus seed when the model has dropout
+    stats: list[str]    # the params that are BatchNorm's running mean and variance (the last ones)
 
 
 def _attention(query, key, value, attn_mask=None, dropout_p=0.0, is_causal=False, scale=None, enable_gqa=False):
@@ -71,6 +72,63 @@ def _dropout_masks(seed: torch.Tensor, step: torch.Tensor):
         yield
     finally:
         F.dropout = original
+
+
+def _running_stats(model: nn.Module) -> list[str]:
+    """The running mean and variance of every BatchNorm layer that updates them in a training step."""
+    names = []
+    for prefix, m in model.named_modules():
+        if not (isinstance(m, nn.modules.batchnorm._NormBase) and m.training and m.track_running_stats) or m.running_mean is None:
+            continue
+        if not isinstance(m, nn.modules.batchnorm._BatchNorm):
+            raise UnsupportedModel(f"{prefix}: {type(m).__name__} with track_running_stats=True is not supported")
+        if m.momentum is None:
+            raise UnsupportedModel(f"{prefix}: BatchNorm with momentum=None (a cumulative average) is not supported")
+        names += [f"{prefix}.{k}" if prefix else k for k in ("running_mean", "running_var")]
+    return names
+
+
+@contextmanager
+def _without_batch_counters(model: nn.Module):
+    """Hides BatchNorm's num_batches_tracked, which it would count up in place: only momentum=None reads it."""
+    layers = [m for m in model.modules() if isinstance(m, nn.modules.batchnorm._NormBase)]
+    counters = [m._buffers.get("num_batches_tracked") for m in layers]
+    for m in layers:
+        m._buffers["num_batches_tracked"] = None
+    try:
+        yield
+    finally:
+        for m, counter in zip(layers, counters):
+            m._buffers["num_batches_tracked"] = counter
+
+
+@contextmanager
+def _batch_norms(stats: dict[str, torch.Tensor]):
+    """While tracing, a training F.batch_norm normalises with the batch's statistics and its new running ones are
+    collected in the yielded dict instead of being written in place. A layer called twice updates them twice."""
+    original, latest = F.batch_norm, dict(stats)
+    names = {id(t): name for name, t in stats.items()}
+
+    def batch_norm(x, running_mean, running_var, weight=None, bias=None, training=False, momentum=0.1, eps=1e-5):
+        n = x.numel() // x.shape[1]
+        if training and n < 2:
+            raise UnsupportedModel("batch norm in training needs more than one value per channel (a batch of at least 2)")
+        if not training or running_mean is None:
+            return original(x, running_mean, running_var, weight, bias, training, momentum, eps)
+        if id(running_mean) not in names:
+            raise UnsupportedModel("F.batch_norm in training mode with statistics that are not a BatchNorm layer's own")
+        y, mean, scale = torch.native_batch_norm(x, weight, bias, None, None, True, momentum, eps)
+        variance = (1 / (scale * scale) - eps) * (n / (n - 1))  # the running variance is the unbiased one
+        key = names[id(running_mean)]
+        for k, batch in ((key, mean), (key.removesuffix("mean") + "var", variance)):
+            latest[k] = (1 - momentum) * latest[k] + momentum * batch
+        return y
+
+    F.batch_norm = batch_norm
+    try:
+        yield latest
+    finally:
+        F.batch_norm = original
 
 
 @contextmanager
@@ -136,14 +194,22 @@ def trace_step(model: nn.Module, loss_fn: Callable[[torch.Tensor, torch.Tensor],
         raise ValueError(f"optimizer {kind}: unknown option(s) {unknown}")
     o = {**defaults[kind], **o}
 
-    params = {name: p.detach() for name, p in model.named_parameters()}
-    consts = {name: b.detach() for name, b in model.named_buffers()}
+    stats = _running_stats(model)
+    with _without_batch_counters(model):
+        return _trace(model, loss_fn, example_x, example_y, tracing_mode, kind, o, functionalize, stats)
+
+
+def _trace(model, loss_fn, example_x, example_y, tracing_mode, kind, o, functionalize, stats) -> Trace:
+    trained = {name: p.detach() for name, p in model.named_parameters()}
+    buffers = {name: b.detach() for name, b in model.named_buffers()}
+    params = {**trained, **{name: buffers.pop(name) for name in stats}}
+    consts = buffers
     by_muon = muon_params(model, {id(p): name for name, p in model.named_parameters()}) if kind == "muon" else set()
     dropout = any(isinstance(m, nn.Dropout) and m.p > 0 for m in model.modules())
     state = {}
     if kind != "sgd":
         state["adamw.t"] = torch.zeros((), dtype=torch.float32)
-        for name, p in params.items():
+        for name, p in trained.items():
             if name in by_muon:
                 state[f"muon.m.{name}"] = torch.zeros_like(p)
             else:
@@ -153,16 +219,21 @@ def trace_step(model: nn.Module, loss_fn: Callable[[torch.Tensor, torch.Tensor],
         state["dropout.step"] = torch.zeros((), dtype=torch.int32)
 
     def core(params, consts, state, x, y, lr, seed):
-        def loss_of(p, consts, x, y, seed, count):
-            with _dropout_masks(seed, count) if dropout else nullcontext():
-                return loss_fn(functional_call(model, {**p, **consts}, (x,)), y)
+        running = {k: params[k] for k in stats}
+        params = {k: params[k] for k in trained}
+
+        def loss_of(p, consts, running, x, y, seed, count):
+            with _dropout_masks(seed, count) if dropout else nullcontext(), _batch_norms(running) as latest:
+                loss = loss_fn(functional_call(model, {**p, **consts, **running}, (x,)), y)
+            # an unused layer's statistics: a copy, as an output is never the input itself
+            return loss, {k: t.clone() if t is running[k] else t for k, t in latest.items()}
 
         if functionalize:  # before autograd too: only after it, a slice assignment's backward gets the wrong strides
             loss_of = torch.func.functionalize(loss_of, remove="mutations_and_views")
-        grads, loss = grad_and_value(loss_of)(params, consts, x, y, seed, state.get("dropout.step"))
+        grads, (loss, running) = grad_and_value(loss_of, has_aux=True)(params, consts, running, x, y, seed, state.get("dropout.step"))
         counter = {"dropout.step": state["dropout.step"] + 1} if dropout else {}
         if kind == "sgd":
-            return {k: params[k] - lr * grads[k] for k in params}, counter, loss
+            return {**{k: params[k] - lr * grads[k] for k in params}, **running}, counter, loss
         new, after = {}, {"adamw.t": state["adamw.t"] + 1, **counter}
         for k, p in params.items():
             if k in by_muon:
@@ -170,7 +241,7 @@ def trace_step(model: nn.Module, loss_fn: Callable[[torch.Tensor, torch.Tensor],
             else:
                 new[k], after[f"adamw.m.{k}"], after[f"adamw.v.{k}"] = _adamw(
                     p, grads[k], lr, after["adamw.t"], state[f"adamw.m.{k}"], state[f"adamw.v.{k}"], o, decay=p.dim() >= 2)
-        return new, {k: after[k] for k in state}, loss  # state outputs in the inputs' order
+        return {**new, **running}, {k: after[k] for k in state}, loss  # state outputs in the inputs' order
 
     def step(params, consts, state, x, y, lr):  # make_fx traces exactly these positional inputs
         return core(params, consts, state, x, y, lr, None)
@@ -187,4 +258,4 @@ def trace_step(model: nn.Module, loss_fn: Callable[[torch.Tensor, torch.Tensor],
             params, consts, state, example_x, example_y, *hypers)
     if functionalize:
         gm.graph.eliminate_dead_code()
-    return Trace(gm, list(params), consts, list(state), ["lr", "seed"] if dropout else ["lr"])
+    return Trace(gm, list(params), consts, list(state), ["lr", "seed"] if dropout else ["lr"], stats)

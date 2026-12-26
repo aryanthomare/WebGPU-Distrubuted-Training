@@ -64,7 +64,8 @@ def _apply_one(setup, strategy, hyper, jobs: dict, a: dict, g: dict, start_of, h
 def replay_async(run_dir: Path, upto: int | None = None) -> dict[str, torch.Tensor]:
     """An async run's params at version `upto` (default: its last update), from its initial weights."""
     cfg = _config(run_dir)
-    setup, strategy, hyper = build_run(cfg), make_strategy(cfg), {"lr": cfg.lr}
+    setup, hyper = build_run(cfg), {"lr": cfg.lr}
+    strategy = make_strategy(cfg, setup.stats)
     jobs, applies = _async_log(run_dir)
     applies = [a for a in applies if upto is None or a["round"] <= upto]
     last_use = {}  # start version -> index of the last update that needs it
@@ -92,7 +93,7 @@ def _compare_async(run_dir: Path, ckpts: dict, load, opt_state) -> dict:
     for a in applies:
         r = a["round"]
         if r in ckpts and have(r - 1) and all(have(j["version"]) for j in a["jobs"]):
-            strategy = make_strategy(cfg)
+            strategy = make_strategy(cfg, setup.stats)
             if r > 1:
                 strategy.load_state(*opt_state(r - 1))
             ref = _apply_one(setup, strategy, hyper, jobs, a, get(r - 1), get, cfg.weights == "float16")
@@ -111,7 +112,7 @@ def replay(run_dir: Path, upto: int | None = None, start_round: int = 0,
         assert start_round == 0 and start_weights is None and start_state is None, "async: use replay_async"
         return replay_async(run_dir, upto)
     setup = build_run(cfg)
-    strategy = make_strategy(cfg)
+    strategy = make_strategy(cfg, setup.stats)
     if start_state is not None:
         strategy.load_state(*start_state)
     batch = lambda idx: {"x": setup.x[torch.tensor(idx)], "y": setup.y[torch.tensor(idx)]}

@@ -1,0 +1,30 @@
+# LAN run, MNIST digits with a small ResNet (BatchNorm, 3 residual stages): python -m host.serve configs/mnist-resnet-lan.toml
+name = "mnist-resnet-lan"
+seed = 0
+model = "mnist-resnet"
+
+[data]
+test_fraction = 0.2
+
+[train]
+batch_size = 32
+lr = 0.1
+strategy = "fedavg"
+
+[rounds]
+target_seconds = 2.0
+deadline_factor = 3.0   # deadline = deadline_factor * target_seconds
+min_devices = 2
+max_rounds = 60
+target_accuracy = 0.99  # 0 = off
+checkpoint_every = 10
+verify_tolerance = 1e-4 # checked losses: max |gpu - ref| / (1 + |ref|)
+round_tolerance = 0.05  # weights, when the whole round fits in verify_steps: ||gpu - ref|| / ||ref - start||
+
+[timing_override]       # deterministic mode: size chunks from these instead of measured timings
+enabled = false
+fixed_s = 0.05
+per_sample_s = 0.001
+
+[server]
+port = 8443

@@ -1,4 +1,4 @@
-from host.models.cnn import lenet5, mnist_cnn
+from host.models.cnn import lenet5, mnist_cnn, mnist_resnet
 from host.models.gpt import gpt, lm_loss
 from host.models.shakespeare import load_shakespeare
 from host.models.mnist import load_mnist, mnist_mlp
@@ -10,6 +10,7 @@ MODELS = {
     "spiral": (spiral_mlp, spiral_loss, make_spiral),
     "mnist-mlp": (mnist_mlp, spiral_loss, load_mnist),  # spiral_loss is plain cross-entropy
     "mnist-cnn": (mnist_cnn, spiral_loss, load_mnist),
+    "mnist-resnet": (mnist_resnet, spiral_loss, load_mnist),
     "lenet5": (lenet5, spiral_loss, load_mnist),
     # nanoGPT's "baby GPT" (README) and shakespeare_char config on tiny-Shakespeare characters: dropout 0, and no biases
     # (nanoGPT's train.py default; attention's key bias has a zero gradient that Adam would turn into float noise)

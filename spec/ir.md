@@ -68,6 +68,10 @@ A graph holds no tensor values. Weights and data arrive separately as tensor set
 
 `name` is the graph's internal name (from the tracer). The link fields are the names the outside world uses.
 
+A `param` need not be trained: BatchNorm's running mean and variance are `param` entries (after the trained ones) that
+each step's output replaces with the layer's new running value, with no gradient or optimizer involved. To a runtime they
+are like any other param. In a layer that is in evaluation mode they never change, and are `const`.
+
 ## Nodes
 ```json
 {"name": "addmm", "op": "aten.addmm.default",
@@ -108,7 +112,9 @@ Allowed dtypes are the logical dtypes of [encoding.md](encoding.md): `float32`, 
 (`uint8` reserved). On the GPU they follow the encoding rules (int64 → int32, bool → u32).
 
 ### Exporter rules (export fails otherwise)
-- No in-place or `out=` ops, and no random ops. No buffers updated that aren't params (dropout and batchnorm are refused).
+- No in-place or `out=` ops, and no random ops. No buffers updated that aren't params
+  (BatchNorm's running statistics are, see Inputs; `num_batches_tracked` is left out, and `momentum=None`, which needs it,
+  is refused).
 - Device-only kwargs (`device`, `layout`, `pin_memory`, `memory_format`) are dropped only if they hold their defaults
   (`cpu`, `strided`, `False`, `preserve_format` / `contiguous_format`).
 - Multi-output ops become one node with `outs`: the traced `operator.getitem` nodes are folded in, and each output

@@ -25,6 +25,31 @@ def lenet5(seed: int = 0) -> nn.Sequential:
         nn.Linear(84, 10))
 
 
+class _Residual(nn.Module):
+    """Two 3x3 convolutions with BatchNorm, added to the input (He et al., 2015); a 1x1 one where the shape changes."""
+
+    def __init__(self, before: int, after: int, stride: int):
+        super().__init__()
+        self.body = nn.Sequential(
+            nn.Conv2d(before, after, 3, stride, 1, bias=False), nn.BatchNorm2d(after), nn.ReLU(),
+            nn.Conv2d(after, after, 3, padding=1, bias=False), nn.BatchNorm2d(after))
+        self.skip = nn.Identity() if before == after and stride == 1 else nn.Sequential(
+            nn.Conv2d(before, after, 1, stride, bias=False), nn.BatchNorm2d(after))
+
+    def forward(self, x):
+        return torch.relu(self.body(x) + self.skip(x))
+
+
+def mnist_resnet(seed: int = 0) -> nn.Sequential:
+    """A small ResNet for the 28x28 digits: 16, 32 and 64 channels, 78,000 parameters."""
+    torch.manual_seed(seed)
+    return nn.Sequential(
+        nn.Unflatten(1, (1, 28, 28)),
+        nn.Conv2d(1, 16, 3, padding=1, bias=False), nn.BatchNorm2d(16), nn.ReLU(),
+        _Residual(16, 16, 1), _Residual(16, 32, 2), _Residual(32, 64, 2),   # 28, 14, 7 pixels wide
+        nn.AdaptiveAvgPool2d(1), nn.Flatten(), nn.Linear(64, 10))
+
+
 class _Zoo(nn.Module):
     def __init__(self):
         super().__init__()
