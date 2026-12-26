@@ -16,7 +16,7 @@ from host.models.cnn import cnn_zoo, mnist_cnn
 from host.models.gpt import gpt, lm_loss, transformer_zoo
 from host.models.mnist import mnist_mlp
 from host.models.spiral import make_spiral, spiral_loss, spiral_mlp
-from host.models.zoo import ops_zoo
+from host.models.zoo import image_zoo, ops_zoo
 
 LR = 0.1
 OUT = Path(__file__).resolve().parents[1] / "fixtures" / "ir" / "spiral_mlp"
@@ -100,7 +100,7 @@ def _rows(*shape: int, classes: int = 10):
 
 
 # Models from host/models/zoo.py: (model, optimizer, lr, data)
-LAYER_FIXTURES = {"ops_zoo": (ops_zoo, None, 0.1, _rows(16))}
+LAYER_FIXTURES = {"ops_zoo": (ops_zoo, None, 0.1, _rows(16)), "image_zoo": (image_zoo, None, 0.01, _rows(64))}
 
 
 def make_token_fixtures(out_dir: Path, model_fn, optimizer: dict | None, lr: float, batch: int = 4, data=_tokens, loss=lm_loss) -> None:

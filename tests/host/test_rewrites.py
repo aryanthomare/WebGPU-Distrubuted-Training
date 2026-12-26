@@ -1,5 +1,6 @@
 """host/exporter/rewrites.py: operations turned into supported ones at export, each against ordinary PyTorch."""
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -106,6 +107,68 @@ def test_constants_become_const_inputs():
     const = [i for i in res.ir["inputs"] if i["role"] == "const"]
     assert res.ir["version"] == 3 and [i["state_dict"] for i in const] == list(res.consts) == [f"const.{n}" for n in range(len(const))]
     assert sum(torch.equal(v, c) for v in res.consts.values()) == 1  # used twice, sent once
+
+
+IMAGES, CLASSES = torch.randn(3, 4, 7, 7, generator=G), torch.tensor([1, 0, 3])
+
+
+class Between(nn.Module):
+    """A 1x1 convolution, the layer, and a sum per channel with fixed random weights: gradients flow through the layer."""
+
+    def __init__(self, layer, size=None):
+        super().__init__()
+        self.first, self.layer, self.size = nn.Conv2d(4, 4, 1), layer, size
+
+    def forward(self, x):
+        x = self.first(x)
+        y = self.layer(x if self.size is None else x[:, :, :self.size, :self.size])
+        weights = torch.tensor([math.cos(k) for k in range(y[0].numel())]).view(y[0].shape)
+        return (y * weights).flatten(2).sum(2)[:, :4]
+
+
+def flat(layer):  # a 1D layer on (N, 4, 49)
+    return nn.Sequential(nn.Flatten(2), layer)
+
+
+up = lambda **kw: lambda: nn.Upsample(**kw)  # noqa: E731
+LAYERS = {
+    "adaptive pool 7 to 3": (lambda: nn.AdaptiveAvgPool2d(3), None),
+    "adaptive pool 6 to 2": (lambda: nn.AdaptiveAvgPool2d((2, 4)), 6),
+    "adaptive pool 2 to 7": (lambda: nn.AdaptiveAvgPool2d(7), 2),
+    "adaptive pool to the same size": (lambda: nn.AdaptiveAvgPool2d(7), None),
+    "nearest x2": (up(scale_factor=2), None),
+    "nearest x1.7": (up(scale_factor=1.7), None),
+    "nearest to 5": (up(size=(5, 9)), None),
+    "nearest-exact": (up(size=(5, 9), mode="nearest-exact"), None),
+    "bilinear x2": (up(scale_factor=2, mode="bilinear"), None),
+    "bilinear x1.3": (up(scale_factor=1.3, mode="bilinear"), None),
+    "bilinear, corners aligned": (up(size=(4, 12), mode="bilinear", align_corners=True), None),
+    "bicubic": (up(scale_factor=2, mode="bicubic"), None),
+    "transposed convolution": (lambda: nn.ConvTranspose2d(4, 6, 2, 2), None),
+    "transposed, every option": (lambda: nn.ConvTranspose2d(4, 6, 3, (2, 3), (1, 2), (1, 0), groups=2, dilation=(1, 2)), None),
+    "transposed, no bias": (lambda: nn.ConvTranspose2d(4, 4, 3, bias=False), None),
+    "Conv1d": (lambda: flat(nn.Conv1d(4, 6, 5, stride=3, padding=2, dilation=2, groups=2)), None),
+    "ConvTranspose1d": (lambda: flat(nn.ConvTranspose1d(4, 6, 4, stride=2, padding=1, output_padding=1)), None),
+    "1D pooling": (lambda: flat(nn.Sequential(nn.MaxPool1d(3, 2), nn.AvgPool1d(3, 2, 1))), None),
+    "GroupNorm": (lambda: nn.GroupNorm(2, 4), None),
+    "GroupNorm, not affine": (lambda: nn.GroupNorm(4, 4, affine=False), None),
+    "InstanceNorm": (lambda: nn.InstanceNorm2d(4), None),
+    "max pool, ceil": (lambda: nn.MaxPool2d(3, 2, ceil_mode=True), 6),
+    "average pool, ceil": (lambda: nn.AvgPool2d(3, 2, 1, ceil_mode=True), 6),
+}
+
+
+@pytest.mark.parametrize("name", LAYERS)
+def test_image_layer_matches_pytorch(name):
+    make, size = LAYERS[name]
+    assert_step_matches(lambda: Between(make(), size), IMAGES, CLASSES, F.cross_entropy, 2e-5)
+
+
+@pytest.mark.parametrize("n, cats", [(7, 1), (8, 3), (50, 10)])  # a kernel reads at most 7 tensors
+def test_cat_of_many(n, cats):
+    ir = step(lambda h, x: torch.cat([h[:, k % 16:k % 16 + 1] * (k + 1) for k in range(n)], 1)[:, -7:].repeat(1, 3)[:, :16])
+    sizes = [len(node["args"][0]) for node in ir["nodes"] if node["op"] == "aten.cat.default"]
+    assert len([s for s in sizes if s > 1]) <= cats and max(sizes) <= 7
 
 
 def test_other_norms_are_refused():

@@ -178,14 +178,11 @@ test('max pool picks the first of tied maxima and keeps NaN', async () => {
   assert.deepEqual(tie.data, [0]);
 });
 
-test('transposed convolution and pooling ceil_mode are refused', async () => {
+test('a transposed convolution is refused (the exporter rewrites it)', async () => {
   const x = { x: t('float32', [1, 1, 4, 4], new Array(16).fill(1)), w: t('float32', [1, 1, 2, 2], [1, 1, 1, 1]) };
   await assert.rejects(inPage('runSynthetic', 'aten.convolution.default',
     [ref('x'), ref('w'), null, [1, 1], [0, 0], [1, 1], true, [0, 0], 1], { dtype: 'float32', shape: [1, 1, 5, 5] }, x),
   /transposed/);
-  await assert.rejects(inPage('runSynthetic', 'aten.max_pool2d_with_indices.default', [ref('x'), [2, 2], [2, 2], [0, 0], [1, 1], true],
-    [{ name: 'v', dtype: 'float32', shape: [1, 1, 2, 2] }, { name: 'i', dtype: 'int64', shape: [1, 1, 2, 2] }], x),
-  /ceil_mode/);
 });
 
 // the CNN zoo: one graph using every supported CNN building block (docs/assumptions.md, "CNNs")
@@ -362,4 +359,10 @@ test('ops zoo: every op has a kernel and all values match M3', async () => {
   assert.deepEqual(OPS_ZOO.filter((op) => !ops.includes(op)), []);
   assert.deepEqual(ops.filter((op) => !(op in KERNELS)), []);
   assert.ok(await testOps(ops, 'ops_zoo') > 100);
+});
+
+test('image zoo: every op has a kernel and all values match M3', async () => {
+  const ops = await inPage('graphOps', 'image_zoo');
+  assert.deepEqual(ops.filter((op) => !(op in KERNELS)), []);
+  assert.ok(await testOps(ops, 'image_zoo') > 200);
 });

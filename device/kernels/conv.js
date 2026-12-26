@@ -133,9 +133,8 @@ function covering(v, P, K, S, O, lo, hi) {
 
 function maxPool(node, metaOf) {
   checkKwargs(node);
-  const [x, kernelArg, strideArg, paddingArg, dilation, ceilMode] = node.args;
+  const [x, kernelArg, strideArg, paddingArg, dilation] = node.args;
   if (JSON.stringify(pair(dilation, [1, 1])) !== '[1,1]') throw new Error(`${node.name} (${node.op}): dilation is not supported`);
-  if (ceilMode) throw new Error(`${node.name} (${node.op}): ceil_mode is not supported`);
   const p = poolParams(node, metaOf(x.ref), kernelArg, strideArg, paddingArg);
   const [, , OH, OW] = node.outs[0]?.shape ?? node.outs[1].shape;
   // torch: start at the window's first in-range pixel; take a value if it is bigger or NaN (so the last NaN wins)
@@ -165,9 +164,8 @@ function maxPool(node, metaOf) {
 
 function maxPoolBackward(node, metaOf) {
   checkKwargs(node);
-  const [go, x, kernelArg, strideArg, paddingArg, dilation, ceilMode, indices] = node.args;
+  const [go, x, kernelArg, strideArg, paddingArg, dilation, , indices] = node.args;
   if (JSON.stringify(pair(dilation, [1, 1])) !== '[1,1]') throw new Error(`${node.name} (${node.op}): dilation is not supported`);
-  if (ceilMode) throw new Error(`${node.name} (${node.op}): ceil_mode is not supported`);
   const p = poolParams(node, metaOf(x.ref), kernelArg, strideArg, paddingArg);
   const [, , OH, OW] = metaOf(go.ref).shape;
   const refs = [go.ref, indices.ref];
@@ -188,7 +186,8 @@ ${covering('w', p.PW, p.KW, p.SW, OW, 'ow0', 'ow1')}
   return { code: kernel(refs.map(metaOf), node.out, body), refs, numel: node.out.shape.reduce((a, b) => a * b, 1) };
 }
 
-/** WGSL computing `div` (the window's divisor) for output (oh, ow), per torch's avg_pool2d rules (ceil_mode false). */
+/** WGSL computing `div` (the window's divisor) for output (oh, ow), per torch's avg_pool2d rules. With ceil_mode the last window
+ *  may hang over the edge: `he`, `we` stop at the padded edge. */
 function divisor(p, countIncludePad) {
   return `  let hs = i32(oh) * ${p.SH} - ${p.PH};
   let ws = i32(ow) * ${p.SW} - ${p.PW};
@@ -203,8 +202,7 @@ function divisor(p, countIncludePad) {
 }
 
 function avgPoolArgs(node, rest) {
-  const [ceilMode, countIncludePad = true, divisorOverride = null] = rest;
-  if (ceilMode) throw new Error(`${node.name} (${node.op}): ceil_mode is not supported`);
+  const [, countIncludePad = true, divisorOverride = null] = rest;
   if (divisorOverride !== null && divisorOverride !== undefined) throw new Error(`${node.name} (${node.op}): divisor_override is not supported`);
   return countIncludePad;
 }

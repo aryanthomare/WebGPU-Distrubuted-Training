@@ -122,6 +122,100 @@ def _batch_norm(x, weight, bias, running_mean, running_var, training, momentum, 
     return (y, mean, scale) if training else (y, x.new_zeros(0), x.new_zeros(0))
 
 
+def _group_norm(x, weight, bias, n, channels, _size, groups, eps):
+    y, mean, scale = torch.native_layer_norm(x.reshape(n, groups, -1), [x.numel() // (n * groups)], None, None, eps)
+    y, channel = y.reshape(x.shape), [1, channels] + [1] * (x.dim() - 2)
+    if weight is not None:
+        y = y * weight.view(channel)
+    if bias is not None:
+        y = y + bias.view(channel)
+    return y, mean.reshape(n, groups), scale.reshape(n, groups)
+
+
+def _cat(tensors, dim=0):
+    parts = [t for t in tensors if t.shape != (0,)]  # torch lets an empty 1D tensor join anything
+    if len(parts) <= 7:  # a kernel reads at most 7 tensors
+        return NotImplemented
+    return torch.cat([torch.cat(parts[k:k + 7], dim) for k in range(0, len(parts), 7)], dim)
+
+
+def _resize(x, rows, cols):
+    """(..., H, W) -> (..., H', W') with constant matrices: rows (H', H) mixes the rows and cols (W', W) the columns."""
+    lead, w = x.shape[:-2], cols.shape[0]
+    y = (x.reshape(-1, x.shape[-1]) @ cols.t()).view(*lead, x.shape[-2], w).transpose(-1, -2)
+    y = (y.reshape(-1, x.shape[-2]) @ rows.t()).view(*lead, w, rows.shape[0])
+    return y.transpose(-1, -2)
+
+
+def _pool_matrix(size, out):
+    m = torch.zeros(out, size)
+    for k in range(out):  # the window of output k, as torch defines it: floor(k * size / out) to ceil((k + 1) * size / out)
+        start, end = k * size // out, -(-(k + 1) * size // out)
+        m[k, start:end] = 1 / (end - start)
+    return m
+
+
+def _adaptive_pool(x, out):
+    return x.clone() if tuple(out) == tuple(x.shape[-2:]) else _resize(
+        x, *(constant(lambda n=n, o=o: _pool_matrix(n, o)) for n, o in zip(x.shape[-2:], out)))
+
+
+def _adaptive_pool_backward(grad, x):
+    return grad.clone() if grad.shape == x.shape else _resize(
+        grad, *(constant(lambda n=n, o=o: _pool_matrix(n, o).t().contiguous()) for n, o in zip(x.shape[-2:], grad.shape[-2:])))
+
+
+def _upsample(op):
+    """(forward, backward) of an upsampling operation. It mixes rows and columns separately and linearly, so its matrix
+    along one dim is what PyTorch's own `op` makes of unit inputs."""
+    def matrix(size, out, options, scale):
+        units = torch.eye(size).view(1, size, size, 1)  # channel j holds a 1 in row j
+        return op(units, [out, 1], *options, scale, None)[0, :, :, 0].t().contiguous()
+
+    def matrices(size, out, options):
+        *options, scale_h, scale_w = [*options, None, None][:len(op._schema.arguments) - 2]
+        return [(lambda n=n, o=o, s=s: matrix(n, o, options, s)) for n, o, s in zip(size, out, (scale_h, scale_w))]
+
+    def forward(x, out, *options):
+        return _resize(x, *(constant(m) for m in matrices(x.shape[-2:], out, options)))
+
+    def backward(grad, out, size, *options):
+        return _resize(grad, *(constant(lambda m=m: m().t().contiguous()) for m in matrices(size[-2:], out, options)))
+    return forward, backward
+
+
+def _pair(v):
+    return list(v) * 2 if len(v) == 1 else list(v)
+
+
+def _convolution(x, w, bias, stride, padding, dilation, transposed, output_padding, groups):
+    if x.dim() == 3:  # 1D: 2D of height 1
+        return A.convolution.default(x.unsqueeze(2), w.unsqueeze(2), bias, [1, *stride], [0, *padding], [1, *dilation], transposed,
+                                     [0, *output_padding], groups).squeeze(2)
+    if not transposed or x.dim() != 4:
+        return NotImplemented
+    # a transposed convolution is the input gradient of the ordinary one with the same weight
+    s, p, d, extra, channels = _pair(stride), _pair(padding), _pair(dilation), _pair(output_padding), w.shape[1] * groups
+    out = [(x.shape[2 + k] - 1) * s[k] - 2 * p[k] + d[k] * (w.shape[2 + k] - 1) + extra[k] + 1 for k in (0, 1)]
+    y = A.convolution_backward.default(x, x.new_zeros([x.shape[0], channels, *out]), w, None, s, p, d, False, [0, 0], groups,
+                                       [True, False, False])[0]
+    return y if bias is None else y + bias.view(1, -1, 1, 1)
+
+
+def _convolution_backward(grad, x, w, bias_sizes, stride, padding, dilation, transposed, output_padding, groups, mask):
+    if x.dim() == 3:
+        gx, gw, gb = A.convolution_backward.default(
+            grad.unsqueeze(2), x.unsqueeze(2), w.unsqueeze(2), bias_sizes, [1, *stride], [0, *padding], [1, *dilation], transposed,
+            [0, *output_padding], groups, mask)
+        return gx.squeeze(2) if mask[0] else None, gw.squeeze(2) if mask[1] else None, gb
+    if not transposed or x.dim() != 4:
+        return NotImplemented
+    s, p, d = _pair(stride), _pair(padding), _pair(dilation)
+    gx = A.convolution.default(grad, w, None, s, p, d, False, [0, 0], groups) if mask[0] else None
+    gw = A.convolution_backward.default(x, grad, w, None, s, p, d, False, [0, 0], groups, [False, True, False])[1] if mask[1] else None
+    return gx, gw, grad.sum((0, 2, 3)) if mask[2] else None
+
+
 # Functionalized in-place writes call this functional copy, which PyTorch has no derivative for
 _AUTOGRAD = torch.library.Library("aten", "IMPL")
 _AUTOGRAD.impl("copy", _copy, "Autograd")
@@ -134,15 +228,25 @@ REWRITES = {
     A.rsqrt.default: lambda x: x.sqrt().reciprocal(),
     A.isnan.default: lambda x: x.ne(x),
     A.lift_fresh.default: lambda x: x,
+    A.detach.default: lambda x: x,
     A.empty.memory_format: lambda size, dtype=None, **_: torch.zeros(size, dtype=dtype),
     A.copy.default: _copy,
     A.repeat.default: _repeat,
     A.constant_pad_nd.default: _pad,
     A.native_batch_norm.default: _batch_norm,
+    A.native_group_norm.default: _group_norm,
+    A.cat.default: _cat,
+    A._adaptive_avg_pool2d.default: _adaptive_pool,
+    A._adaptive_avg_pool2d_backward.default: _adaptive_pool_backward,
+    A.convolution.default: _convolution,
+    A.convolution_backward.default: _convolution_backward,
     A.index.Tensor: _index,
     A.index_put.default: _index_put,
     A.index_select.default: lambda x, dim, index: _index(x, [None] * (dim % x.dim()) + [index]),
 }
+for _name in ("upsample_nearest2d", "_upsample_nearest_exact2d", "upsample_bilinear2d", "upsample_bicubic2d"):
+    _forward, _backward = _upsample(getattr(A, _name).default)
+    REWRITES |= {getattr(A, _name).default: _forward, getattr(A, f"{_name}_backward").default: _backward}
 
 
 def table() -> dict:
