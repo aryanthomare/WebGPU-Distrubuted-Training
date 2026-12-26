@@ -152,10 +152,9 @@ round fall about F times, and transfers spread out instead of all landing at the
 **Why it was parked:** a change to how averaging works (each group syncs less often), so it needs its own design and
 a quality test; the paper's evidence is at large scale.
 **Status:** design approved 2026-11-17, with devices also training through the transfer and the averaging
-(docs/superpowers/specs/2026-11-17-streaming-diloco-design.md). Stage 1 built 2026-12-25: `mode = "streaming"` on
-simulated devices (`python -m host.experiments.compare <config> --modes streaming`). Stage 2 (protocol 6, the browser
-agent, the LAN) only if the RTX 5080 and the M4 together, streaming, beat the RTX 5080 alone (the bar since
-2026-12-25; docs/assumptions.md, "Streaming DiLoCo").
+(docs/superpowers/specs/2026-11-17-streaming-diloco-design.md). **Built 2026-12-25**, stage 1 (simulated devices) and
+stage 2 (protocol 6, the browser agent, the LAN): with `merge_alpha = 0` the RTX 5080 and the M4 together beat the RTX
+5080 alone on Baby GPT (docs/benchmarks.md, "Streaming DiLoCo on the LAN"). No longer parked.
 
 ### Streaming without a barrier
 **Idea:** in streaming mode, apply each device's group change when it arrives and reply with the current global

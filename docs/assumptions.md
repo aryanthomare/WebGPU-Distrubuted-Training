@@ -475,6 +475,16 @@ When an assumption gets confirmed or overturned, move or edit it here.
     devices needs real ones, stage 2).
   - A job still running `deadline_factor × target_seconds` after its round's start is cut off; the device keeps what
     it trained.
+  - The job after a download is sized from the first job's rate alone, not a line through the probe (the probe holds
+    the graph download and shader compile; on the LAN that line made the M4's second job ~96 s in a 15 s round).
+- **Streaming on real devices, build choices (2026-12-25, plan docs/superpowers/plans/2026-12-25-streaming-diloco-stage2.md):**
+  - A merge is a tensor set fetched by id (`merge.weights_id`); the device acknowledges each one as it applies it
+    (`merged {round, step}`) and the host stamps the time, so `delay_s` needs no device clock.
+  - The device blends on the CPU (reads the group back, writes `α·own + (1−α)·merged`).
+  - Any drop other than a cut-off sends the device a fresh download and probe before its next job.
+  - With network devices the run waits for `min_devices` before its first round, then carries on below it.
+  - The host keeps bulk objects of the last `ceil(deadline_factor) + 1` rounds.
+  - No `prefetch` in streaming mode; `replay` refuses streaming runs.
 - **MNIST data (MNIST MLP step):** the four standard files from PyTorch's mirror (ossci-datasets.s3.amazonaws.com),
   checked by MD5, cached in `data/mnist/` (git-ignored). All 70k images form one dataset and the run's seeded
   `test_fraction` split picks the test part (not the official 60k/10k split). Pixels are float32 in [0, 1], no
