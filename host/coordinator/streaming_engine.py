@@ -11,7 +11,7 @@ from host.coordinator.engine import Coordinator, RunSummary, Work
 from host.coordinator.groups import groups
 from host.coordinator.sizing import chunk_rows, first_round, fit_timing
 from host.coordinator.strategy import Result
-from host.experiments.config import streaming_settings
+from host.experiments.config import SIMULATED_ONLY, streaming_settings
 from host.transfer import start_weights
 
 
@@ -28,7 +28,7 @@ class StreamingCoordinator(Coordinator):
         super().__init__(*a, **kw)
         try:
             if kw.get("wait_for_devices"):
-                raise ValueError('mode = "streaming" runs on simulated devices only for now (python -m host.experiments.compare)')
+                raise ValueError(SIMULATED_ONLY)
             if self.cfg.lr_schedule != "constant":
                 raise ValueError(f"lr_schedule = {self.cfg.lr_schedule!r} needs mode = \"sync\"")
             self.fragments, self.alpha = streaming_settings(self.cfg)

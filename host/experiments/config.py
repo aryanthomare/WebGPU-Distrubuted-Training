@@ -166,6 +166,9 @@ def buffer_size(cfg: RunConfig) -> int:
     return cfg.buffer or cfg.min_devices
 
 
+SIMULATED_ONLY = 'mode = "streaming" runs on simulated devices only for now (python -m host.experiments.compare)'
+
+
 def streaming_settings(cfg: RunConfig) -> tuple[int, float]:
     """Streaming mode's (fragments, merge_alpha), with their defaults."""
     return (2 if cfg.fragments is None else cfg.fragments), (0.5 if cfg.merge_alpha is None else float(cfg.merge_alpha))

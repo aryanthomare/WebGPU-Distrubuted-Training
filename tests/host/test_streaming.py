@@ -510,3 +510,20 @@ def test_join_after_the_last_round_is_issued_ends_cleanly(tmp_path):
     a.newcomer, a.join_after = SimDevice("c", 0.05, 1e-3, wait=True), 0.5  # c joins too late for round 2, the last
     c, s, ev = srun(replace(S, max_rounds=2), [a, sdev("b", 3e-3)], tmp_path)
     assert s.stopped_by == "max_rounds" and s.rounds == 2
+
+
+# ---- Task 6: the real-device tools refuse streaming ----
+def test_real_device_tools_refuse_streaming(tmp_path):
+    from host.experiments.replay import compare, replay
+    from host.serve import serve
+    from scripts.lan_series import variants
+    cfg = replace(S, max_rounds=1)
+    with pytest.raises(ValueError, match="simulated devices only"):
+        asyncio.run(serve(cfg, tmp_path / "runs", port=0, cert_dir=tmp_path / "certs"))
+    assert not (tmp_path / "certs").exists()  # refused before anything is made
+    with pytest.raises(ValueError, match="simulated devices only"):
+        variants(RunConfig(), ["streaming"], 2)
+    run_dir = srun(cfg, [sdev("a"), sdev("b", 3e-3)], tmp_path / "sim")[1].run_dir
+    for fn in (replay, compare):
+        with pytest.raises(ValueError, match="simulated devices only"):
+            fn(run_dir)
