@@ -36,7 +36,7 @@ class NetClient:
         self.stay = stay
 
     def hello(self) -> dict:
-        return {"type": "hello", "role": "device", "protocol": 5, "device_id": self.device_id, "name": self.name,
+        return {"type": "hello", "role": "device", "protocol": 6, "device_id": self.device_id, "name": self.name,
                 "gpu": {"vendor": "python", "architecture": "m3", "description": "reference interpreter",
                         "is_fallback": False},
                 "limits": {"max_buffer_size": 2**31, "max_storage_buffer_binding_size": 2**31},

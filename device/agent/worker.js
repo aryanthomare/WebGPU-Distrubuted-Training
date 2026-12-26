@@ -58,7 +58,7 @@ async function connect() {
   ws = new WebSocket(`wss://${location.host}/ws`);
   ws.onopen = () => {
     post({ type: 'conn', text: 'connected' });
-    ws.send(JSON.stringify({ type: 'hello', role: 'device', protocol: 5, device_id: deviceId, name, cache_bytes: CACHE_BYTES, ...rep }));
+    ws.send(JSON.stringify({ type: 'hello', role: 'device', protocol: 6, device_id: deviceId, name, cache_bytes: CACHE_BYTES, ...rep }));
   };
   ws.onmessage = (e) => {
     let msg;

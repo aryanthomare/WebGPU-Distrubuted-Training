@@ -26,9 +26,10 @@ DASHBOARD_DIR = Path(__file__).resolve().parents[2] / "dashboard"
 BENCH_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "bench"
 DEVICE_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 REFUSALS = {"no_webgpu", "fallback_adapter"}
-PROTOCOL = 5  # 2: job.chunk_ids (chunks in parts), gzip on /obj; 3: shuffled sets, zstd, weights cache, prefetch;
+PROTOCOL = 6  # 2: job.chunk_ids (chunks in parts), gzip on /obj; 3: shuffled sets, zstd, weights cache, prefetch;
 #               4: float16 weights down, change sets up (job.result_kind), error code non_finite;
-#               5: float16 byte planes, job.upload_encoding, gzip uploads (Content-Type: application/gzip)
+#               5: float16 byte planes, job.upload_encoding, gzip uploads (Content-Type: application/gzip);
+#               6: streaming mode (job.stream and job.group, merge, merged, error code no_weights)
 
 
 def strip(event: dict) -> dict:
