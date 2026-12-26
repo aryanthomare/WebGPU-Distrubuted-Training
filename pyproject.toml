@@ -6,7 +6,7 @@ requires-python = ">=3.14"
 dependencies = ["torch==2.13.0", "numpy", "aiohttp", "cryptography", "segno"]  # numpy: torch doesn't pull it in; the encoder needs it
 
 [project.optional-dependencies]
-dev = ["pytest", "pytest-xdist"]  # pip install -e ".[dev]"
+dev = ["pytest", "pytest-xdist", "torchvision"]  # pip install -e ".[dev]"; torchvision: test_coverage.py's models
 
 [build-system]
 requires = ["setuptools>=69"]
