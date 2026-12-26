@@ -1033,3 +1033,16 @@ A stress run (run 20261226-013308: 0.5 s rounds, `fragments = 1`) had 306 of 308
 fix is for: over 159 rounds no variance fell below 0.007 in a checkpoint and the test loss stayed under 3.5 (without the fix, a
 simulated run with slow merges reached 3e15). Accuracy swung between 24% and 95% after round 36: evaluating takes the host
 1.4 s, so rounds closed up to 103 late and merges arrived a median 28 s old.
+
+**Streaming with the evaluation in the background** (same configs, one run each, the same day): a round's merge goes out as
+soon as it is averaged, and rounds that close during an evaluation, but the newest, are not evaluated.
+
+| | Rounds evaluated | Median merge delay | 95% | 98% | 98.5% | 99% |
+|---|---|---|---|---|---|---|
+| 2 s rounds, before | 34 of 34 | 1.66 s | 16 | 24 | 32 | 70 |
+| 2 s rounds, after (run 20261226-020754; 5,548 steps) | 22 of 22 | 0.21 s | 14 | 26 | 34 | 46 |
+| 0.5 s rounds, before | 159 of 159 | 27.7 s | never (220 s) | - | - | - |
+| 0.5 s rounds, after (run 20261226-020900; 7,831 steps) | 60 of 160 | 0.12 s | 14 | 28 | 39 | never (82 s; best 98.98%) |
+
+The 0.5 s rounds now train as steadily as the 2 s ones. The 2 s runs don't show a speed-up: up to 98.5% they are within 2 s of
+each other, and the first crossing of 99% is a matter of luck in a single run. No drops; all checks on join passed.
