@@ -26,9 +26,10 @@ DASHBOARD_DIR = Path(__file__).resolve().parents[2] / "dashboard"
 BENCH_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "bench"
 DEVICE_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 REFUSALS = {"no_webgpu", "fallback_adapter"}
-PROTOCOL = 5  # 2: job.chunk_ids (chunks in parts), gzip on /obj; 3: shuffled sets, zstd, weights cache, prefetch;
+PROTOCOL = 6  # 2: job.chunk_ids (chunks in parts), gzip on /obj; 3: shuffled sets, zstd, weights cache, prefetch;
 #               4: float16 weights down, change sets up (job.result_kind), error code non_finite;
-#               5: float16 byte planes, job.upload_encoding, gzip uploads (Content-Type: application/gzip)
+#               5: float16 byte planes, job.upload_encoding, gzip uploads (Content-Type: application/gzip);
+#               6: streaming mode (job.stream and job.group, merge, merged, error code no_weights)
 
 
 def strip(event: dict) -> dict:
@@ -331,8 +332,10 @@ class Server:
             weights = decode_tensor_set(body)
         except EncodingError as e:
             return reject(422, f"not a valid tensor set: {e}")
-        if not dev.wants_change and (list(weights) != list(ref) or any(
-                weights[k].dtype != ref[k].dtype or weights[k].shape != ref[k].shape for k in ref)):
+        keys = dev.upload_keys  # streaming: only the job's group, in any order (protocol 6)
+        names_ok = list(weights) == list(ref) if keys is None else set(weights) == set(keys)
+        if not dev.wants_change and (not names_ok or any(
+                weights[k].dtype != ref[k].dtype or weights[k].shape != ref[k].shape for k in weights)):
             return reject(422, "tensors do not match the graph's params")  # a change is checked by NetDevice.train
         if any(w.is_floating_point() and not torch.isfinite(w).all() for w in weights.values()):
             return reject(422, "weights contain NaN or infinity")

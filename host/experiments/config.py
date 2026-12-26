@@ -54,6 +54,8 @@ class RunConfig:
     round_tolerance: float = 0.05  # weights, when the whole round fits in the steps: ||gpu - ref|| / ||ref - start||
     mode: str = "sync"  # "sync": rounds; "async": results applied as they arrive, every `buffer` of them
     buffer: int | None = None  # async only: results per host update (default: min_devices)
+    fragments: int | None = None  # streaming only: weight groups, one averaged per round (default 2)
+    merge_alpha: float | None = None  # streaming only: how much of its own weights a device keeps on a merge (0)
     weights: str = "float32"  # "float16": devices download float16 weights and upload their change as float16
     compress_uploads: bool = False  # float16 runs: devices gzip their change uploads (protocol 5)
 
@@ -66,7 +68,7 @@ SECTIONS = {
               "muon_weight_decay"},
     "rounds": {"target_seconds", "deadline_factor", "min_devices", "max_rounds", "target_accuracy", "target_loss", "patience",
                "checkpoint_every", "verify_steps", "verify_every", "quick_checks", "verify_tolerance", "round_tolerance", "mode",
-               "buffer"},
+               "buffer", "fragments", "merge_alpha"},
     "timing_override": {"enabled", "fixed_s", "per_sample_s"},
     "server": {"port"},
     "network": {"weights", "compress_uploads"},
@@ -164,9 +166,30 @@ def buffer_size(cfg: RunConfig) -> int:
     return cfg.buffer or cfg.min_devices
 
 
+NO_REPLAY = 'replay does not support mode = "streaming" (merge steps are not replayed)'
+
+
+def streaming_settings(cfg: RunConfig) -> tuple[int, float]:
+    """Streaming mode's (fragments, merge_alpha), with their defaults."""
+    return (2 if cfg.fragments is None else cfg.fragments), (0.0 if cfg.merge_alpha is None else float(cfg.merge_alpha))
+
+
 def _check_mode(cfg: RunConfig) -> None:
-    if cfg.mode not in ("sync", "async"):
-        raise ValueError(f"unknown mode {cfg.mode!r} (sync or async)")
+    if cfg.mode not in ("sync", "async", "streaming"):
+        raise ValueError(f"unknown mode {cfg.mode!r} (sync, async or streaming)")
+    for key in ("fragments", "merge_alpha"):
+        if getattr(cfg, key) is not None and cfg.mode != "streaming":
+            raise ValueError(f'{key} applies to mode = "streaming" only')
+    if cfg.mode == "streaming":
+        f, a = cfg.fragments, cfg.merge_alpha
+        if f is not None and (type(f) is not int or f < 1):
+            raise ValueError(f"fragments must be an integer >= 1, not {f!r}")
+        if a is not None and (type(a) not in (int, float) or not 0 <= a < 1):
+            raise ValueError(f"merge_alpha must be a number, 0 <= merge_alpha < 1, not {a!r}")
+        if cfg.verify_every:
+            raise ValueError('verify_every needs mode = "sync" or "async" (streaming checks each device when it joins only)')
+        if cfg.quick_checks:
+            raise ValueError('quick_checks needs mode = "sync" or "async" (streaming checks each device when it joins only)')
     if cfg.buffer is not None:
         if cfg.mode != "async":
             raise ValueError("buffer applies to mode = \"async\" only")

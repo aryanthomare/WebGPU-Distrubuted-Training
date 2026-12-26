@@ -460,8 +460,38 @@ When an assumption gets confirmed or overturned, move or edit it here.
   M11, simulated devices training with M3); 3b = networking (protocol.md server, simulated devices over localhost).
 - **Host libraries:** aiohttp for the HTTPS/WebSocket server (3b); run configs in **TOML** (stdlib `tomllib`);
   the self-signed certificate is generated with the `cryptography` package (same on Windows and the Mac).
+- **Streaming DiLoCo, stage 1 (user approved 2026-11-17; goal changed 2026-12-25;** design in
+  docs/superpowers/specs/2026-11-17-streaming-diloco-design.md): `mode = "streaming"`, on simulated devices only.
+  Devices train job after job from their own weights and AdamW state; round r (on a clock of `target_seconds`) averages
+  weight group `r mod F` (`fragments`, default 2) once every device given a job for it has reported (the barrier);
+  each device blends the averaged group in as `α·own + (1 − α)·global` (`merge_alpha`, default 0 since 2026-12-26, user's choice after the LAN runs; was 0.5), optimizer state
+  untouched. Groups: each tensor, in order, to the group with the fewest values so far. Only the join check runs.
+  **The bar for stage 2 (user's choice, 2026-12-25):** the RTX 5080 and the M4 together, streaming, reach validation
+  1.45 on Baby GPT at least 10% sooner in simulated time than the RTX 5080 alone, with a best validation loss no
+  higher (medians of 3 seeds); before, the bar was "at most 10% more rows than sync on both devices".
 
 ## Assumed
+- **Streaming engine, build choices (2026-12-25, plan docs/superpowers/plans/2026-12-25-streaming-diloco-stage1.md):**
+  - Rounds are numbered from 1; round r runs from `T0 + (r − r0 − 1) × target_seconds` to `T0 + (r − r0) ×
+    target_seconds` (`r0`: the round the run starts from).
+  - Every job, a joining device's first included, goes to the earliest round after the device's last whose end is at
+    least half a round away, so a device that falls behind skips rounds. A joining device downloads the model and runs
+    the probe before its first round is chosen; merges of rounds closed after its download are sent to it.
+  - The job after a download is sized from the probe and the first job together (`fit_timing`), as sync rounds do.
+  - Stop ends the run after the next round closes; fewer than `min_devices` ends it with `no_devices` (waiting for
+    devices needs real ones, stage 2).
+  - A job still running `deadline_factor × target_seconds` after its round's start is cut off; the device keeps what
+    it trained.
+  - The job after a download is sized from the first job's rate alone, not a line through the probe (the probe holds
+    the graph download and shader compile; on the LAN that line made the M4's second job ~96 s in a 15 s round).
+- **Streaming on real devices, build choices (2026-12-25, plan docs/superpowers/plans/2026-12-25-streaming-diloco-stage2.md):**
+  - A merge is a tensor set fetched by id (`merge.weights_id`); the device acknowledges each one as it applies it
+    (`merged {round, step}`) and the host stamps the time, so `delay_s` needs no device clock.
+  - The device blends on the CPU (reads the group back, writes `α·own + (1−α)·merged`).
+  - Any drop other than a cut-off sends the device a fresh download and probe before its next job.
+  - With network devices the run waits for `min_devices` before its first round, then carries on below it.
+  - The host keeps bulk objects of the last `ceil(deadline_factor) + 1` rounds.
+  - No `prefetch` in streaming mode; `replay` refuses streaming runs.
 - **Wider PyTorch coverage, choices of the rewrites:** adaptive pooling and upsampling are two matmuls with constant
   matrices; indexing goes through `embedding` and `index_put` on flattened rows; a running variance that rounding or a stale
   change takes below 0 becomes 0; a kept stochastic-depth row is scaled by the model's own 1 / q, though the rate that runs

@@ -34,9 +34,13 @@ class NetClient:
         self.received: list[dict] = []
         self.close_code = None
         self.stay = stay
+        self.state: dict = {}  # optimizer state, kept from the probe through every streaming job
+        self.merges: list[tuple[int, float, dict]] = []  # streaming: (round, alpha, tensors) not applied yet
+        self.hold = False  # streaming: the first job after a probe applies no merge
+        self.applied: list[tuple[int, int]] = []  # (merge round, step) of every merge applied
 
     def hello(self) -> dict:
-        return {"type": "hello", "role": "device", "protocol": 5, "device_id": self.device_id, "name": self.name,
+        return {"type": "hello", "role": "device", "protocol": 6, "device_id": self.device_id, "name": self.name,
                 "gpu": {"vendor": "python", "architecture": "m3", "description": "reference interpreter",
                         "is_fallback": False},
                 "limits": {"max_buffer_size": 2**31, "max_storage_buffer_binding_size": 2**31},
@@ -58,11 +62,15 @@ class NetClient:
                         self.welcome, self.token = msg, msg.get("session_token")
                         self._cached = (None, None)
                         self._held = {}
+                        self.merges = []
                         if not msg.get("accepted"):
                             break
                     elif kind == "prefetch":
                         await self.on_prefetch(msg)
+                    elif kind == "merge":
+                        await self.on_merge(msg)
                     elif kind == "probe":
+                        self.merges = []  # sent before this download: on top of weights it replaces
                         await self.on_probe(msg)
                     elif kind == "job":
                         await self.on_job(msg)
@@ -114,12 +122,60 @@ class NetClient:
         self._probed = msg["round"]
         self.start = {k: v for k, v in weights.items() if any(
             i["role"] == "param" and i["state_dict"] == k for i in self.ir["inputs"])}
-        self.weights, losses = run_chunk(self.ir, weights, batch, msg["hyper"])
+        self.state = {}
+        self.weights, losses = run_chunk(self.ir, weights, batch, msg["hyper"], state=self.state)
+        self.consts = {k: v for k, v in weights.items() if k not in self.start}
+        self.hold = True
         self.probe_rows = next(iter(batch.values())).shape[0]
         await self.ws.send_json({"type": "probe_result", "round": msg["round"], "gpu_ms": 0.0, "loss": losses[0],
                                  **({"matmul": self.matmul} if self.matmul is not None else {})})
 
+    async def on_merge(self, msg: dict) -> None:
+        """Downloaded when it arrives; applied before a later part of a streaming job (this client reads messages
+        one at a time, so never during the job it is training)."""
+        self.merges.append((msg["round"], msg["alpha"], decode_tensor_set(await self.get(msg["weights_id"]))))
+
+    def upload_names(self, msg: dict) -> list[str]:
+        """The params a streaming job uploads (tests override it to misbehave)."""
+        return msg["group"]
+
+    async def on_stream(self, msg: dict) -> None:
+        """A streaming job (protocol 6): from the kept weights and optimizer state, merges applied before each part
+        (none in the first job after a probe), then only the group's params, as weights or as their change since
+        the reference."""
+        if self.weights is None:
+            await self.ws.send_json({"type": "error", "code": "no_weights", "round": msg["round"], "message": "no probe"})
+            return
+        hold, self.hold = self.hold, False
+        losses, rows = [], 0
+        for cid in msg["chunk_ids"]:
+            if not hold:
+                for rnd, alpha, tensors in self.merges:
+                    for k, g in tensors.items():
+                        self.weights[k] = alpha * self.weights[k] + (1 - alpha) * g
+                        self.start[k] = g
+                    self.applied.append((rnd, len(losses)))
+                    await self.ws.send_json({"type": "merged", "round": rnd, "step": len(losses)})
+                self.merges = []
+            part = decode_tensor_set(await self.take(cid))
+            self.weights, part_losses = run_chunk(self.ir, {**self.weights, **self.consts}, part, msg["hyper"],
+                                                  state=self.state)
+            losses += part_losses
+            rows += next(iter(part.values())).shape[0]
+        names = self.upload_names(msg)
+        upload = encode_change({k: self.weights[k] - self.start[k] for k in names}, shuffle=True) \
+            if msg.get("result_kind") == "change" else encode_tensor_set({k: self.weights[k] for k in names})
+        gz = msg.get("upload_encoding") == "gzip"
+        status, body = await self.post_upload(msg["round"], gzip.compress(upload, mtime=0) if gz else upload,
+                                              content_type="application/gzip" if gz else "application/octet-stream")
+        if status != 200:
+            return
+        await self.ws.send_json({"type": "result", "round": msg["round"], "weights_id": body["id"],
+                                 "samples": rows, "losses": losses, "gpu_ms": 0.0})
+
     async def on_job(self, msg: dict) -> None:
+        if msg.get("stream"):
+            return await self.on_stream(msg)
         losses, rows = [], 0
         for cid in msg["chunk_ids"]:                         # the chunk's parts, in order (protocol 2)
             part = decode_tensor_set(await self.take(cid))

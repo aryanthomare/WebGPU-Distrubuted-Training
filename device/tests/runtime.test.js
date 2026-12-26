@@ -134,3 +134,15 @@ test('float16 weights decode exactly; the change after probe + chunk is within r
   assert.match(r.noStart, /float16/);
   assert.match(r.scaled, /scale/);
 });
+
+// streaming (protocol 6): one group read, uploaded or merged
+test('readWeights and readChanges take a list of names; merge blends the named params, refuses bad ones, keeps the optimizer state, and sets the reference', async () => {
+  const r = await inPage('runtimeMergeScenario');
+  assert.deepEqual(r.mismatches, []);
+  assert.deepEqual(r.oneKeys, ['2.weight']);
+  assert.deepEqual(r.changeKeys, ['2.weight']);
+  assert.match(r.unknown, /nope/);
+  assert.match(r.shape, /shape/);
+  assert.ok(r.changeErr < 2e-3, `change vs (now - merged): ${r.changeErr}`);
+  assert.equal(r.stateKept, true);
+});

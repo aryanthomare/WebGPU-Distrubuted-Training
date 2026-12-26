@@ -244,6 +244,10 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
 - [x] Evaluation off the round (2026-12-25): a sync round is evaluated while the next one trains, so a target stops a run
   one round late. `nanogpt-char` on the PC + Mac: 59.9 s rounds before both changes, 34.3 s now (docs/benchmarks.md,
   "Evaluation off the round").
+- [x] Streaming DiLoCo (2026-12-25): `mode = "streaming"`, stage 1 on simulated devices, stage 2 on real ones
+  (protocol 6: streaming jobs, `merge` and `merged`; merges applied between chunk parts). Baby GPT on the PC + Mac,
+  `fragments = 2`, `merge_alpha = 0`: validation 1.45 in ~90 s, where the PC alone never reached it in 10 min
+  (docs/benchmarks.md, "Streaming DiLoCo on the LAN").
 - [x] Wider PyTorch model coverage (2026-12-25; docs/superpowers/specs/2026-12-25-pytorch-coverage-design.md): 57 of the
   62 models, layers and losses in `tests/host/coverage_cases.py` can train (they export and every
   operation has a kernel; not each was run on a GPU), up from 13: BatchNorm, group and instance norm,

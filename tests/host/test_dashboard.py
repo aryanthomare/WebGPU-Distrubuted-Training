@@ -37,7 +37,7 @@ class Dash:
     async def open(self):
         self.http = aiohttp.ClientSession()
         self.ws = await self.http.ws_connect(self.base + "ws")
-        await self.ws.send_json({"type": "hello", "role": "dashboard", "protocol": 5})
+        await self.ws.send_json({"type": "hello", "role": "dashboard", "protocol": 6})
         self.welcome = await self.ws.receive_json()
         self.snapshot = await self.ws.receive_json()
         return self

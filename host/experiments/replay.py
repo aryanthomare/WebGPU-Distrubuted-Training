@@ -10,7 +10,7 @@ from host.coordinator.engine import build_run
 from host.coordinator.strategy import Result, make_strategy
 from host.coordinator.async_engine import staleness_weight
 from host.coordinator.verify import _round, rel_err, round_err
-from host.experiments.config import RunConfig, lr_at
+from host.experiments.config import NO_REPLAY, RunConfig, lr_at
 from host.experiments.runlog import load_optimizer, load_samples
 from host.transfer import sim_change, start_weights as f16_start
 
@@ -108,6 +108,8 @@ def replay(run_dir: Path, upto: int | None = None, start_round: int = 0,
     """Replay rounds start_round+1 .. upto (default: all) from start_weights (default: the run's initial weights)
     and start_state, the server optimizer's (tensors, steps) at that point (default: fresh)."""
     cfg = _config(run_dir)
+    if cfg.mode == "streaming":
+        raise ValueError(NO_REPLAY)
     if cfg.mode == "async":
         assert start_round == 0 and start_weights is None and start_state is None, "async: use replay_async"
         return replay_async(run_dir, upto)
@@ -166,6 +168,8 @@ def compare(run_dir: Path) -> dict:
     steps = lambda r: json.loads(ckpts[r].with_suffix(".json").read_text(encoding="utf-8")).get("server_steps", 0)
     opt_state = lambda r: (load_optimizer(run_dir, r), steps(r))
     last = max(ckpts)
+    if _config(run_dir).mode == "streaming":
+        raise ValueError(NO_REPLAY)
     if _config(run_dir).mode == "async":
         return _compare_async(run_dir, ckpts, load, opt_state)
     per_round = {}

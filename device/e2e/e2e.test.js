@@ -268,6 +268,31 @@ test('two Chrome clients train the spiral with float16 weights down and float16 
   assert.ok(Math.max(...Object.values(rep.per_round)) <= 0.05, `per-round error ${JSON.stringify(rep.per_round)}`);
 });
 
+test('two Chrome clients stream the spiral (protocol 6): float16 changes of one group a round, merges mid-job', { timeout: 300_000 }, async () => {
+  const h = await startHost(['--once'], 'configs/spiral-e2e-stream.toml');
+  await openPage(h, '', 'device 0');
+  await openPage(h, '', 'device 1');
+  assert.equal(await hostExit(h, 240_000), 0, h.out);
+  const [, ev] = runEvents(h);
+  assert.equal(ev.find((e) => e.event === 'run_end').stopped_by, 'max_rounds');
+  assert.deepEqual(ev.filter((e) => e.event === 'dropped'), []);
+  assert.deepEqual(ev.filter((e) => e.event === 'upload_rejected'), []);
+  const results = ev.filter((e) => e.event === 'result');
+  assert.ok(results.length > 0 && results.every((e) => e.group === e.round % 2), JSON.stringify(results.map((e) => [e.round, e.group])));
+  const devices = [...new Set(results.map((e) => e.device))];
+  assert.equal(devices.length, 2);
+  const merges = ev.filter((e) => e.event === 'merge');
+  console.log(`streaming merges (device, round, step, delay s): ${JSON.stringify(merges.map((e) => [e.device.slice(0, 6), e.round, e.step, e.delay_s]))}`);
+  for (const d of devices) assert.ok(merges.some((e) => e.device === d), `no merge applied by ${d}`);
+  const full = readFileSync(join(ROOT, 'fixtures/transfer/spiral_change.wgts')).length; // every param's change
+  const uploads = ev.filter((e) => e.event === 'uploaded');
+  assert.ok(uploads.length > 0 && uploads.every((e) => e.bytes < 0.7 * full), `full ${full}: ${JSON.stringify(uploads.map((e) => e.bytes))}`);
+  const verifies = ev.filter((e) => e.event === 'verify');
+  assert.ok(verifies.length === 2 && verifies.every((e) => e.ok), `verify: ${JSON.stringify(verifies)}`);
+  const evals = ev.filter((e) => e.event === 'eval');
+  assert.ok(evals.at(-1).loss < evals[0].loss, `loss ${evals[0].loss} -> ${evals.at(-1).loss}`);
+});
+
 test('a Chrome client trains a ResNet: BatchNorm statistics go up, are averaged and match M3', { timeout: 300_000 }, async () => {
   const h = await startHost(['--once'], 'configs/resnet-e2e.toml');
   await openPage(h, '', 'device 0');

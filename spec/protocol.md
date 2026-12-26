@@ -1,6 +1,6 @@
 # Protocol spec
 
-**Status:** draft v0 (protocol 4). **Host side:** M7 Coordinator (Python). **Device side:** M8 Device agent (JS).
+**Status:** draft v0 (protocol 6). **Host side:** M7 Coordinator (Python). **Device side:** M8 Device agent (JS).
 **Also used by:** M9 Dashboard. Tensor bytes: [encoding.md](encoding.md). Graph: [ir.md](ir.md).
 
 ## New choices this draft makes (review these)
@@ -50,7 +50,7 @@ without a version change. Unknown `type` values are logged and ignored.
 ### Joining
 **`hello`** (device → host, first message)
 ```json
-{"type": "hello", "role": "device", "protocol": 5,
+{"type": "hello", "role": "device", "protocol": 6,
  "device_id": "3f2c…", "name": "MacBook",
  "gpu": {"vendor": "apple", "architecture": "metal-3", "description": "Apple M2", "is_fallback": false},
  "limits": {"max_buffer_size": 4294967296, "max_storage_buffer_binding_size": 4294967292},
@@ -66,7 +66,7 @@ else `navigator.deviceMemory` / 8, else 256 MB.
 
 **`welcome`** (host → device)
 ```json
-{"type": "welcome", "protocol": 5, "accepted": true, "session_token": "9b1e…", "run": {"name": "spiral-01", "state": "waiting"}}
+{"type": "welcome", "protocol": 6, "accepted": true, "session_token": "9b1e…", "run": {"name": "spiral-01", "state": "waiting"}}
 ```
 On refusal: `"accepted": false, "reason": "no_webgpu" | "fallback_adapter" | "protocol_version"`, and the host closes the socket.
 
@@ -154,6 +154,7 @@ host's byte counts (`sent` events) would then be low.
 | `hash_mismatch` | a download failed its hash check twice | drop the device from this round; its chunk returns to the pool |
 | `gpu_error` | the GPU device was lost or out of memory | drop it from this round; it may rejoin |
 | `limit_exceeded` | an object is too big for this device's GPU limits, or the page ran out of memory (see below) | drop it from this round; logged (the host should never cause this) |
+| `no_weights` (protocol 6) | a streaming `job` arrived and the device has nothing to stream from (no probe since its last error) | drop it from this round; the host sends it a `probe` before its next job |
 | `non_finite` (protocol 4) | after training, a weight or the change is NaN or infinity, or the change cannot be put in float16 (a value above 65,504 after scaling) | drop it from this round; its chunk returns to the pool; logged. It does not upload |
 
 ### Run state
@@ -191,6 +192,42 @@ belongs to the job it is running. A `welcome` empties it. If the host never star
 run ended) nothing more is sent.
 
 The run log's events (`job_start`, `apply`, ...) are not part of the protocol.
+
+## Streaming mode (protocol 6)
+A run config with `mode = "streaming"` (docs/superpowers/specs/2026-11-17-streaming-diloco-design.md): each device
+trains job after job from its own weights and optimizer state, round `r` averages one group of the model's params
+(`r mod F`), and the host sends that group back to every device as a `merge`, which the device blends in while it
+keeps training.
+- A device's first job in a connection, in a run, or after it was dropped starts with a `probe`, as in sync mode (the
+  download: weights, probe batch, one step).
+- **`job`** in a streaming run adds `"stream": true` and `"group"`, the state_dict names of the params to upload:
+  ```json
+  {"type": "job", "round": 12, "chunk_ids": ["f9…"], "steps": 40, "hyper": {"lr": 0.001}, "stream": true,
+   "group": ["wte.weight", "h.0.attn.c_attn.weight"], "result_kind": "change"}
+  ```
+  The device trains from its current weights and optimizer state (its last probe's, plus every job and merge since),
+  with no probe for this round; `round` is the round that averages the group and need not be its probe's. It uploads
+  only the group's params: their weights (a float32 run), or with `result_kind: "change"` their change since its
+  **reference** for each tensor (the values it was last sent for it, by the probe or by a merge). Encoding, gzip,
+  `result` and the upload responses are as in a sync job; a float32 streaming upload must hold exactly the group's
+  params, else `422`.
+- **`merge`** (host → device):
+  ```json
+  {"type": "merge", "round": 11, "weights_id": "c4…", "alpha": 0.5}
+  ```
+  `weights_id` is a tensor set of one group's params, encoded as a probe's weights (a float16 run: float16 where
+  exact). The device downloads it at once and, before the next chunk part of a streaming job, sets each of its tensors
+  to `alpha × own + (1 − alpha) × merged` and makes the merged values that tensor's reference. Optimizer state is not
+  touched. Merges are applied in the order they arrive. Merges that arrive before the first job after a probe has
+  ended wait until it ends (that job is checked against M3). A `probe` or `welcome` discards the merges that arrived
+  before it.
+- **`merged`** (device → host), sent as each merge is applied: `{"type": "merged", "round": 11, "step": 120}`;
+  `step` is the steps of the running job trained before it. The host logs the delay from the round's last upload.
+- A merge download that fails twice is reported as `error` `hash_mismatch` with the running job's round, and the
+  device takes no streaming job until its next probe (its reference no longer matches the host's).
+- **Cut-off:** a streaming job still running `deadline_factor × target_seconds` after its round's start is no longer
+  wanted: its upload gets `409`. The device keeps its weights and takes the next job.
+- `run_state.round` carries the number of rounds closed.
 
 ## Upload responses
 | Status | When |
@@ -274,7 +311,7 @@ bad uploads (401 / 409 / 413 / 422); a hash mismatch; `unsupported_ops`; the das
 M8 is tested against a stub host that replays recorded messages.
 
 ## Versioning
-`protocol` in `hello`/`welcome` is 5. It changes only when an existing message's meaning changes. Adding fields or
+`protocol` in `hello`/`welcome` is 6. It changes only when an existing message's meaning changes. Adding fields or
 new message types doesn't change it (unknown ones are ignored). Version 2: `job` carries `chunk_ids` (the chunk in
 parts) instead of `chunk_id`, and `/obj` may be gzip-encoded. The host refuses a device on another version
 (`protocol_version`). Version 3: tensor sets from the host may be byte-shuffled, `/obj` may be zstd-encoded, `hello`
@@ -285,3 +322,5 @@ Version 4: a `probe`'s weights set may hold float16 tensors (a float16 run), the
 Version 5: float16 tensors in a float16 run's sets travel as 2 byte planes (`"shuffle": 2`, [encoding.md](encoding.md)),
 which a version-4 page cannot decode; the `job` may carry `upload_encoding: "gzip"`, and uploads may be gzip
 (`Content-Type: application/gzip`). Float32 runs differ from version 4 only in the number.
+Version 6: streaming mode's `job` fields (`stream`, `group`), `merge`, `merged` and the error `no_weights`. Sync and
+async runs differ from version 5 only in the number.
