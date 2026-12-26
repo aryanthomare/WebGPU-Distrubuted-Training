@@ -980,6 +980,18 @@ What it shows:
 - **The paper's `merge_alpha = 0.5` is slow here** (1.45 only at ~600 s): each device keeps half its own weights at
   every merge, so the two copies never line up again. Probable reason, not tested: in the paper a group syncs every
   ~100 steps; here every 30 s, ~16,000 RTX steps, so the copies drift much further apart in between.
+- **`merge_alpha` from 0 to 0.5** (`fragments=2`, one run each above 0, 5 min, 2026-12-26; `runs/lan-baby/stream-alpha/`):
+
+  | `merge_alpha` | 1.50 / 1.47 / 1.45 reached after | Best validation (time) | Test loss at best |
+  |---|---|---|---|
+  | 0 (2 runs) | **61 / 76 / 91 s** | 1.417 (256-286 s) | 1.546 / 1.553 |
+  | 0.1 | 76 / 91 / 91 s | 1.414 (316 s) | 1.555 |
+  | 0.25 | 121 / 136 / 151 s | 1.413 (226 s) | 1.548 |
+  | 0.5 (10 min) | 421 / 556 / 601 s | 1.439 (616 s) | 1.567 |
+
+  The higher the value, the later each loss is reached; the 5-minute bests (1.413-1.417) are too close to call. The
+  RTX did ~7,500-7,750 steps a job in the 0.1 and 0.25 runs against ~8,500 in the others (probably warmer), which
+  slows them a little. 0 or 0.1 is the setting to use; 0 gets there first.
 - Devices never wait: 5 ms between jobs, against sync's 0.5 s a round; uploads are half of sync's (one group a round).
 - The first LAN attempt found a sizing bug: the job after a download was sized from a line through the probe (which
   holds the shader compile), so the M4's second job was ~96 s in a 15 s round; it was cut off and its later parts were
