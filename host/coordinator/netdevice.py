@@ -1,5 +1,6 @@
-"""A browser connected over the network, behind the same probe()/train() interface as SimDevice.
-Speaks spec/protocol.md: probe -> probe_result, job -> (upload) -> result. Times are host wall time."""
+"""A browser connected over the network, behind the same probe()/train() interface as SimDevice (and its
+streaming calls, stream() and merge()). Speaks spec/protocol.md: probe -> probe_result, job -> (upload) -> result;
+streaming mode adds merge and merged (protocol 6). Times are host wall time."""
 import asyncio
 import math
 import secrets
@@ -97,6 +98,11 @@ class NetDevice:
         self._cached_wid: str | None = None  # the weights this connection's device holds, by the shared rule
         self.accepts_zstd = False  # from the WebSocket handshake's Accept-Encoding (server.py)
         self._graph_sent = False  # the device keeps its compiled graph across runs: its size counts once per connection
+        self._half = False  # the latest probe sent float16 weights: merges are encoded the same way
+        self.upload_keys: list[str] | None = None  # streaming: the group a pending job uploads (server.py checks it)
+        self._streams = 0  # streaming jobs since the latest probe
+        self._merges: list[dict] = []  # merged replies since the pending job was sent: {round, step, t}
+        self._merge_send: asyncio.Task | None = None  # the latest merge send: the next one waits for it
 
     @property
     def alive(self) -> bool:
@@ -121,7 +127,7 @@ class NetDevice:
                     half: bool = False) -> ProbeResult:
         self._uploads.clear()
         self._probed = rnd  # a prefetch for this job that lands from now on is not sent
-        self._start = weights
+        self._start, self._half, self._streams = weights, half, 0
         self._params = [i["state_dict"] for i in ir.get("inputs", []) if i["role"] == "param"]
         w = await encoded_weights(weights, half)
         wid = await self.store.put_async(w, rnd)
@@ -186,15 +192,68 @@ class NetDevice:
         return TrainResult(weights=weights, losses=[float(v) for v in losses], samples=self._probe_rows + rows,
                            seconds=seconds, gpu_ms=_gpu_ms(reply), change=delta)
 
-    def _checked_change(self, upload: dict, all_f16: bool) -> dict:
-        """The uploaded change set if it is float16 and has exactly the params this device was sent, each of its
-        shape; else DeviceDropped (the device is out of the round, the run goes on)."""
-        start = self._start
+    def _checked_change(self, upload: dict, all_f16: bool, keys: list[str] | None = None) -> dict:
+        """The uploaded change set if it is float16 and has exactly the params asked for (all of the graph's, or a
+        streaming job's group), each of its shape; else DeviceDropped (the device is out of the round, the run goes
+        on)."""
+        start, keys = self._start, self._params if keys is None else keys
         if not all_f16:
             raise DeviceDropped(f"{self.device_id}: a change upload must be float16")
-        if set(upload) != set(self._params) or any(upload[k].shape != start[k].shape for k in self._params):
-            raise DeviceDropped(f"{self.device_id}: change upload does not match the graph's params")
-        return {k: upload[k] for k in self._params}
+        if set(upload) != set(keys) or any(upload[k].shape != start[k].shape for k in keys):
+            raise DeviceDropped(f"{self.device_id}: change upload does not match the params asked for")
+        return {k: upload[k] for k in keys}
+
+    # ---- streaming mode (spec/protocol.md, "Streaming mode (protocol 6)") ----
+    async def stream(self, rnd: int, chunk: dict, hyper: dict, group: list[str], change: bool = False,
+                     compress: bool = False) -> TrainResult:
+        """One streaming job: the device trains from its own weights and optimizer state and uploads only the
+        group (weights, or with `change` their change since its reference). merges: the merged replies that came
+        while it ran, each stamped with the host's clock."""
+        encoded = [encode_tensor_set(p, shuffle=True) for p in split_chunk(chunk, self._probe_rows)]
+        cids, sizes = [await self.store.put_async(p, rnd) for p in encoded], list(map(len, encoded))
+        rows, steps = _rows(chunk), _rows(chunk) // self._probe_rows
+        self._sent(rnd, "job", {"chunk": sum(sizes)}, cids, chunk_parts=len(cids))
+        self.wants_change, self.upload_keys, self._merges = change, list(group), []
+        try:
+            reply, seconds = await self._exchange("result", rnd, {
+                "type": "job", "round": rnd, "chunk_ids": cids, "steps": steps, "hyper": hyper, "stream": True,
+                "group": list(group), **({"result_kind": "change"} if change else {}),
+                **({"upload_encoding": "gzip"} if change and compress else {})})
+        finally:
+            self.upload_keys = None
+        wid = reply.get("weights_id")
+        upload = self._uploads.pop(wid, None) if isinstance(wid, str) else None
+        if upload is None:
+            raise DeviceDropped(f"{self.device_id}: result names no upload of this device in round {rnd}")
+        delta = self._checked_change(*upload, keys=list(group)) if change else None
+        losses = reply.get("losses")
+        if not isinstance(losses, list) or len(losses) != steps or not all(_number(v) for v in losses):
+            raise DeviceDropped(f"{self.device_id}: result needs {steps} finite losses")
+        first, self._streams = self._streams == 0, self._streams + 1
+        merges, self._merges = self._merges, []
+        return TrainResult(weights={} if change else {k: upload[0][k] for k in group}, losses=[float(v) for v in losses],
+                           samples=rows + (self._probe_rows if first else 0), seconds=seconds,
+                           gpu_ms=_gpu_ms(reply), change=delta, merges=merges)
+
+    def merge(self, rnd: int, tensors: dict, alpha: float) -> asyncio.Task | None:
+        """Send round rnd's averaged group (not awaited: a slow delivery holds up nothing). Sends go out in order.
+        None if the device is gone; else the send's task, which the engine cancels when the run ends."""
+        if not self.alive:
+            return None
+        prev = self._merge_send
+        self._merge_send = asyncio.ensure_future(self._send_merge(prev, rnd, tensors, alpha))
+        return self._merge_send
+
+    async def _send_merge(self, prev: asyncio.Task | None, rnd: int, tensors: dict, alpha: float) -> None:
+        if prev is not None:
+            await asyncio.gather(prev, return_exceptions=True)
+        w = await encoded_weights(tensors, self._half)
+        wid = await self.store.put_async(w, rnd)
+        self._sent(rnd, "merge", {"weights": len(w)}, [wid])
+        try:
+            await self.ws.send_json({"type": "merge", "round": rnd, "weights_id": wid, "alpha": alpha})
+        except (ConnectionError, RuntimeError):
+            pass  # gone: its next job fails
 
     async def prefetch(self, rnd: int, batch: dict, chunk: dict) -> None:
         """Tell the device its next job's data (protocol.md, `prefetch`): it downloads the probe batch and the
@@ -235,6 +294,12 @@ class NetDevice:
                            code=str(code)[:64], message=str(msg.get("message"))[:500])
             if rnd is None or rnd == self._round:
                 self._fail(f"{self.device_id}: error {code}")
+        elif kind == "merged":
+            step = msg.get("step")
+            if type(rnd) is int and type(step) is int and rnd >= 0 and step >= 0:
+                self._merges.append({"round": rnd, "step": step, "t": asyncio.get_running_loop().time()})
+            else:
+                self.log.event("bad_message", device=self.device_id, type="merged")
         elif kind in ("probe_result", "result"):
             if self._fut is not None and not self._fut.done() and kind == self._expect and rnd == self._round:
                 self._fut.set_result(msg)

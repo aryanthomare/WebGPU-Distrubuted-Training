@@ -21,7 +21,8 @@ export class Agent {
    * @param getObject (id) => Promise<Uint8Array>       raw GET /obj/<id>
    * @param upload (round, bytes, { contentType }) => Promise<string>  POST /upload/<round>, returns the weights ID
    * @param loadRuntime (ir) => Promise<Runtime>        M5 runtime: setWeights (async: GPU out of memory rejects with a
-   *                                                    RangeError), runChunk, readWeights, readChanges, destroy
+   *                                                    RangeError), runChunk, readWeights(names), readChanges(names),
+   *                                                    merge(tensors, alpha), destroy
    * @param status (obj) => void                        progress for the page
    * @param cacheBytes number                           the cache_bytes this device reported in hello
    */
@@ -33,6 +34,36 @@ export class Agent {
     this.ir = null;
     this.runtime = null;
     this.probedRound = null; // the round whose probe succeeded; only its job is run
+    // streaming (protocol 6): the weights and optimizer state of the last probe, kept across jobs
+    this.streamFrom = false; // true from a probe that succeeded until an error or a new connection
+    this.firstJob = false; // the first job after a probe: applies no merge (checked against M3), counts the probe's rows
+    this.merges = []; // { round, alpha, promise }: arrived, not applied yet; downloads start as they arrive
+  }
+
+  /**
+   * Called for every host message as it arrives. `prefetch` and `merge` are handled at once (returns true: not queued
+   * behind the training job); a `probe` or `welcome` discards the merges that arrived before it (returns false).
+   */
+  arrived(msg) {
+    if (msg.type === 'prefetch') this.prefetch(msg);
+    else if (msg.type === 'merge') {
+      const promise = this.fetchVerified(msg.weights_id);
+      promise.catch(() => {}); // awaited, and reported, when it is applied
+      this.merges.push({ round: msg.round, alpha: msg.alpha, promise });
+    } else {
+      if (msg.type === 'probe' || msg.type === 'welcome') this.merges = [];
+      return false;
+    }
+    return true;
+  }
+
+  /** Apply the merges that have arrived, in order, and acknowledge each with the steps trained so far. */
+  async #applyMerges(step) {
+    while (this.merges.length) {
+      const m = this.merges.shift();
+      await this.runtime.merge(decodeTensorSet(await m.promise), m.alpha);
+      this.send({ type: 'merged', round: m.round, step });
+    }
   }
 
   /** Download an object and check its SHA-256; a failed download or hash check is retried once. */
@@ -93,7 +124,7 @@ export class Agent {
         }
       } else if (msg.type === 'job') await this.#job(msg);
       else if (msg.type === 'welcome' || msg.type === 'run_state') {
-        if (msg.type === 'welcome') this.#forget(); // a new connection: the host counts on nothing being held
+        if (msg.type === 'welcome') { this.#forget(); this.streamFrom = false; } // a new connection: the host counts on nothing being held
         this.status(msg);
       }
     } catch (e) {
@@ -103,6 +134,7 @@ export class Agent {
 
   async #probe(msg) {
     this.probedRound = null;
+    this.streamFrom = false;
     if (msg.graph_id !== this.graphId || !this.runtime) {
       this.#dropRuntime();
       this.ir = JSON.parse(new TextDecoder().decode(await this.fetchVerified(msg.graph_id)));
@@ -121,6 +153,7 @@ export class Agent {
     await this.runtime.setWeights(weights);
     const { losses, gpuMs } = await this.runtime.runChunk(batch, msg.hyper);
     this.probedRound = msg.round;
+    this.streamFrom = this.firstJob = true;
     const c = this.runtime.matmulChoice; // the kernel it runs (spec/protocol.md, probe_result.matmul)
     const matmul = c && { kernel: c.kernel, tiled_ms: c.ms?.tiled ?? null, reg8_ms: c.ms?.reg8 ?? null, remembered: Boolean(c.remembered) };
     this.send({ type: 'probe_result', round: msg.round, gpu_ms: gpuMs, loss: losses[0], ...(matmul && { matmul }) });
@@ -128,7 +161,11 @@ export class Agent {
   }
 
   async #job(msg) {
-    if (msg.round !== this.probedRound) return; // stale, or its probe failed: the host has dropped us this round
+    if (msg.stream) {
+      // a streaming job needs no probe of its own, only weights to go on from
+      if (!this.streamFrom) throw Object.assign(new Error('no weights to stream from (no probe since the last error)'), { code: 'no_weights' });
+    } else if (msg.round !== this.probedRound) return; // stale, or its probe failed: the host has dropped us this round
+    const first = this.firstJob, group = msg.stream ? msg.group : undefined;
     // the chunk comes in parts (protocol 2): fetch the next part while the GPU trains the current one
     const ids = msg.chunk_ids, losses = [];
     // marked handled at once: a prefetch can fail while the current part trains (awaiting it still throws)
@@ -137,6 +174,7 @@ export class Agent {
     for (let i = 0; i < ids.length; i++) {
       const bytes = await next;
       if (i + 1 < ids.length) next = prefetch(ids[i + 1]);
+      if (msg.stream && !first) await this.#applyMerges(losses.length);
       const r = await this.runtime.runChunk(decodeTensorSet(bytes), msg.hyper);
       losses.push(...r.losses);
       steps += r.steps;
@@ -144,10 +182,11 @@ export class Agent {
     }
     // a float16 run (protocol 4) uploads the change since the probe's weights; read outside the upload's try, so a
     // non-finite change is reported (code non_finite, the runtime kept) instead of looking like a refused upload
-    const changes = msg.result_kind === 'change' ? await this.runtime.readChanges() : null;
+    this.firstJob = false; // ended: from here merges apply
+    const changes = msg.result_kind === 'change' ? await this.runtime.readChanges(group) : null;
     let weightsId;
     try {
-      const set = encodeTensorSet(changes ?? await this.runtime.readWeights());
+      const set = encodeTensorSet(changes ?? await this.runtime.readWeights(group));
       // protocol 5: gzipped when the job asks; any other value (unknown to this page) goes up as it is
       weightsId = msg.upload_encoding === 'gzip'
         ? await this.upload(msg.round, await gzip(set), { contentType: 'application/gzip' })
@@ -158,7 +197,7 @@ export class Agent {
       return;
     }
     const b = this.ir.batch_size;
-    this.send({ type: 'result', round: msg.round, weights_id: weightsId, samples: b + steps * b, losses, gpu_ms: gpuMs });
+    this.send({ type: 'result', round: msg.round, weights_id: weightsId, samples: (first ? b : 0) + steps * b, losses, gpu_ms: gpuMs });
     this.status({ type: 'job', round: msg.round, steps, gpu_ms: gpuMs, loss: losses.at(-1) });
   }
 
@@ -180,6 +219,8 @@ export class Agent {
     if (code === 'unsupported_ops') err.detail = { ops: message.replace(/^unsupported ops:\s*/, '').split(/,\s*/) };
     if (code === 'gpu_error') this.#dropRuntime(); // next probe starts from a fresh GPU device and runtime
     this.probedRound = null;
+    this.streamFrom = false; // the host re-sends a probe: until then a streaming job is answered no_weights
+    this.merges = [];
     this.send(err);
     this.status(err);
   }

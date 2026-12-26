@@ -276,15 +276,16 @@ def test_protocol_2_is_refused(tmp_path):
         return reply
 
     reply = asyncio.run(main())
-    assert (reply["accepted"], reply["reason"], reply["protocol"]) == (False, "protocol_version", 5)
+    assert (reply["accepted"], reply["reason"], reply["protocol"]) == (False, "protocol_version", 6)
 
 
-def test_protocol_3_page_is_refused(tmp_path):     # Review Focus 2: a page cached from before float16 transfers
+@pytest.mark.parametrize("old", [3, 5])  # 3: a page cached from before float16 transfers; 5: before streaming
+def test_old_pages_are_refused(tmp_path, old):
     async def main():
         c, server, base = await start(CFG, tmp_path)
         async with aiohttp.ClientSession() as http:
             async with http.ws_connect(base + "ws") as ws:
-                await ws.send_json(NetClient(base, "dev-x").hello() | {"protocol": 3})
+                await ws.send_json(NetClient(base, "dev-x").hello() | {"protocol": old})
                 reply = await ws.receive_json()
         c.stop()
         await c.run_async()
@@ -292,7 +293,7 @@ def test_protocol_3_page_is_refused(tmp_path):     # Review Focus 2: a page cach
         return reply
 
     reply = asyncio.run(main())
-    assert (reply["accepted"], reply["reason"], reply["protocol"]) == (False, "protocol_version", 5)
+    assert (reply["accepted"], reply["reason"], reply["protocol"]) == (False, "protocol_version", 6)
 
 
 ASYNC = replace(NET, mode="async", buffer=2, max_rounds=6, min_devices=2, checkpoint_every=1)

@@ -124,6 +124,21 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 - The comparison profiles' Intel speed and fixed costs are assumed; LAN runs of `configs/*-async.toml` against
   their sync configs are the next measurement.
 
+**Streaming mode (M7)**
+- **The global model lags the devices** by up to F rounds: each evaluation mixes groups averaged at different times
+  (Baby GPT, F = 2, simulated: validation 3.37 after round 2, when group 1 held only the first second's training).
+- A resumed streaming run loses each device's weights and optimizer state (checkpoints hold the global model), and
+  only the join check runs (a device's later jobs start from weights the host doesn't know).
+- **`merge_alpha` 0 is the default since 2026-12-26** (the paper's 0.5 reached 1.45 only at ~600 s on Baby GPT, PC +
+  Mac, against ~90 s; docs/benchmarks.md). Open: untested on other models, and 0 against 0.1 rests on one run.
+- `fragments = 4` was worse still on Baby GPT (validation 1.80-1.88 after 5 min, `merge_alpha` 0.5; stopped there).
+- The blend runs on the CPU (~21 MB a round for nanogpt-char); a GPU kernel if merges show up in step timings.
+- No prefetch in streaming mode: a job's first part downloads when the job starts.
+- At a New run, a device still training the last run's streaming job fails its next part (pruned) and logs a
+  `hash_mismatch` in the new run's log; the new probe follows. A `run_state` "ended" could stop the job instead.
+- A job cut off by the host keeps running on the device; if it outlives the kept rounds its next part is gone
+  (`hash_mismatch`, a fresh download).
+
 ## Risks
 - `make_fx` / core ATen decomposition APIs aren't fully stable, so the graph can change between torch versions.
 - Browser GPU limits (buffer size, workgroup limits) vary by device and may cap model and chunk size.

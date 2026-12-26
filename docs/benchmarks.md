@@ -924,3 +924,76 @@ What it shows:
 - **The model trains as well as expected:** the validation and test halves of the last 10% of the text average 1.467 and
   1.460, next to nanoGPT's 1.47 on that 10%.
 - **It overfits after round 12-13** in both, even with dropout 0.2: this text limits quality, not computing power.
+
+## Does the Mac help the RTX? Baby GPT, sync, at equal time (2026-12-25)
+
+`configs/nanogpt-baby-lan.toml` (sync, fedavg, 15 s rounds, float16 transfers), `scripts/lan_series` with
+`--variants sync --repeat 2 --seconds 600`: two 10-minute runs with the PC's RTX 5080 alone (`--devices 1`), then two
+with the RTX and the Mac M4 (`--devices 2`). Host on the PC, both on the same Wi-Fi; the Mac's headless Chrome, started
+over SSH, could not open the LAN address (macOS's local-network permission, probably), so it joined through Tailscale,
+which ran direct over the LAN (9 ms). Runs: `runs/lan-baby/`. No drops; every join check passed.
+
+| | RTX + M4 (2 runs) | RTX alone (2 runs) |
+|---|---|---|
+| Steps per round | ~9,400 + ~2,500 | ~8,300-9,200 |
+| Validation loss 1.50 reached after | **43 / 50 s** | 71 / 65 s |
+| ... 1.47 | **59 / 82 s** | 411 / 250 s |
+| ... 1.45 | **105 / 114 s** | not in 600 s |
+| Best validation loss | **1.421 / 1.421** | 1.458 / 1.453 |
+| Test loss at that round | **1.568 / 1.571** | 1.603 / 1.596 |
+
+What it shows:
+- **On Baby GPT the Mac helps, a lot:** the pair reached 1.47 three to seven times sooner and ended 0.03 lower, with the
+  M4 doing about 21% of the steps. More steps alone don't explain it; probable reason, not tested: averaging two copies
+  each round cuts the noise of a constant learning rate of 1e-3, which keeps the RTX alone bouncing around 1.46-1.48.
+  A learning-rate decay for the RTX alone may close part of the gap (not run).
+- It is the opposite of `nanogpt-char` (above), where the M4 did 28 steps to the RTX's 255 (10% of the samples).
+- The simulator's RTX speed is stale: it uses 4.59 ms a step (`MODEL_SECONDS` in `host/experiments/compare.py`), the
+  RTX ran Baby GPT at 1.6-1.8 ms a step in these runs. In simulation (24 rounds, 3 seeds) the RTX alone never reached
+  1.45 either and the pair reached it in 2 of 3, so the simulator agreed on the direction.
+
+## Streaming DiLoCo on the LAN: Baby GPT, PC + Mac (2026-12-25)
+
+`configs/nanogpt-baby-lan.toml` with `mode = "streaming"` (15 s rounds, float16 transfers), through `scripts/lan_series`;
+same machines, Wi-Fi and Tailscale join as "Does the Mac help the RTX? Baby GPT, sync" above, whose PC-alone and sync
+numbers are the reference. Times run from the run's first download. Runs: `runs/lan-baby/stream*/`.
+
+| | Streaming, `fragments=2`, `merge_alpha=0` (2 runs) | Streaming, `fragments=2`, `merge_alpha=0.5` | Sync, RTX + M4 | RTX alone |
+|---|---|---|---|---|
+| Validation loss 1.50 reached after | 61 / 61 s | 421 s | **42 / 50 s** | 71 / 65 s |
+| ... 1.47 | 76 / 76 s | 556 s | **59 / 82 s** | 411 / 250 s |
+| ... 1.45 | **91 / 91 s** | 601 s | 105 / 114 s | not in 600 s |
+| Best validation loss (time) | **1.417 / 1.417** (256 / 286 s; runs of 5 min) | 1.439 (616 s) | 1.421 / 1.421 (10 min) | 1.458 / 1.453 |
+| Test loss at that round | **1.546 / 1.553** | 1.567 | 1.568 / 1.571 | 1.603 / 1.596 |
+| Steps per job (RTX + M4) | ~8,500 + ~2,450 | ~8,300 + ~2,460 | ~9,400 + ~2,500 a round | ~9,000 |
+| MB down / up per minute | 35 / 6.3 | 35 / 6.6 | 39 / 12.6 | 28 / 6.5 |
+| Median merge delay (max) | 1.0 s (13 s) | 1.1 s (10 s) | - | - |
+| Median gap between a device's jobs | 5 ms | 5 ms | 0.5 s | 0.11 s |
+
+No drops; every join check passed. `fragments=4` (`merge_alpha=0.5`) was far behind (validation 1.80 after 5 min) and
+was stopped there.
+
+What it shows:
+- **Streaming beats the PC alone, and sync too, with `merge_alpha = 0`:** 1.45 in 91 s in both runs, which the RTX
+  alone never reached in 10 minutes (the bar: 10% sooner with a best loss no higher), and 13-20% sooner than sync;
+  best 1.417 within 5 minutes, below sync's 10-minute best, and the lowest test loss so far.
+- **The paper's `merge_alpha = 0.5` is slow here** (1.45 only at ~600 s): each device keeps half its own weights at
+  every merge, so the two copies never line up again. Probable reason, not tested: in the paper a group syncs every
+  ~100 steps; here every 30 s, ~16,000 RTX steps, so the copies drift much further apart in between.
+- **`merge_alpha` from 0 to 0.5** (`fragments=2`, one run each above 0, 5 min, 2026-12-26; `runs/lan-baby/stream-alpha/`):
+
+  | `merge_alpha` | 1.50 / 1.47 / 1.45 reached after | Best validation (time) | Test loss at best |
+  |---|---|---|---|
+  | 0 (2 runs) | **61 / 76 / 91 s** | 1.417 (256-286 s) | 1.546 / 1.553 |
+  | 0.1 | 76 / 91 / 91 s | 1.414 (316 s) | 1.555 |
+  | 0.25 | 121 / 136 / 151 s | 1.413 (226 s) | 1.548 |
+  | 0.5 (10 min) | 421 / 556 / 601 s | 1.439 (616 s) | 1.567 |
+
+  The higher the value, the later each loss is reached; the 5-minute bests (1.413-1.417) are too close to call. The
+  RTX did ~7,500-7,750 steps a job in the 0.1 and 0.25 runs against ~8,500 in the others (probably warmer), which
+  slows them a little. 0 or 0.1 is the setting to use; 0 gets there first.
+- Devices never wait: 5 ms between jobs, against sync's 0.5 s a round; uploads are half of sync's (one group a round).
+- The first LAN attempt found a sizing bug: the job after a download was sized from a line through the probe (which
+  holds the shader compile), so the M4's second job was ~96 s in a 15 s round; it was cut off and its later parts were
+  pruned (fixed: sized from the first job's rate). That run (`runs/lan-baby/stream-before-fix/`) looked good only
+  because the M4 sat out rounds 2-7.

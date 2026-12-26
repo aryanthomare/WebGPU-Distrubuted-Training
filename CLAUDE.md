@@ -40,6 +40,10 @@ Host work off the round: each device is checked against M3 once, when it joins (
 and `quick_checks = true` check more), in the background, and a sync round is evaluated while the next one trains, so
 targets and `patience` stop a run one round late. `nanogpt-char` rounds on PC + Mac: 59.9 -> 34.3 s
 (docs/benchmarks.md, "Evaluation off the round").
+Streaming DiLoCo (`mode = "streaming"` in `[rounds]`, protocol 6, branch `streaming-diloco`): devices keep their own
+weights and AdamW state and train job after job; each round averages one of `fragments` weight groups and devices
+merge it in mid-job (`merge_alpha`, default 0: take the average). Baby GPT on PC + Mac with `fragments=2`: validation 1.45 in ~90 s,
+which the PC alone never reached in 10 min (docs/benchmarks.md, "Streaming DiLoCo on the LAN").
 Next: a bigger model (`nanogpt-char` over the LAN).
 Each step is planned in `docs/superpowers/plans/`, built test-first, reviewed, then tested on the Mac.
 **Adding a new feature** (a kernel change, a new option, anything beyond a one-file fix): once the design is approved,
