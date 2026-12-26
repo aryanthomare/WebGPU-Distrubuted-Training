@@ -68,6 +68,9 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   jobs) made it 3x slower to 1.6, from rounds waiting out the 15 s deadline. FedNova and keeping optimizer state didn't
   help (future.md). Open: leave out or down-weight devices much slower than the fastest, or that keep missing
   deadlines, and/or a shorter deadline (simulate first); check on the LAN that the iPhone hurts sync.
+- **A much slower device doesn't help a fast one** (LAN, 2026-12-25, `nanogpt-char`, one run each; docs/benchmarks.md "Does
+  the Mac help the RTX?"): the RTX alone reached every loss sooner than the RTX with an M4 8x slower. Open: how close in
+  speed must devices be before adding one pays, and how much do 2 or 4 equal devices gain (simulate first)?
 - Averaging and checkpoints run on the server's event loop (evaluation runs off it). Fine for the spiral MLP; for bigger models
   move them off the loop, or the 5 s heartbeat could miss while the host is busy. Best-round weights are written
   there too, on every improvement (nearly every early round): 3.3 MB for Baby GPT, 43 MB for `nanogpt-char`.

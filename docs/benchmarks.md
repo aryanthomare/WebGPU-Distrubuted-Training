@@ -900,3 +900,27 @@ What it shows:
 - **The run stopped one round late, as designed:** the target loss of 1.6 was met in round 5 by all three; the new
   version stopped after round 6 (1.495, then 1.417).
 - Baby GPT's test loss after 6 rounds was 1.60 against 1.55 with checks on join only: one run each, so noise isn't ruled out.
+
+## Does the Mac help the RTX? `nanogpt-char` to its best round (2026-12-25)
+
+`configs/nanogpt-char-lan.toml` with dropout 0.2, `val_fraction` and `test_fraction` 0.05, `window_stride` 8, no target
+loss, `patience` 10, at most 45 rounds. Host on the PC. One run each: the PC's RTX 5080 with the Mac M4 (through an SSH
+tunnel), then the RTX alone. Runs: `runs/char-full/`. No drops; the join checks passed (at most 1.0e-6).
+
+| | RTX + M4 | RTX alone |
+|---|---|---|
+| Median round | 33.3 s | 31.8 s |
+| Steps per round | ~255 + 28 | ~255 |
+| Validation loss 1.5 / 1.45 / 1.4 reached after | 4.1 / 4.6 / 5.7 min | **3.1 / 3.7 / 5.2 min** |
+| Best validation loss (round, time) | **1.3725** (13, 7.4 min) | 1.3785 (12, 6.3 min) |
+| Test loss at that round | 1.5613 | **1.5420** |
+| Stopped by `patience` after | 24 rounds, 13.5 min | 23 rounds, 12.1 min |
+
+What it shows:
+- **The M4 didn't help.** The RTX alone reached every loss above sooner. The best losses are too close to call from one
+  run each (the validation loss favours the pair, the test loss the RTX alone).
+- The gap is largest in the first rounds (round 3: 2.17 against 2.00). Probable reason, not tested: the M4 does 28 steps
+  while the RTX does 255, so its share of the average (10%, by samples) pulls the model back towards the round's start.
+- **The model trains as well as expected:** the validation and test halves of the last 10% of the text average 1.467 and
+  1.460, next to nanoGPT's 1.47 on that 10%.
+- **It overfits after round 12-13** in both, even with dropout 0.2: this text limits quality, not computing power.
