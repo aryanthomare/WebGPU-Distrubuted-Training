@@ -22,14 +22,6 @@ def lm(logits, y):
     return F.cross_entropy(logits.reshape(-1, logits.size(-1)), y.reshape(-1))
 
 
-def eager_update(model: nn.Module, loss, x, y, lr: float) -> tuple[dict[str, torch.Tensor], float]:
-    """The parameters after one plain SGD step of ordinary PyTorch, and the loss."""
-    names, params = zip(*model.named_parameters())
-    value = loss(model(x), y)
-    grads = torch.autograd.grad(value, params, allow_unused=True)
-    return {n: (p if g is None else p - lr * g).detach() for n, p, g in zip(names, params, grads)}, value.item()
-
-
 class Fn(nn.Module):
     """A model from a function of (self, x) and named submodules."""
 

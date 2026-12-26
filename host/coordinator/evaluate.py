@@ -10,10 +10,12 @@ def evaluate(model: torch.nn.Module, loss_fn, weights: dict[str, torch.Tensor], 
     over rows (every row has the same number of positions)."""
     step = TOKEN_BATCH if not x.is_floating_point() else max(1, len(x))
     loss, correct = 0.0, 0.0
+    labels = not y.is_floating_point()  # float targets (regression) have no accuracy: reported as 0
     with torch.no_grad():
         for i in range(0, len(x), step):
             logits = functional_call(model, weights, (x[i:i + step],))
             n = len(logits)
             loss += loss_fn(logits, y[i:i + step]).item() * n
-            correct += (logits.argmax(-1) == y[i:i + step]).float().mean().item() * n
+            if labels:
+                correct += (logits.argmax(-1) == y[i:i + step]).float().mean().item() * n
     return {"loss": loss / len(x), "accuracy": correct / len(x)}

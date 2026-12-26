@@ -184,7 +184,7 @@ def export(model: nn.Module, loss_fn: Callable[[torch.Tensor, torch.Tensor], tor
             trace = trace_step(model, loss_fn, example_x, example_y, optimizer=optimizer, functionalize=True)
     except UnsupportedModel as e:
         raise ExportError(str(e)) from e
-    except RuntimeError as e:  # e.g. torch.func refusing an in-place buffer update (batchnorm running stats)
+    except (RuntimeError, AssertionError) as e:  # e.g. torch.func refusing an in-place buffer update (batchnorm running stats)
         raise ExportError(f"tracing failed: {e}") from e
     ir = graph_to_ir(trace.gm, trace.params, int(example_x.shape[0]), list(trace.consts), trace.state, trace.hypers)
     return ExportResult(ir=ir, weights=weights, consts={k: v.clone() for k, v in trace.consts.items()})

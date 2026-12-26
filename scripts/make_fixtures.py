@@ -16,6 +16,7 @@ from host.models.cnn import cnn_zoo, mnist_cnn
 from host.models.gpt import gpt, lm_loss, transformer_zoo
 from host.models.mnist import mnist_mlp
 from host.models.spiral import make_spiral, spiral_loss, spiral_mlp
+from host.models.zoo import ops_zoo
 
 LR = 0.1
 OUT = Path(__file__).resolve().parents[1] / "fixtures" / "ir" / "spiral_mlp"
@@ -89,15 +90,28 @@ def make_mnist_fixtures(out_dir: Path, model_fn=mnist_mlp, in_features: int = 78
         (out_dir / name).write_bytes(data)
 
 
-def make_token_fixtures(out_dir: Path, model_fn, optimizer: dict | None, lr: float, batch: int = 4, block: int = 16) -> None:
-    """A transformer on seeded random tokens: a one-batch probe, then a five-batch chunk in the same round (optimizer
+def _tokens(g: torch.Generator, rows: int, block: int = 16) -> tuple[torch.Tensor, torch.Tensor]:
+    return torch.randint(0, 65, (rows, block), generator=g), torch.randint(0, 65, (rows, block), generator=g)
+
+
+def _rows(*shape: int, classes: int = 10):
+    """Seeded random inputs of `shape` with a class each."""
+    return lambda g, rows: (torch.randn(rows, *shape, generator=g), torch.randint(0, classes, (rows,), generator=g))
+
+
+# Models from host/models/zoo.py: (model, optimizer, lr, data)
+LAYER_FIXTURES = {"ops_zoo": (ops_zoo, None, 0.1, _rows(16))}
+
+
+def make_token_fixtures(out_dir: Path, model_fn, optimizer: dict | None, lr: float, batch: int = 4, data=_tokens, loss=lm_loss) -> None:
+    """A model on seeded random data (`data(generator, rows)`; tokens for a transformer by default): a one-batch probe, then a five-batch chunk in the same round (optimizer
     state carries from the probe into the chunk). Model buffers the graph reads go in consts.wgts."""
     torch.set_num_threads(1)
     out_dir.mkdir(parents=True, exist_ok=True)
     g = torch.Generator().manual_seed(0)
     b = batch
-    x, y = torch.randint(0, 65, (6 * b, block), generator=g), torch.randint(0, 65, (6 * b, block), generator=g)
-    res = export(model_fn(), lm_loss, x[:b], y[:b], optimizer=optimizer)
+    x, y = data(g, 6 * b)
+    res = export(model_fn(), loss, x[:b], y[:b], optimizer=optimizer)
     probe, chunk, state = {"x": x[:b], "y": y[:b]}, {"x": x[b:], "y": y[b:]}, {}
     seeded = any(i["role"] == "hyper" and i["hyper_name"] == "seed" for i in res.ir["inputs"])
     hyper = {"lr": lr, **({"seed": DROPOUT_SEED} if seeded else {})}
@@ -127,4 +141,6 @@ if __name__ == "__main__":
     make_mnist_fixtures(BENCH_OUT, lambda seed: bench_mlp(seed, width=24, hidden=96), in_features=24, classes=65, batch=64)
     for name, (model_fn, optimizer, lr) in TOKEN_FIXTURES.items():
         make_token_fixtures(OUT.parent / name, model_fn, optimizer, lr)
+    for name, (model_fn, optimizer, lr, data) in LAYER_FIXTURES.items():
+        make_token_fixtures(OUT.parent / name, model_fn, optimizer, lr, data=data, loss=spiral_loss)
     print(f"wrote {OUT}, {MNIST_OUT}, {MNIST_CNN_OUT} and {ZOO_OUT}")

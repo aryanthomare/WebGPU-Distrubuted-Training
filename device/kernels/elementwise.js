@@ -1,6 +1,6 @@
 // Elementwise ops with numpy broadcasting. Operands are tensor refs, literal scalars, or `{ fused: node }`: another
 // element-wise node of the same shape computed inside this kernel (lower.js), with no buffer in between.
-import { broadcastIndex, checkKwargs, kernel, literal, numel, storageType } from './wgsl.js';
+import { broadcastIndex, checkKwargs, isNan, kernel, literal, numel, storageType } from './wgsl.js';
 
 const isRef = (a) => a !== null && typeof a === 'object' && 'ref' in a;
 const outType = (node) => storageType(node.out.dtype);
@@ -26,6 +26,18 @@ const LOG1P = `fn log1p_(x: f32) -> f32 {
     return x * (1.0 - x * (0.5 - x * (0.33333333 - x * (0.25 - x * (0.2 - x * (0.16666667 - x * (0.14285714 - x * 0.125)))))));
   }
   return log(1.0 + x);
+}`;
+const EXPM1 = `fn expm1_(x: f32) -> f32 {
+  if (abs(x) < 0.1) { return x * (1.0 + x / 2.0 * (1.0 + x / 3.0 * (1.0 + x / 4.0 * (1.0 + x / 5.0)))); } // exp(x) - 1 would cancel
+  return exp(x) - 1.0;
+}`;
+// pow(x, e) for any x: WGSL's pow is undefined below zero. A negative x needs a whole e, whose parity gives the sign
+const POW = `fn pow_(x: f32, e: f32, whole: bool, odd: bool) -> f32 {
+  var special = vec2u(0x7fc00000u, 0x7f800000u); // NaN, +inf
+  if (x == 0.0) { return select(0.0, bitcast<f32>(special.y), e < 0.0); }
+  if (x < 0.0 && !whole) { return bitcast<f32>(special.x); }
+  let r = pow(abs(x), e);
+  return select(r, -r, x < 0.0 && odd);
 }`;
 // Dropout masks (spec/ir.md, op wgdt.dropout_mask.default): Threefry2x32-20, 8 masks per call, one byte each.
 // Arrays are var (function memory), never dynamically indexed let values, to stay on the plainest WGSL path.
@@ -53,6 +65,11 @@ fn dropmask_(seed: u32, stream: u32, ctr: u32, e: u32, t: u32, scale: f32) -> f3
   return select(0.0, scale, byte >= t);
 }`;
 const cmp = (sym) => ({ castTo: (node, metaOf) => firstRefType(node, metaOf), expr: ([a, b]) => `select(0u, 1u, (${a}) ${sym} (${b}))` });
+/** The type two tensors are compared in: f32 as soon as one is a float. */
+const commonType = (node, metaOf) => (node.args.some((a) => (a.fused ? a.fused.out : metaOf(a.ref)).dtype === 'float32') ? 'f32' : firstRefType(node, metaOf));
+/** minimum / maximum: `a` when it wins or is NaN, else `b` (so a NaN on either side stays). */
+const pick = (sym) => ({ expr: ([a, b], node) => `select(${b}, ${a}, (${a}) ${sym} (${b})${outType(node) === 'f32' ? ` || ${isNan(a)}` : ''})` });
+const whole = (value) => (typeof value === 'number' && Number.isInteger(value) && Math.abs(value) <= 4);
 // clamp-style bounds through select, so a NaN input stays NaN (WGSL min/max may drop it)
 const lower = (x, lo) => `select(${x}, ${lo}, (${x}) < (${lo}))`;
 const upper = (x, hi) => `select(${x}, ${hi}, (${x}) > (${hi}))`;
@@ -102,11 +119,45 @@ const SPECS = {
       return `pow(${base}, ${e})`;
     },
   },
+  'aten.pow.Tensor_Scalar': {
+    helpers: [POW],
+    expr: ([a, e], node) => {
+      const n = node.args[1], T = outType(node), one = literal(1, T);
+      if (whole(n) && (n >= 0 || T === 'f32')) { // small whole powers by multiplication: exact for negative values
+        if (n === 0) return `select(${one}, ${one}, (${a}) == (${a}))`; // 1, still reading x: its buffer is bound
+        const product = Array(Math.abs(n)).fill(`(${a})`).join(' * ');
+        return n < 0 ? `${one} / (${product})` : product;
+      }
+      if (T !== 'f32' || typeof n !== 'number') throw new Error(`${node.name} (${node.op}): exponent ${JSON.stringify(n)} is not supported`);
+      return `pow_(${a}, ${e}, ${Number.isInteger(n)}, ${Math.abs(n % 2) === 1})`;
+    },
+  },
+  'aten.abs.default': { expr: ([a]) => `abs(${a})` },
+  'aten.sign.default': { expr: ([a]) => `sign(${a})` },
+  // WGSL leaves log outside x > 0 undefined; torch gives -inf at 0 and NaN below
+  'aten.log.default': { expr: ([a]) => `select(select(log(${a}), ${literal(NaN, 'f32')}, (${a}) < 0.0), ${literal(-Infinity, 'f32')}, (${a}) == 0.0)` },
+  'aten.reciprocal.default': { expr: ([a]) => `1.0 / (${a})` },
+  'aten.expm1.default': { helpers: [EXPM1], expr: ([a]) => `expm1_(${a})` },
+  'aten.fmod.Scalar': { expr: ([a, b]) => `(${a}) % (${b})` },
+  'aten.minimum.default': pick('<'),
+  'aten.maximum.default': pick('>'),
+  'aten.eq.Tensor': { // NaN is equal to nothing, tested by its bits (fast-math may fold x == x to true)
+    castTo: commonType,
+    expr: ([a, b], node, metaOf) => `select(0u, 1u, (${a}) == (${b})${commonType(node, metaOf) === 'f32' ? ` && !${isNan(a)}` : ''})`,
+  },
+  'aten.ne.Tensor': {
+    castTo: commonType,
+    expr: ([a, b], node, metaOf) => `select(0u, 1u, (${a}) != (${b})${commonType(node, metaOf) === 'f32' ? ` || ${isNan(a)}` : ''})`,
+  },
   'aten.clone.default': { expr: ([a]) => a },
   'aten.alias.default': { expr: ([a]) => a },
   'aten.full.default': { kwargs: ['dtype'], operands: (node) => [node.args[1]], expr: ([v]) => v },
   'aten.ge.Scalar': cmp('>='),
   'aten.lt.Scalar': cmp('<'),
+  'aten.ge.Tensor': { ...cmp('>='), castTo: commonType },
+  'aten.gt.Tensor': { ...cmp('>'), castTo: commonType },
+  'aten.le.Tensor': { ...cmp('<='), castTo: commonType },
+  'aten.lt.Tensor': { ...cmp('<'), castTo: commonType },
   'aten.bitwise_or.Tensor': { expr: ([a, b]) => `(${a}) | (${b})` },
   'aten.clamp.default': {
     operands: (node) => node.args.filter((a) => a !== null && a !== undefined),

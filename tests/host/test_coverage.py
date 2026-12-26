@@ -1,29 +1,19 @@
 """How much of PyTorch trains on a device: each case must export, get a kernel for every node (device/coverage.js, no GPU),
 and match one step of ordinary PyTorch on M3."""
-import json
-import shutil
-import subprocess
-from pathlib import Path
-
 import pytest
 import torch
 import torch.nn as nn
 
 pytest.importorskip("torchvision")
 
-from coverage_cases import CASES, eager_update  # noqa: E402
+from coverage_cases import CASES  # noqa: E402
+from eager import NODE, device_problems, eager_update  # noqa: E402
 
 from host.exporter import ExportError, export  # noqa: E402
 from host.interp import run_step, validate_ir  # noqa: E402
 
-ROOT = Path(__file__).resolve().parents[2]
-NODE = shutil.which("node")
-
 # cases that can't train yet: a case that starts working fails its test until it is taken out of here
 UNSUPPORTED = {
-    # basic maths and losses
-    "mse", "l1", "smooth_l1", "huber", "bce_logits", "bce", "kl_div", "cosine", "llama-style", "Softsign", "LogSigmoid", "CELU",
-    "amax and std",
     # BatchNorm
     "resnet18", "resnet50", "mobilenet_v2", "mobilenet_v3_small", "efficientnet_b0", "shufflenet_v2_x1_0", "mnasnet1_0",
     "regnet_y_400mf", "BatchNorm1d",
@@ -37,14 +27,6 @@ UNSUPPORTED = {
     # parked (docs/future.md)
     "Conv3d", "topk mixture", "noise layer", "cumsum", "FFT",
 }
-
-
-def device_problems(ir: dict, path: Path) -> list[str]:
-    """What keeps the browser runtime from running this graph."""
-    path.write_text(json.dumps(ir))
-    out = json.loads(subprocess.run([NODE, str(ROOT / "device" / "coverage.js"), str(path)], capture_output=True,
-                                    text=True, check=True).stdout)
-    return [f"no kernel for {op}" for op in out["missing"]] + out["refused"]
 
 
 def without_random_layers(model: nn.Module) -> nn.Module:
@@ -68,13 +50,13 @@ def test_the_survey_has_62_cases():
 
 @pytest.mark.skipif(NODE is None, reason="needs Node")
 @pytest.mark.parametrize("name", CASES)
-def test_case(name, tmp_path):
+def test_case(name):
     torch.set_num_threads(1)
     case, problems = CASES[name], []
     try:
         ir = export(build(case), case.loss, case.x, case.y).ir
         validate_ir(ir)
-        problems = device_problems(ir, tmp_path / "graph.json")
+        problems = device_problems(ir)
     except ExportError as e:
         problems = [str(e)]
     if name in UNSUPPORTED:

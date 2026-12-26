@@ -10,7 +10,7 @@ import torch
 
 from host.encoding import decode_tensor_set, encode_tensor_set
 from host.interp import run_step
-from scripts.make_fixtures import TOKEN_FIXTURES
+from scripts.make_fixtures import LAYER_FIXTURES, TOKEN_FIXTURES
 
 ROOT = Path(__file__).resolve().parents[1]
 FIX = ROOT / "fixtures" / "ir" / "spiral_mlp"
@@ -46,6 +46,6 @@ if __name__ == "__main__":
     make_kernel_cases(CNN_OUT, CNN_FIX)
     make_kernel_cases(ZOO_OUT, ZOO_FIX)
     make_kernel_cases(BENCH_OUT, BENCH_FIX)
-    for name in TOKEN_FIXTURES:
+    for name in [*TOKEN_FIXTURES, *LAYER_FIXTURES]:
         make_kernel_cases(ROOT / "fixtures" / "kernels" / f"{name}_probe", ROOT / "fixtures" / "ir" / name)
     print(f"wrote {OUT / 'env.wgts'} and {MNIST_OUT / 'env.wgts'}")

@@ -8,7 +8,8 @@ const cases = {};
 // fixtures/ir/<name>/ -> its recorded probe step in fixtures/kernels/<dir>/env.wgts
 const PROBE = { spiral_mlp: 'spiral_probe', mnist_mlp: 'mnist_probe', mnist_cnn: 'mnist_cnn_probe', cnn_zoo: 'cnn_zoo_probe',
   bench_mlp: 'bench_mlp_probe', gpt_tiny: 'gpt_tiny_probe', gpt_tiny_adamw: 'gpt_tiny_adamw_probe',
-  gpt_tiny_muon: 'gpt_tiny_muon_probe', transformer_zoo: 'transformer_zoo_probe', gpt_tiny_dropout: 'gpt_tiny_dropout_probe' };
+  gpt_tiny_muon: 'gpt_tiny_muon_probe', transformer_zoo: 'transformer_zoo_probe', gpt_tiny_dropout: 'gpt_tiny_dropout_probe',
+  ops_zoo: 'ops_zoo_probe' };
 
 /** Every value a node writes: [name, meta] for a single output, or each non-null `outs` entry (graph version 2). */
 export const nodeValues = (n) => (n.outs ? n.outs.filter(Boolean).map((o) => [o.name, o]) : [[n.name, n.out]]);
@@ -61,7 +62,7 @@ const fixtures = {};
 const IMAGE_SETS = ['weights', 'probe', 'chunk', 'after_probe', 'after_chunk'];
 const SETS = { spiral_mlp: ['weights', 'probe', 'chunk', 'epoch', 'after_probe', 'after_chunk', 'after_epoch'],
   mnist_mlp: IMAGE_SETS, mnist_cnn: IMAGE_SETS, cnn_zoo: IMAGE_SETS, bench_mlp: IMAGE_SETS };
-for (const name of ['gpt_tiny', 'gpt_tiny_adamw', 'gpt_tiny_muon', 'transformer_zoo', 'gpt_tiny_dropout']) SETS[name] = [...IMAGE_SETS, 'consts'];
+for (const name of ['gpt_tiny', 'gpt_tiny_adamw', 'gpt_tiny_muon', 'transformer_zoo', 'gpt_tiny_dropout', 'ops_zoo']) SETS[name] = [...IMAGE_SETS, 'consts'];
 /** What setWeights takes: the weights, plus the graph's constants (model buffers) when it has any. */
 const weightsSet = (sets) => (sets.consts ? new Map([...sets.weights, ...sets.consts]) : sets.weights);
 

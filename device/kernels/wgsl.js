@@ -48,6 +48,9 @@ export function literal(value, type) {
   throw new Error(`no literal for ${type}`);
 }
 
+/** WGSL: whether the f32 `v` is NaN, as a bit test that no fast-math can fold away. */
+export const isNan = (v) => `((bitcast<u32>(${v}) & 0x7fffffffu) > 0x7f800000u)`;
+
 /** Coordinate of output element `i` along dim d of `shape`, as a WGSL expression. */
 export function coord(shape, d, i = 'i') {
   const st = strides(shape)[d];

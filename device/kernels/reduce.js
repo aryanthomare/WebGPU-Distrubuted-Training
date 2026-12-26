@@ -1,11 +1,14 @@
 // Reductions: one thread per output element, looping over the reduced elements with baked bounds; softmax and
 // log_softmax: one workgroup per row.
-import { bindings, checkKwargs, coord, kernel, numel, storageType, strides } from './wgsl.js';
+import { bindings, checkKwargs, coord, isNan, kernel, literal, numel, storageType, strides } from './wgsl.js';
 
 const norm = (d, rank) => (d < 0 ? d + rank : d);
 
-/** sum(x, dims, keepdim=false). dims == [] means every dim. bool input counts trues (int64 output). */
-function sum(node, metaOf) {
+/**
+ * op(x, dims, keepdim=false), dims == [] meaning every dim: `acc` starts as `first`, and `fold(v)` is the WGSL
+ * statement that takes in one element v (already in the output's type).
+ */
+function reduce(node, metaOf, first, fold) {
   checkKwargs(node);
   const [x, dimsArg = [], keepdim = false] = node.args;
   const inMeta = metaOf(x.ref);
@@ -30,12 +33,23 @@ function sum(node, metaOf) {
   const close = dims.map((_, k) => `${'  '.repeat(dims.length - k)}}`).join('\n');
   const off = ['base', ...dims.map((d, k) => `r${k} * ${inStrides[d]}u`)].join(' + ');
   const body = `  let base = ${base};
-  var acc = ${acc}(0);
+  var acc = ${first};
 ${open}
-${'  '.repeat(dims.length + 1)}acc += ${acc}(in0[${off}]);
+${'  '.repeat(dims.length + 1)}${fold(`${acc}(in0[${off}])`)}
 ${close}
   out[i] = acc;`;
   return { code: kernel([inMeta], node.out, body), refs: [x.ref], numel: numel(node.out.shape) };
+}
+
+/** sum: a bool input counts trues (int64 output). */
+const sum = (node, metaOf) => reduce(node, metaOf, `${storageType(node.out.dtype)}(0)`, (v) => `acc += ${v};`);
+
+/** amax: a NaN among the elements wins, as in torch. */
+function amax(node, metaOf) {
+  const float = node.out.dtype === 'float32';
+  const first = float ? literal(-Infinity, 'f32') : literal(-(2 ** 31), storageType(node.out.dtype));
+  const fold = (v) => (float ? `{ let v = ${v}; if (${isNan('v')} || (!${isNan('acc')} && v > acc)) { acc = v; } }` : `acc = max(acc, ${v});`);
+  return reduce(node, metaOf, first, fold);
 }
 
 const ROW = 64; // threads per row (softmax): each takes every ROW-th element, then they combine in workgroup memory
@@ -107,6 +121,7 @@ function mean(node, metaOf) {
 export const REDUCE = {
   'aten.sum.dim_IntList': sum,
   'aten.mean.dim': mean,
+  'aten.amax.default': amax,
   'aten._log_softmax.default': logSoftmax,
   'aten._softmax.default': softmax,
 };

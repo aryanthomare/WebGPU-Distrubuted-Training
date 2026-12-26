@@ -1,26 +1,23 @@
 """Trace one full training step (forward, loss, backward, optimizer update) into one flat ATen graph."""
 import math
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch._decomp import core_aten_decompositions
 from torch.func import functional_call, grad_and_value
 from torch.fx.experimental.proxy_tensor import make_fx
 
 from host import dropout as masks  # registers torch.ops.wgdt.dropout_mask
+from host.exporter import rewrites
+from host.exporter.rewrites import UnsupportedModel
 
 ADAMW_DEFAULTS = {"beta1": 0.9, "beta2": 0.999, "eps": 1e-8, "weight_decay": 0.01}
 MUON_DEFAULTS = {"momentum": 0.95, "ns_steps": 5, "muon_weight_decay": 0.1}
 NS_COEFFICIENTS = (3.4445, -4.775, 2.0315)  # torch.optim.Muon's defaults
 NS_EPS = 1e-7
-
-
-class UnsupportedModel(Exception):
-    """Something in the model can't be traced into a graph (reported by the exporter as an ExportError)."""
 
 
 @dataclass
@@ -53,7 +50,7 @@ def _attention(query, key, value, attn_mask=None, dropout_p=0.0, is_causal=False
 @contextmanager
 def _dropout_masks(seed: torch.Tensor, step: torch.Tensor):
     """While tracing, F.dropout(x) becomes x * dropout_mask(seed, step, ...), one stream per call in forward order
-    (spec/ir.md, op wgdt.dropout_mask.default). `streams` is reset before each forward pass."""
+    (spec/ir.md, op wgdt.dropout_mask.default)."""
     original = F.dropout
     streams = [0]
 
@@ -71,7 +68,7 @@ def _dropout_masks(seed: torch.Tensor, step: torch.Tensor):
 
     F.dropout = dropout
     try:
-        yield streams
+        yield
     finally:
         F.dropout = original
 
@@ -156,13 +153,13 @@ def trace_step(model: nn.Module, loss_fn: Callable[[torch.Tensor, torch.Tensor],
         state["dropout.step"] = torch.zeros((), dtype=torch.int32)
 
     def core(params, consts, state, x, y, lr, seed):
-        def loss_of(p):
-            if dropout:
-                streams[0] = 0
-            return loss_fn(functional_call(model, {**p, **consts}, (x,)), y)
+        def loss_of(p, consts, x, y, seed, count):
+            with _dropout_masks(seed, count) if dropout else nullcontext():
+                return loss_fn(functional_call(model, {**p, **consts}, (x,)), y)
 
-        with _dropout_masks(seed, state.get("dropout.step")) if dropout else contextmanager(lambda: (yield [0]))() as streams:
-            grads, loss = grad_and_value(loss_of)(params)
+        if functionalize:  # before autograd too: only after it, a slice assignment's backward gets the wrong strides
+            loss_of = torch.func.functionalize(loss_of, remove="mutations_and_views")
+        grads, loss = grad_and_value(loss_of)(params, consts, x, y, seed, state.get("dropout.step"))
         counter = {"dropout.step": state["dropout.step"] + 1} if dropout else {}
         if kind == "sgd":
             return {k: params[k] - lr * grads[k] for k in params}, counter, loss
@@ -186,7 +183,7 @@ def trace_step(model: nn.Module, loss_fn: Callable[[torch.Tensor, torch.Tensor],
     step = step_dropout if dropout else step
     fn = torch.func.functionalize(step, remove="mutations_and_views") if functionalize else step
     with _plain_attention():
-        gm = make_fx(fn, decomposition_table=core_aten_decompositions(), tracing_mode=tracing_mode)(
+        gm = make_fx(fn, decomposition_table=rewrites.table(), tracing_mode=tracing_mode)(
             params, consts, state, example_x, example_y, *hypers)
     if functionalize:
         gm.graph.eliminate_dead_code()

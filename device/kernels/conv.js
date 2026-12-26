@@ -1,6 +1,6 @@
 // Convolution and pooling (forward and backward), 2D, NCHW. Direct kernels: one thread per output element.
 // Multi-output ops (graph version 2) return one kernel part per non-null output, each with its own output binding.
-import { checkKwargs, kernel } from './wgsl.js';
+import { checkKwargs, isNan, kernel } from './wgsl.js';
 
 /** int or [a] or [a, b] (or [] → fallback) as [a, b]. */
 function pair(v, fallback) {
@@ -18,8 +18,6 @@ function split4(shape, [a, b, c, d]) {
   const [, B, C, D] = shape;
   return `  let ${a} = i / ${B * C * D}u;\n  let ${b} = (i / ${C * D}u) % ${B}u;\n  let ${c} = (i / ${D}u) % ${C}u;\n  let ${d} = i % ${D}u;`;
 }
-
-const NAN = (v) => `((bitcast<u32>(${v}) & 0x7fffffffu) > 0x7f800000u)`; // NaN test that no fast-math can fold away
 
 // ---- convolution ----
 
@@ -155,7 +153,7 @@ function maxPool(node, metaOf) {
     for (var iw = w0; iw < w1; iw++) {
       let j = u32(ih) * ${p.W}u + u32(iw);
       let v = in0[plane + j];
-      if (${NAN('v')} || (!bestNan && v > best)) { best = v; bi = j; bestNan = ${NAN('v')}; }
+      if (${isNan('v')} || (!bestNan && v > best)) { best = v; bi = j; bestNan = ${isNan('v')}; }
     }
   }`;
   const parts = [];

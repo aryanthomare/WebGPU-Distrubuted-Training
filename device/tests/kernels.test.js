@@ -301,3 +301,65 @@ for (const matmul of ['tiled', 'reg8']) {
     assert.ok(err <= 1e-4, `error ${err}`);
   });
 }
+
+// ---- basic maths (host/models/zoo.py, ops_zoo) ----
+
+/** One synthetic kernel over float32 (or `dtype`) operands: numbers are literal arguments, arrays are tensors. */
+async function maths(op, operands, { dtype = 'float32', out = dtype, shape } = {}) {
+  const inputs = {}, args = operands.map((v, k) => {
+    if (!Array.isArray(v)) return v;
+    inputs[`x${k}`] = t(dtype, [v.length], v);
+    return ref(`x${k}`);
+  });
+  const n = operands.find(Array.isArray).length;
+  return (await inPage('runSynthetic', `aten.${op}`, args, { dtype: out, shape: shape ?? [n] }, inputs)).data;
+}
+const near = (got, want, rel = 1e-6) => want.forEach((w, k) => assert.ok(Object.is(got[k], w) || got[k] === w
+  || (Number.isNaN(w) && Number.isNaN(got[k])) || Math.abs(got[k] - w) <= rel * Math.abs(w), `[${k}]: got ${got[k]}, want ${w}`));
+
+test('tensor powers: integer powers of negative numbers, roots, and the general case', async () => {
+  const xs = [-3, -0.5, 2, 4];
+  near(await maths('pow.Tensor_Scalar', [xs, 2]), [9, 0.25, 4, 16]);
+  near(await maths('pow.Tensor_Scalar', [xs, 3]), [-27, -0.125, 8, 64]);
+  near(await maths('pow.Tensor_Scalar', [xs, -1]), [-1 / 3, -2, 0.5, 0.25]);
+  near(await maths('pow.Tensor_Scalar', [xs, 0]), [1, 1, 1, 1]);
+  near(await maths('pow.Tensor_Scalar', [xs, 7]), [-2187, -0.0078125, 128, 16384], 1e-5);
+  near(await maths('pow.Tensor_Scalar', [xs, 0.5]), [NaN, NaN, Math.SQRT2, 2]);
+  near(await maths('pow.Tensor_Scalar', [[...xs, 0], 1.7]), [NaN, NaN, 2 ** 1.7, 4 ** 1.7, 0], 1e-5);
+  near(await maths('pow.Tensor_Scalar', [[-3, 2], 2], { dtype: 'int64' }), [9, 4]);
+});
+
+test('abs, sign, log, reciprocal, expm1 and fmod', async () => {
+  near(await maths('abs.default', [[-2.5, 0, 3]]), [2.5, 0, 3]);
+  near(await maths('abs.default', [[-7, 7]], { dtype: 'int64' }), [7, 7]);
+  near(await maths('sign.default', [[-2.5, 0, 3]]), [-1, 0, 1]);
+  near(await maths('log.default', [[1e-3, 1, 10, 0, -1]]), [Math.log(1e-3), 0, Math.log(10), -Infinity, NaN], 1e-5);
+  near(await maths('reciprocal.default', [[-2, 4]]), [-0.5, 0.25]);
+  near(await maths('expm1.default', [[1e-7, -1e-3, 0.09, 1, -5]]), [1e-7, -1e-3, 0.09, 1, -5].map(Math.fround).map(Math.expm1), 2e-6);
+  near(await maths('fmod.Scalar', [[-5, 5, 7.5], 3]), [-2, 2, 1.5]);
+});
+
+test('minimum, maximum and amax keep a NaN; eq and ne treat it as unequal', async () => {
+  const a = [1, NaN, 3, -2], b = [2, 0, NaN, -2];
+  near(await maths('minimum.default', [a, b]), [1, NaN, NaN, -2]);
+  near(await maths('maximum.default', [a, b]), [2, NaN, NaN, -2]);
+  assert.deepEqual(await maths('eq.Tensor', [a, b], { out: 'bool' }), [0, 0, 0, 1]);
+  assert.deepEqual(await maths('ne.Tensor', [a, a], { out: 'bool' }), [0, 1, 0, 0]);
+  const big = [2139095041, 2147483647, -1]; // int bits that look like NaN: compared as whole numbers
+  assert.deepEqual(await maths('eq.Tensor', [big, big], { dtype: 'int64', out: 'bool' }), [1, 1, 1]);
+  assert.deepEqual(await maths('maximum.default', [big, [1, 1, 1]], { dtype: 'int64' }), [2139095041, 2147483647, 1]);
+  const amax = (values, shape, dims, keep, outShape) => inPage('runSynthetic', 'aten.amax.default', [ref('x'), dims, keep],
+    { dtype: 'float32', shape: outShape }, { x: t('float32', shape, values) });
+  near((await amax([1, 5, -3, -9, NaN, -7, -4, -2, -8], [3, 3], [1], true, [3, 1])).data, [5, NaN, -2]);
+  near((await amax([-1, -5, -3, -9], [2, 2], [], false, [])).data, [-1]);
+});
+
+const OPS_ZOO = ['abs.default', 'sign.default', 'log.default', 'reciprocal.default', 'expm1.default', 'minimum.default',
+  'maximum.default', 'eq.Tensor', 'ne.Tensor', 'pow.Tensor_Scalar', 'fmod.Scalar', 'amax.default'].map((o) => `aten.${o}`);
+
+test('ops zoo: every op has a kernel and all values match M3', async () => {
+  const ops = await inPage('graphOps', 'ops_zoo');
+  assert.deepEqual(OPS_ZOO.filter((op) => !ops.includes(op)), []);
+  assert.deepEqual(ops.filter((op) => !(op in KERNELS)), []);
+  assert.ok(await testOps(ops, 'ops_zoo') > 100);
+});
