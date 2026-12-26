@@ -267,3 +267,20 @@ test('two Chrome clients train the spiral with float16 weights down and float16 
   assert.equal(Object.values(rep.per_round).length, 5);
   assert.ok(Math.max(...Object.values(rep.per_round)) <= 0.05, `per-round error ${JSON.stringify(rep.per_round)}`);
 });
+
+test('a Chrome client trains a ResNet: BatchNorm statistics go up, are averaged and match M3', { timeout: 300_000 }, async () => {
+  const h = await startHost(['--once'], 'configs/resnet-e2e.toml');
+  await openPage(h, '', 'device 0');
+  assert.equal(await hostExit(h, 240_000), 0, h.out);
+  const [runDir, ev] = runEvents(h);
+  assert.equal(ev.find((e) => e.event === 'run_end').stopped_by, 'max_rounds');
+  assert.equal(ev.filter((e) => e.event === 'result').length, 2);
+  const verifies = ev.filter((e) => e.event === 'verify');
+  console.log(`ResNet verify: ${JSON.stringify(verifies.map((e) => [e.level, e.steps, e.error]))}`);
+  assert.ok(verifies.length === 1 && verifies[0].ok, `verify: ${JSON.stringify(verifies)}`);
+  assert.ok(readFileSync(join(runDir, 'checkpoints', 'round-00002.wgts')).includes('running_var'));
+  const evals = ev.filter((e) => e.event === 'eval'); // in evaluation mode: only the averaged running statistics are used
+  assert.ok(evals.at(-1).loss < evals[0].loss, `loss ${evals[0].loss} -> ${evals.at(-1).loss}`);
+  // no whole-round weights comparison: over 50 steps M3 differs from itself by 0.2-0.5 once its means are rounded
+  // like a GPU's (docs/issues.md), so it could not tell a fault from a correct GPU
+});

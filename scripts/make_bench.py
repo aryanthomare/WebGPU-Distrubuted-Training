@@ -13,12 +13,13 @@ import torch
 from host.exporter import export
 from host.models.bench import bench_mlp
 from host.models import MODELS as RUN_MODELS
-from host.models.cnn import lenet5
+from host.models.cnn import lenet5, mnist_resnet
 from host.models.mnist import mnist_mlp
 from host.models.spiral import spiral_loss
 
 OUT = Path(__file__).resolve().parents[1] / "fixtures" / "bench"
-MODELS = {"bench_mlp": (bench_mlp, 384, 65), "lenet5": (lenet5, 784, 10), "mnist-mlp": (mnist_mlp, 784, 10)}
+MODELS = {"bench_mlp": (bench_mlp, 384, 65), "lenet5": (lenet5, 784, 10), "mnist-mlp": (mnist_mlp, 784, 10),
+          "mnist-resnet": (mnist_resnet, 784, 10)}
 
 
 TOKEN_MODELS = {"nanogpt-baby": 64, "nanogpt-char": 256}  # model -> context length (65 characters)

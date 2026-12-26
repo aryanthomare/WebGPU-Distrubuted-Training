@@ -1,0 +1,28 @@
+# End-to-end test (device/e2e/e2e.test.js): a ResNet with BatchNorm, one headless Chrome client.
+name = "e2e-resnet"
+seed = 0
+model = "mnist-resnet"
+
+[data]
+test_fraction = 0.2
+
+[train]
+batch_size = 8
+lr = 0.03               # at 0.1 the evaluation loss rises over a run this short, in plain PyTorch too
+strategy = "fedavg"
+
+[rounds]
+target_seconds = 0.25  # short jobs: the replay at the end of each e2e test reruns every step on the CPU
+deadline_factor = 80.0  # deadline 20 s, so the first probe (660 operations to compile, 6 s on a busy PC) fits
+min_devices = 1
+max_rounds = 2
+target_accuracy = 0.0   # 0 = off
+checkpoint_every = 1     # every round, so each round can be checked against M3 alone
+verify_tolerance = 0.05 # checked losses: max |gpu - ref| / (1 + |ref|). Wider than 1e-4: a ReLU input next to 0 flips
+                        # with rounding, and BatchNorm spreads that (docs/issues.md); a real fault measured 0.067 or more
+round_tolerance = 0.05  # weights, when the whole round fits in verify_steps: ||gpu - ref|| / ||ref - start||
+
+[timing_override]       # deterministic mode: size chunks from these instead of measured timings
+enabled = false
+fixed_s = 0.05
+per_sample_s = 0.001
