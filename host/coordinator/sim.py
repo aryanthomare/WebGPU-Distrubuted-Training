@@ -103,10 +103,12 @@ class SimDevice:
                 self._ref[k] = g
             applied.append({"round": rnd, "step": step, "t": now})
 
-    async def stream(self, rnd: int, chunk: dict, hyper: dict, group: list[str], change: bool = False) -> TrainResult:
+    async def stream(self, rnd: int, chunk: dict, hyper: dict, group: list[str], change: bool = False,
+                     compress: bool = False) -> TrainResult:
         """One streaming job, one step at a time from the device's own weights and optimizer state, applying the
         merges that have arrived before each step (none during the first job after a download). Returns the group's
-        tensors: the change since their reference (through float16 with `change`) and reference + change."""
+        tensors: the change since their reference (through float16 with `change`) and reference + change.
+        compress: ignored (gzip is lossless and only the wire sees it)."""
         self._maybe_drop(rnd, "train")
         loop, b = asyncio.get_running_loop(), self._ir["batch_size"]
         first = self._jobs == 0

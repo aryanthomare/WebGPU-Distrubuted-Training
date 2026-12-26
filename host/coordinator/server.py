@@ -332,8 +332,10 @@ class Server:
             weights = decode_tensor_set(body)
         except EncodingError as e:
             return reject(422, f"not a valid tensor set: {e}")
-        if not dev.wants_change and (list(weights) != list(ref) or any(
-                weights[k].dtype != ref[k].dtype or weights[k].shape != ref[k].shape for k in ref)):
+        keys = dev.upload_keys  # streaming: only the job's group, in any order (protocol 6)
+        names_ok = list(weights) == list(ref) if keys is None else set(weights) == set(keys)
+        if not dev.wants_change and (not names_ok or any(
+                weights[k].dtype != ref[k].dtype or weights[k].shape != ref[k].shape for k in weights)):
             return reject(422, "tensors do not match the graph's params")  # a change is checked by NetDevice.train
         if any(w.is_floating_point() and not torch.isfinite(w).all() for w in weights.values()):
             return reject(422, "weights contain NaN or infinity")

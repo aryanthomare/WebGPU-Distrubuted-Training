@@ -1,17 +1,19 @@
-"""Streaming DiLoCo on simulated devices (docs/superpowers/specs/2026-11-17-streaming-diloco-design.md): every device
+"""Streaming DiLoCo (docs/superpowers/specs/2026-11-17-streaming-diloco-design.md; real devices: protocol 6): every device
 trains job after job from its own weights and optimizer state, never waiting for the host. Rounds run on a clock of
 target_seconds; round r averages only weight group r mod F, and each device blends that group into its own weights
 (merge_alpha) when it arrives. `round` is the number of rounds closed."""
 import asyncio
+import math
 from dataclasses import dataclass, field
 
 import torch
 
 from host.coordinator.engine import Coordinator, RunSummary, Work
 from host.coordinator.groups import groups
+from host.coordinator.netdevice import StartSet
 from host.coordinator.sizing import chunk_rows, first_round, fit_timing
 from host.coordinator.strategy import Result
-from host.experiments.config import SIMULATED_ONLY, streaming_settings
+from host.experiments.config import streaming_settings
 from host.transfer import start_weights
 
 
@@ -27,8 +29,6 @@ class StreamingCoordinator(Coordinator):
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
         try:
-            if kw.get("wait_for_devices"):
-                raise ValueError(SIMULATED_ONLY)
             if self.cfg.lr_schedule != "constant":
                 raise ValueError(f"lr_schedule = {self.cfg.lr_schedule!r} needs mode = \"sync\"")
             self.fragments, self.alpha = streaming_settings(self.cfg)
@@ -45,6 +45,7 @@ class StreamingCoordinator(Coordinator):
         self._probed: dict[str, tuple[int, float]] = {}  # device -> (rows, seconds) of its probe, until the next fit
         self._uploads: dict[int, float] = {}  # closed round -> time of its last result (merge delays)
         self._reported = asyncio.Event()
+        self._sending: set[asyncio.Task] = set()  # merge sends to network devices, not awaited
         self._end: str | None = None
         self._t0 = 0.0
         self._r0 = self.round
@@ -67,6 +68,10 @@ class StreamingCoordinator(Coordinator):
     def _cut_off(self, r: int, now: float) -> float:
         """Seconds left before round r's jobs are cut off."""
         return max(0.0, self._start_of(r) + self.cfg.deadline_factor * self.cfg.target_seconds - now)
+
+    def keep_from(self, rnd: int) -> int:
+        """Bulk objects of the rounds a job may still be running in (it is cut off deadline_factor rounds in)."""
+        return rnd - math.ceil(self.cfg.deadline_factor) - 1
 
     def join(self, device) -> None:
         """A (re)joining device downloads the global model again for its next job."""
@@ -168,7 +173,8 @@ class StreamingCoordinator(Coordinator):
             self._inflight[(r, did)] = served
             self.log.event("job", round=r, device=did, samples=chunk_idx, steps=len(chunk_idx) // b)
             t = await self._phase(lambda: dev.stream(r, self._batch(chunk_idx), hyper, self.groups[g],
-                                                      change=self.half), self._cut_off(r, loop.time()))
+                                                      change=self.half, compress=self.compress),
+                                  self._cut_off(r, loop.time()))
             if isinstance(t, str):  # cut off: the device keeps what it trained and gets its next job
                 return self._drop(r, did, dev, t, "train", self._inflight.pop((r, did)))
             now = loop.time()
@@ -189,8 +195,10 @@ class StreamingCoordinator(Coordinator):
 
     def _drop(self, r: int, did: str, dev, reason: str, phase: str, served: torch.Tensor) -> None:
         self.pool.give_back(served)
-        if reason != "deadline" and not getattr(dev, "alive", False) and self.devices.get(did) is dev:
-            self.active.discard(did)  # gone; a still-connected device carries on
+        if reason != "deadline":  # an error: its reference may not be the host's any more, so it downloads again
+            self._ready.pop(did, None)
+            if not getattr(dev, "alive", False) and self.devices.get(did) is dev:
+                self.active.discard(did)  # gone; a still-connected device carries on
         self.log.event("dropped", round=r, device=did, reason=reason, phase=phase)
 
     # ---- closing rounds ----
@@ -223,16 +231,19 @@ class StreamingCoordinator(Coordinator):
         end = "max_rounds" if r >= self.cfg.max_rounds else self._target_reached(r, self._metrics)
         if r % self.cfg.checkpoint_every == 0:
             self._checkpoint()
-        if not end and len(self.active) < self.cfg.min_devices:
-            end = "no_devices"
+        if not end and not self.wait_for_devices and len(self.active) < self.cfg.min_devices:
+            end = "no_devices"  # network devices: the run carries on with those it has
         if not end and self._stop:
             end = "stop"
         if results:  # every device whose download is older than this round blends the group in
-            sent = start_weights({k: self.weights[k] for k in group}) if self.half else \
-                {k: self.weights[k] for k in group}
+            sent = StartSet(start_weights({k: self.weights[k] for k in group}) if self.half else
+                            {k: self.weights[k] for k in group})  # one encode for every network device
             for did in sorted(self.active):
                 if self._ready.get(did, r) < r:
-                    self.devices[did].merge(r, sent, self.alpha)
+                    task = self.devices[did].merge(r, sent, self.alpha)
+                    if task is not None:
+                        self._sending.add(task)
+                        task.add_done_callback(self._sending.discard)
         if end:
             self._end = end
             self._wake.set()
@@ -246,6 +257,13 @@ class StreamingCoordinator(Coordinator):
         self._note(self.round, self.weights, self._metrics)
         if self.round >= cfg.max_rounds:
             self._end = "max_rounds"
+        while self._end is None and self.wait_for_devices and len(self.active) < self.cfg.min_devices:
+            if self._stop:
+                self._end = "stop"
+                break
+            self._set_state("waiting")
+            self._wake.clear()
+            await self._wake.wait()
         self._t0, self._r0 = loop.time(), self.round
         self._set_state("running")
         closer = asyncio.create_task(self._close_rounds())
@@ -260,9 +278,9 @@ class StreamingCoordinator(Coordinator):
                 self._wake.clear()
                 await self._wake.wait()
         finally:
-            for t in [closer, *self._loops.values()]:
+            for t in [closer, *self._loops.values(), *self._sending]:
                 t.cancel()
-            await asyncio.gather(closer, *self._loops.values(), return_exceptions=True)
+            await asyncio.gather(closer, *self._loops.values(), *self._sending, return_exceptions=True)
         if self.checkpoint_round != self.round:  # the final checkpoint is always written
             self._checkpoint()
         await asyncio.gather(*self._checks)  # every verify event lands in the log before run_end
