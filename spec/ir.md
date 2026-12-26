@@ -68,7 +68,8 @@ A graph holds no tensor values. Weights and data arrive separately as tensor set
 
 `name` is the graph's internal name (from the tracer). The link fields are the names the outside world uses.
 A tensor the model makes itself (`torch.tensor([0, 2])` in its forward pass, a plain attribute, an interpolation matrix
-the exporter writes) is also a `const`: `state_dict` is then `const.<n>`, counted from 0.
+the exporter writes) is also a `const`: `state_dict` is then `const.<n>`, counted from 0. So is a frozen parameter
+(`requires_grad=False`), under its own `state_dict` name: it is sent with the weights and never trained.
 
 A `param` need not be trained: BatchNorm's running mean and variance are `param` entries (after the trained ones) that
 each step's output replaces with the layer's new running value, with no gradient or optimizer involved. To a runtime they
@@ -114,7 +115,7 @@ Allowed dtypes are the logical dtypes of [encoding.md](encoding.md): `float32`, 
 (`uint8` reserved). On the GPU they follow the encoding rules (int64 → int32, bool → u32).
 
 ### Exporter rules (export fails otherwise)
-- No in-place or `out=` ops, and no random ops. No buffers updated that aren't params
+- No in-place or `out=` ops, and no random ops except those built from `wgdt.dropout_mask.default` (below). No buffers updated that aren't params
   (BatchNorm's running statistics are, see Inputs; `num_batches_tracked` is left out, and `momentum=None`, which needs it,
   is refused).
 - Device-only kwargs (`device`, `layout`, `pin_memory`, `memory_format`) are dropped only if they hold their defaults
@@ -198,3 +199,6 @@ scalar), `step` (ref, int32 scalar), the output shape (ints), `p` (float), `stre
 - The same op stands for any Bernoulli draw in a model (stochastic depth, the dropout between LSTM layers): `mask > 0`
   is 1 with probability 1 − t / 256. A draw that keeps with probability q has t = round((1 − q) × 256); with t = 0 or
   256 it is all ones or zeros and there is no mask. The model's own scaling by 1 / q stays as it wrote it.
+- Other random numbers are built from it too. A mask of shape (16, ...) with t = 128 is 16 fair bits per element, bit k
+  worth 2^k: a whole number u in 0..65535. Uniform numbers are (u + 0.5) / 65536; normal ones are entry u of a `const` table,
+  sqrt(2) * erfinv(2 (u + 0.5) / 65536 - 1).
