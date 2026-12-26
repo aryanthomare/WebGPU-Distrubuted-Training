@@ -124,6 +124,13 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 - The comparison profiles' Intel speed and fixed costs are assumed; LAN runs of `configs/*-async.toml` against
   their sync configs are the next measurement.
 
+**Streaming mode (M7)**
+- **The global model lags the devices** by up to F rounds: each evaluation mixes groups averaged at different times
+  (Baby GPT, F = 2, simulated: validation 3.37 after round 2, when group 1 held only the first second's training).
+- A resumed streaming run loses each device's weights and optimizer state (checkpoints hold the global model), and
+  only the join check runs (a device's later jobs start from weights the host doesn't know).
+- Simulated only: protocol 6, the browser agent and a LAN run are stage 2.
+
 ## Risks
 - `make_fx` / core ATen decomposition APIs aren't fully stable, so the graph can change between torch versions.
 - Browser GPU limits (buffer size, workgroup limits) vary by device and may cap model and chunk size.

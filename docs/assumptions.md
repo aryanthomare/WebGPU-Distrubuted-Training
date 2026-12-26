@@ -453,8 +453,28 @@ When an assumption gets confirmed or overturned, move or edit it here.
   M11, simulated devices training with M3); 3b = networking (protocol.md server, simulated devices over localhost).
 - **Host libraries:** aiohttp for the HTTPS/WebSocket server (3b); run configs in **TOML** (stdlib `tomllib`);
   the self-signed certificate is generated with the `cryptography` package (same on Windows and the Mac).
+- **Streaming DiLoCo, stage 1 (user approved 2026-11-17; goal changed 2026-12-25;** design in
+  docs/superpowers/specs/2026-11-17-streaming-diloco-design.md): `mode = "streaming"`, on simulated devices only.
+  Devices train job after job from their own weights and AdamW state; round r (on a clock of `target_seconds`) averages
+  weight group `r mod F` (`fragments`, default 2) once every device given a job for it has reported (the barrier);
+  each device blends the averaged group in as `α·own + (1 − α)·global` (`merge_alpha`, default 0.5), optimizer state
+  untouched. Groups: each tensor, in order, to the group with the fewest values so far. Only the join check runs.
+  **The bar for stage 2 (user's choice, 2026-12-25):** the RTX 5080 and the M4 together, streaming, reach validation
+  1.45 on Baby GPT at least 10% sooner in simulated time than the RTX 5080 alone, with a best validation loss no
+  higher (medians of 3 seeds); before, the bar was "at most 10% more rows than sync on both devices".
 
 ## Assumed
+- **Streaming engine, build choices (2026-12-25, plan docs/superpowers/plans/2026-12-25-streaming-diloco-stage1.md):**
+  - Rounds are numbered from 1; round r runs from `T0 + (r − r0 − 1) × target_seconds` to `T0 + (r − r0) ×
+    target_seconds` (`r0`: the round the run starts from).
+  - Every job, a joining device's first included, goes to the earliest round after the device's last whose end is at
+    least half a round away, so a device that falls behind skips rounds. A joining device downloads the model and runs
+    the probe before its first round is chosen; merges of rounds closed after its download are sent to it.
+  - The job after a download is sized from the probe and the first job together (`fit_timing`), as sync rounds do.
+  - Stop ends the run after the next round closes; fewer than `min_devices` ends it with `no_devices` (waiting for
+    devices needs real ones, stage 2).
+  - A job still running `deadline_factor × target_seconds` after its round's start is cut off; the device keeps what
+    it trained.
 - **MNIST data (MNIST MLP step):** the four standard files from PyTorch's mirror (ossci-datasets.s3.amazonaws.com),
   checked by MD5, cached in `data/mnist/` (git-ignored). All 70k images form one dataset and the run's seeded
   `test_fraction` split picks the test part (not the official 60k/10k split). Pixels are float32 in [0, 1], no
