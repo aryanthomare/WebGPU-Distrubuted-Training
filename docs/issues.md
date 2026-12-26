@@ -145,6 +145,12 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   Mac, against ~90 s; docs/benchmarks.md). Open: untested on other models, and 0 against 0.1 rests on one run.
 - `fragments = 4` was worse still on Baby GPT (validation 1.80-1.88 after 5 min, `merge_alpha` 0.5; stopped there).
 - The blend runs on the CPU (~21 MB a round for nanogpt-char); a GPU kernel if merges show up in step timings.
+- **Float16 streaming can count a device's movement twice** (2026-12-25, simulated; not seen in a LAN run, nor looked for).
+  A float16 job uploads its change since the last merge of its group. A device that finishes early can upload round r's
+  change before round r - F has closed: its change then still holds what it already sent for round r - F, and
+  `StreamingCoordinator._close` adds both to the master. Seen with `mnist-resnet`, `fragments = 1`, 0.3 s rounds: every
+  running variance went to 0 and the test loss to 5e8 for one round. Trained weights take the same path. Float32 runs send
+  the weights themselves and are not affected. Until it is fixed, don't train a BatchNorm model with float16 streaming.
 - No prefetch in streaming mode: a job's first part downloads when the job starts.
 - At a New run, a device still training the last run's streaming job fails its next part (pruned) and logs a
   `hash_mismatch` in the new run's log; the new probe follows. A `run_state` "ended" could stop the job instead.
