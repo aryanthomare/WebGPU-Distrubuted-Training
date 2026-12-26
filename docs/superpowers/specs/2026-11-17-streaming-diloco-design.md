@@ -15,13 +15,21 @@ relies on its join check.
 - **Devices idle while the host works.** A sync round is probe, train, upload, then wait for the host to average
   and evaluate before the next download. `nanogpt-char` on the LAN (2026-11-16): ~28 s of training in a ~55 s
   round; ~40 s once checks stop holding up rounds, so up to ~40% more training time is there to win. Baby GPT:
-  15 s of training in a 16.4 s round (~9%).
+  15 s of training in a 16.4 s round (~9%). Updated 2026-12-25: with checks and evaluation off the round,
+  `nanogpt-char` rounds take 34.3 s for 30 s of training (~12% left to win), Baby GPT 15.6 s for 15 s
+  (docs/benchmarks.md, "Evaluation off the round").
+- **Two devices lose to the faster one alone** (2026-12-25, LAN, `nanogpt-char`, one run each; docs/benchmarks.md,
+  "Does the Mac help the RTX?"): the RTX 5080 alone reached every validation loss sooner than the RTX with the M4
+  (8x slower), and its best loss was as good. The point of more devices is to beat the fastest one alone; sync
+  averaging doesn't today.
 - **Every round moves the whole model both ways,** all at the round boundary.
 
 ## Success
 - A streaming run on simulated devices trains to the same stopping rules as sync (max_rounds, target, patience,
   best round, checkpoints), with no device waiting between jobs.
-- The experiment below gives a pass or fail against the bar, written up in docs/benchmarks.md.
+- The experiment below gives a pass or fail against the bar, written up in docs/benchmarks.md. **The goal (user's
+  choice, 2026-12-25): the RTX 5080 and the M4 together, streaming, beat the RTX 5080 alone**, not only sync on the
+  same two devices.
 
 ## Must hold
 - `spec/protocol.md`, `device/` and real-device runs are unchanged. `host.serve` and `scripts.lan_series` refuse
@@ -131,8 +139,8 @@ delay_s}`, logged when the device reports it (`delay_s`: from the round's last u
   merge delay stands in for them). `TrainResult` gains `merges`.
 - `host/experiments/config.py`: the settings and checks.
 - `host/experiments/compare.py`: `streaming` in `--modes`; `--fragments`, `--merge-alpha`, `--merge-delay`;
-  `--rows-to LOSS` (rows trained when validation loss first crosses LOSS, interpolated linearly between the two
-  evaluations around the crossing).
+  `--seconds-to LOSS` (simulated seconds from the run's start until validation loss first reaches LOSS, interpolated
+  linearly between the two evaluations around the crossing), printed with the rows trained by then.
 - `host/serve.py`, `scripts/lan_series.py`, `host/experiments/replay.py`: refuse streaming.
 
 ## Tests
@@ -157,17 +165,19 @@ delay_s}`, logged when the device reports it (`delay_s`: from the round's last u
   - resume continues the round numbering with devices restarted from the global model;
   - the same seed twice gives identical event logs.
 - **Config:** defaults; each error above.
-- **`compare`:** a streaming row; `--merge-delay` reaches the devices; `--rows-to` on a known curve.
+- **`compare`:** a streaming row; `--merge-delay` reaches the devices; `--seconds-to` on a known curve.
 - **Refusals:** `host.serve`, `lan_series`, `replay`.
 - The existing suites pass unchanged (sync and async untouched).
 
-## Measurement: does streaming cost quality?
+## Measurement: do the two devices, streaming, beat the RTX alone?
 Baby GPT (`configs/nanogpt-baby-lan.toml`), simulated RTX 5080 + M4 (`--devices rtx5080,m4`), seeds 0, 1, 2,
-360 simulated seconds of training per run (patience and targets off, so every arm gets the same budget).
+360 simulated seconds of training per run (patience and targets off, so every arm gets the same budget). Arm 0 is
+the RTX 5080 alone (`--devices rtx5080 --set min_devices=1`).
 
 | Arm | F | α | Merge delay | `target_seconds` | Rounds |
 |---|---|---|---|---|---|
-| 1 Sync (baseline) | - | - | - | 15 | 24 |
+| 0 Sync, RTX 5080 alone (baseline) | - | - | - | 15 | 24 |
+| 1 Sync, both devices | - | - | - | 15 | 24 |
 | 2 Overlap only | 1 | 0.5 | 1 s | 15 | 24 |
 | 3 Streaming | 2 | 0.5 | 1 s | 15 | 24 |
 | 4 Streaming | 4 | 0.5 | 1 s | 15 | 24 |
@@ -182,22 +192,25 @@ measure fewer bytes and less frequent syncing together. Arms 5 and 6 sync each g
 does: the bytes per second of sync, in transfers F times smaller, with no idle time. They cost the same compute
 (the steps per simulated second are the same).
 
-**Read per run:** rows trained to reach validation 1.45 (`--rows-to 1.45`), best validation loss, validation loss
+**Read per run:** simulated seconds, and rows trained, to reach validation 1.45 (`--seconds-to 1.45`), best validation loss, validation loss
 after 120, 240 and 360 s of rounds (rounds 8, 16 and 24 at 15 s), values synced per round (group sizes).
 
-**Bar for stage 2 (approved):** a streaming arm with F = 2 or 4, α = 0.5 and a 1 s merge delay (arms 3 to 6) needs
-at most 10% more rows than sync to reach 1.45 (median of the seeds), with a best validation loss within 0.02 of
-sync's (medians). Arms 2, 7 and 8 explain the result; they do not decide it. The arm that passes with the fewest
-bytes per second becomes stage 2's starting config.
+**Bar for stage 2 (changed 2026-12-25; was: at most 10% more rows than sync on both devices):** a streaming arm
+with F = 2 or 4, α = 0.5 and a 1 s merge delay (arms 3 to 6) must reach validation 1.45 at least 10% sooner, in
+simulated seconds, than the RTX 5080 alone (arm 0; medians of the seeds), with a median best validation loss no
+higher than arm 0's. Time, not rows: two devices train more rows per second, so the question is whether those rows
+are worth having. The 10% margin keeps seed noise from deciding it. Arms 1, 2, 7 and 8 explain the result; they do
+not decide it. Of the arms that pass, the one with the fewest bytes per second becomes stage 2's starting config.
 
 **If no arm passes:** the numbers go in docs/benchmarks.md, the idea goes back to docs/future.md with what was
 learned, and stage 2 is not built. The engine stays, as `compare`'s third mode.
 
-**Order and cost.** The sync baseline runs first, on today's code (its crossing is read from the event log). If a
-sync seed does not reach 1.45 within the budget, stop and pick a new target with the user before the streaming arms
-run. M3 takes 23 ms per Baby
+**Order and cost.** Arms 0 and 1 run first, on today's code (their crossings are read from the event logs). Stop and
+talk with the user before the streaming arms run if a seed of arm 0 does not reach 1.45 within the budget (pick a
+new target), or if arm 1 reaches 1.45 sooner than arm 0: the LAN showed the opposite, so the simulation would be
+missing the effect this stage is meant to beat. M3 takes 23 ms per Baby
 GPT step on the Mac (measured 2026-11-17; 24 ms when called one step at a time), and a 15 s round is ~3,800 steps
-(RTX 3,268 + M4 536), so a run is ~35 minutes and the 24 runs are ~14 hours of compute: an overnight job with a
+(RTX 3,268 + M4 536), so a run is ~35 minutes and the 27 runs are ~15 hours of compute: an overnight job with a
 few runs side by side.
 
 `nanogpt-char` is too slow to simulate (4-5 s per M3 step); it is measured on the LAN in stage 2.
