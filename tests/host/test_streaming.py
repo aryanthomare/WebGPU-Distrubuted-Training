@@ -213,3 +213,147 @@ def test_merge_survives_a_cut_off_job(tiny):                          # Review F
 
     r3, _ = run_virtual(go())
     assert [m["round"] for m in r3.merges] == [5] and r3.merges[0]["step"] > 0
+
+
+# ---- Task 4: the streaming engine ----
+import json  # noqa: E402
+from dataclasses import replace  # noqa: E402
+
+from host.coordinator.async_engine import make_coordinator  # noqa: E402
+from host.experiments.runlog import RunLog  # noqa: E402
+
+S = RunConfig(name="st", mode="streaming", target_seconds=0.3, max_rounds=6, checkpoint_every=2, min_devices=2,
+              verify_steps=4)
+
+
+class Rec(SimDevice):
+    """A simulated device that keeps each streaming result by round."""
+
+    @property
+    def out(self):
+        return self.__dict__.setdefault("_out", {})
+
+    async def stream(self, rnd, *a, **kw):
+        self.out[rnd] = t = await super().stream(rnd, *a, **kw)
+        return t
+
+
+def sdev(name, per=1e-3, cls=SimDevice, **kw):
+    return cls(name, 0.05, per, wait=True, **kw)
+
+
+def srun(cfg, devices, path, watch=None, **kw):
+    """Run on the virtual clock. watch(c, event, now) sees each event as it is logged. Returns (c, summary, events)."""
+    c = make_coordinator(cfg, devices, path, **kw)
+    if watch:
+        import asyncio as _a
+        c.log.listeners.append(lambda e: watch(c, e, _a.get_running_loop().time()))
+    summary, _ = run_virtual(c.run_async())
+    ev = [json.loads(line) for line in (summary.run_dir / "events.jsonl").read_text().splitlines()]
+    return c, summary, ev
+
+
+def of(ev, kind):
+    return [e for e in ev if e["event"] == kind]
+
+
+def snapshots(store):
+    """A watch() that keeps the global weights after each round's averaging (its eval event)."""
+    def watch(c, e, now):
+        if e["event"] == "eval":
+            store[e["round"]] = dict(c.weights)
+    return watch
+
+
+def test_make_coordinator_picks_streaming(tmp_path):
+    from host.coordinator.streaming_engine import StreamingCoordinator
+    c = make_coordinator(S, [], tmp_path)
+    assert type(c) is StreamingCoordinator
+    c.log.close()
+
+
+def test_round_changes_only_its_group(tmp_path):
+    w = {}
+    c, s, ev = srun(S, [sdev("a"), sdev("b", 3e-3)], tmp_path, watch=snapshots(w))
+    w[0] = dict(build_run(S).weights)
+    g = groups(w[0], 2)
+    assert s.rounds == 6 and sorted(w) == list(range(7))
+    for r in range(1, 7):
+        assert all(torch.equal(w[r][k], w[r - 1][k]) for k in g[(r + 1) % 2])  # the other group
+        assert any(not torch.equal(w[r][k], w[r - 1][k]) for k in g[r % 2])
+    assert all(e["group"] == e["round"] % 2 for e in of(ev, "result"))
+
+
+def test_one_device_f1_global_equals_its_upload(tmp_path):
+    w, d = {}, sdev("a", cls=Rec)
+    srun(replace(S, min_devices=1, fragments=1, max_rounds=4), [d], tmp_path, watch=snapshots(w))
+    assert all(torch.equal(w[r][k], d.out[r].weights[k]) for r in range(1, 5) for k in w[r])
+
+
+def test_average_is_weighted_by_samples(tmp_path):
+    w, a, b = {}, sdev("a", cls=Rec), sdev("b", 3e-3, cls=Rec)
+    srun(replace(S, fragments=1, max_rounds=2), [a, b], tmp_path, watch=snapshots(w))
+    ra, rb = a.out[1], b.out[1]
+    n = ra.samples + rb.samples
+    for k in w[1]:
+        assert torch.allclose(w[1][k], ra.weights[k] * (ra.samples / n) + rb.weights[k] * (rb.samples / n))
+
+
+def _times(store):
+    def watch(c, e, now):
+        store.append((e["event"], e.get("device"), e.get("round"), now))
+    return watch
+
+
+def test_no_waiting(tmp_path):
+    t = []
+    devs = [sdev("a", merge_delay_s=1.0), sdev("b", 3e-3, merge_delay_s=1.0)]  # merges slower than a round
+    srun(S, devs, tmp_path, watch=_times(t))
+    for d in ("a", "b"):
+        mine = [x for x in t if x[1] == d and x[0] in ("job", "result")]
+        for prev, nxt in zip(mine, mine[1:]):
+            if prev[0] == "result":
+                assert nxt[0] == "job" and nxt[3] == prev[3]  # the next job starts as the last one ends
+
+
+def test_jobs_follow_the_round_clock(tmp_path):
+    t = []
+    srun(replace(S, max_rounds=8), [sdev("a"), sdev("b", 3e-3)], tmp_path, watch=_times(t))
+    t0 = next(x[3] for x in t if x[0] == "run_start")
+    for d, per in (("a", 1e-3), ("b", 3e-3)):
+        results = [x for x in t if x[0] == "result" and x[1] == d]
+        assert len(results) >= 6
+        for _, _, r, now in results[1:]:  # after the first job (sized from the probe, to half the time left)
+            assert abs(now - (t0 + r * S.target_seconds)) <= per * S.batch_size + 1e-9
+
+
+def test_fedopt_steps_only_the_group(tmp_path):                         # Review Focus 4
+    m = {}
+
+    def watch(c, e, now):
+        if e["event"] == "eval":
+            m[e["round"]] = {k: v.clone() for k, v in c.strategy.m.items()}
+
+    cfg = replace(S, strategy="fedopt", server_optimizer="nesterov", max_rounds=2)
+    srun(cfg, [sdev("a"), sdev("b", 3e-3)], tmp_path, watch=watch)
+    g1 = groups(build_run(cfg).weights, 2)[1]  # round 1 syncs group 1, round 2 group 0
+    assert set(m[1]) == set(g1) and all(torch.equal(m[2][k], m[1][k]) for k in g1)
+
+
+def test_stopping_rules(tmp_path):
+    c, s, ev = srun(S, [sdev("a"), sdev("b", 3e-3)], tmp_path / "max")
+    assert (s.stopped_by, s.rounds, ev[-1]["event"], ev[-1]["mode"]) == ("max_rounds", 6, "run_end", "streaming")
+    evals = {e["round"]: e["loss"] for e in of(ev, "eval")}
+    assert s.best_round == min(evals, key=evals.get) and RunLog.read_best(s.run_dir)[0] == s.best_round
+    c, s, ev = srun(replace(S, target_loss=10.0), [sdev("a"), sdev("b", 3e-3)], tmp_path / "target")
+    assert (s.stopped_by, s.rounds) == ("target_loss", 1)
+
+
+def test_join_check_only(tmp_path):
+    c, s, ev = srun(S, [sdev("a"), sdev("b", 3e-3)], tmp_path)
+    first = {}
+    for e in of(ev, "result"):
+        first.setdefault(e["device"], e["round"])
+    v = of(ev, "verify")
+    assert sorted((e["device"], e["round"], e["level"]) for e in v) == [("a", first["a"], "join"), ("b", first["b"], "join")]
+    assert all(e["ok"] for e in v)

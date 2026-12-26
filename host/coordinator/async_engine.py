@@ -18,6 +18,9 @@ def staleness_weight(s: int) -> float:
 
 
 def make_coordinator(cfg: RunConfig, devices: list, runs_root, **kw) -> Coordinator:
+    if cfg.mode == "streaming":
+        from host.coordinator.streaming_engine import StreamingCoordinator  # it imports this module's base
+        return StreamingCoordinator(cfg, devices, runs_root, **kw)
     return (AsyncCoordinator if cfg.mode == "async" else Coordinator)(cfg, devices, runs_root, **kw)
 
 
