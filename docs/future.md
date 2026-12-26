@@ -60,8 +60,8 @@ Refused in part:
 
 Untested: Hugging Face models (the library isn't installed), models with more than one input or target.
 
-**Slow, not refused:** `scatter_add` looks at the whole row for each output, so its time grows with the square of the row
-length (106 ms for 64 rows of 16,384 on the Mac M4; docs/benchmarks.md, 2026-12-26). Sorting by index first would fix it.
+**Slow, not refused:** `cumprod`, `cummax` and `cummin` use one thread per row, and sorting one workgroup per row, so one very
+long row leaves the GPU idle (`cumsum` runs in blocks; a block's product could overflow where the running product doesn't).
 
 **Why it's parked:** each needs a new kind of kernel, or a change to what a step may update, for few models.
 

@@ -259,3 +259,7 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   and pooling, sorting and `topk`, running sums, scatter, noise in a model, Fourier transforms, `x[i] = v`, frozen parameters,
   resampling, CTC and other losses. Every supported case matches PyTorch on M3 (noise by its statistics), and every node of the eight family graphs
   matches M3 on the RTX 5080 and the Mac M4. A VAE and a mixture of experts train on the PC + Mac.
+- [x] Faster index writes, running sums and reductions (2026-12-26; docs/superpowers/specs/2026-12-26-faster-ops-design.md): a
+  kernel may use scratch values between its parts; `index_put` and `scatter` read only the entries aimed at each output; long
+  `cumsum` rows and `sum` / `mean` / `amax` / `amin` with few outputs run in blocks. STFT step 73 -> 2.4 ms and graph network step
+  30 -> 0.6 ms on the Mac M4, `mnist-resnet` 9.7 -> 6.8 ms on the RTX 5080 (docs/benchmarks.md).

@@ -1059,7 +1059,7 @@ nodes) and their training steps match on the RTX 5080 and the Mac M4, 45 tests o
 | 1,024 x 1,024 | 4.0 / 2.6 | 4.5 / 2.4 | 4.6 / 4.7 | 6.2 / 11.5 |
 | 64 x 16,384 | 4.5 / 1.9 | 4.2 / 3.4 | 6.9 / 12.6 | 14 / 105.8 |
 
-`scatter_add` grows with the square of the row length (docs/future.md, "Models that still don't export").
+`scatter_add` grew with the square of the row length; it no longer does (next section).
 
 **LAN runs**, PC + Mac, 20 rounds of 2 s, one run each:
 
@@ -1069,3 +1069,32 @@ nodes) and their training steps match on the RTX 5080 and the Mac M4, 45 tests o
 | `mnist-moe` (run 20261226-125620) | best 0.0849 (round 7) | 97.8% | 79 s | 2.2e-7, 1.6e-7 |
 
 Neither was compared with the RTX alone.
+
+## Index writes, running sums and reductions (2026-12-26)
+
+Single-layer training steps at realistic sizes, ms per whole step before and after (timed as `npm run bench` does, headless Chrome,
+one run each; the last three are existing models, two runs before):
+
+| Step | RTX 5080 | Mac M4 | What changed |
+|---|---|---|---|
+| STFT of 8 x 16,000 samples | 12.1 -> 1.1 | 72.9 -> 2.5 | `index_put`, `mean` |
+| Graph network, 2,048 nodes, 16,384 edges | 5.5 -> 0.7 | 30.3 -> 0.6 | `index_put`, `mean` |
+| Embedding, 8,192 words | 1.9 -> 0.5 | 14.6 -> 0.5 | `index_put` |
+| `F.unfold`, 8 x 16 x 32 x 32 | 3.1 -> 0.6 | 12.0 -> 1.1 | `index_put`, `mean` |
+| `cumsum`, 8 rows of 65,536 | 8.5 -> 1.1 | 10.2 -> 0.7 | `cumsum` |
+| `cumsum`, one row of 1,048,576 | 85.5 -> 2.6 | 146.7 -> 2.1 | `cumsum`, `mean` |
+| `grid_sample`, 8 x 16 x 32 x 32 | 1.4 -> 1.0 | 4.5 -> 2.2 | `scatter_add` |
+| Sorting 32 rows of 4,096 | 1.5 -> 1.2 | 4.6 -> 1.2 | `scatter` |
+| Conv3d, 4 x 16 x 8 x 32 x 32 | 6.4 -> 4.6-4.9 | 17.7 -> 14.3-15.7 | `mean` |
+| CTC, 64 steps, batch 16 | 5.3-5.5 -> 7.1 | 4.3-5.1 -> 4.2 | nothing in the end: the same 2,287 kernels (RTX: noise) |
+| `mnist-resnet`, batch 32 | 9.5-9.9 -> 6.9 | 18.6 -> 16.2 | `sum`, `mean` (BatchNorm) |
+| `bench_mlp`, batch 16,384 | 31.3-31.8 -> 30.2 | 146.6 -> 146.1 | `sum` |
+| `nanogpt-baby`, batch 12 | 2.6-2.9 -> 2.6-2.7 | 6.4-6.5 -> 6.5 | - |
+
+`index_put` alone, ms per call before -> after (RTX; Mac): 50,257 x 384 with 4,096 entries 51.7 -> 0.25; 608 -> 1.6. All of
+16,384 entries on one row: 1.97 -> 1.03; 14.4 -> 3.5. Character vocabulary (65 x 384, 768 entries): 0.028 -> 0.043; 0.17 -> 0.036.
+
+What was tried and dropped: atomic adds (55 ms when every entry hits one row, RTX); lists in no fixed order (runs no longer repeat
+exactly); partial sums laid out by output (`bench_mlp` 5% slower on the Mac: neighbouring threads read far-apart rows).
+
+Left: convolution backward is 77-81% of the kernel time of `mnist-resnet`, `mnist-vae` and Conv3d. The iPhone was not measured.

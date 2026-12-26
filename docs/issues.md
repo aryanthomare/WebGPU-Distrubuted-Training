@@ -24,12 +24,10 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   with its means off by 2e-6 (the GPU's rounding there) drifts the same way: losses by up to 3e-3 in 6 steps, a round of
   53 steps' weights by 0.4-0.5. Both ResNet configs check only the
   first 3 steps, within 3e-3 (the RTX is 3e-4 off there).
-- **BatchNorm's sums take 26-30% of a ResNet step on the RTX 5080** (19-20% on the Mac M4; docs/benchmarks.md, 2026-12-26). Each
-  output of a `sum` over samples and positions is one thread looping over 25,088 values at batch 32 on the first stage. The
-  split sums only cover sums over leading dims, and these keep dim 1.
 - **AlexNet and VGG need single buffers of 144 and 392 MiB,** which some phones refuse (WebGPU's default is 128 MiB).
 - **Convolution kernels are still direct** (one thread per output element; matmul is tiled since 2026-11-10).
-  Convolution backward's weight gradient loops over every sample and position per weight. LeNet-5 on the RTX 5080
+  Convolution backward is now 77-81% of a `mnist-resnet` or `mnist-vae` step (2026-12-26): the next target.
+  Its weight gradient loops over every sample and position per weight. LeNet-5 on the RTX 5080
   gains only 1.4x from batch 8 to 64 because of it (docs/benchmarks.md). Tile it when a CNN's speed matters.
 - **Matmul tile size per GPU is untuned.** The 64x64 tile gives 6,811 GFLOP/s on the RTX 5080 and 1,114 on the
   M4 (target 400: met), 153 on the iPhone. Unmeasured on the Intel GPUs; the constants are at the top of
@@ -37,8 +35,6 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 - **Softmax is one thread per row.** In `nanogpt-char` the 6 attention softmaxes (256-wide rows) are the slowest
   kernels, ~4.1 ms each, ~13% of a 189 ms step on the RTX 5080. A workgroup per row (shared-memory max and sum) would
   cut that; longer contexts make it worse.
-- **`index_put` (embedding backward) scans every index for every output element.** Fine for 65 characters; a
-  50k-token vocabulary would make it slow. Sort or atomically accumulate when a big vocabulary arrives.
 - **Small transformers are kernel-bound:** `nanogpt-baby` runs 655 kernels for 4 GFLOP per step (864 GFLOP/s).
   Fusing more (layer norm, AdamW's update chain per tensor) would help small models most.
 - **Long steps and the Windows GPU watchdog.** Steps per command buffer now shrink with the graph's kernel count
@@ -51,7 +47,7 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 - **Mac-only test failures** (2026-11-11, also on the older `main`, not from the reg8 fix): in `npm test` on the M4,
   (1) fused and unfused `gpt_tiny_adamw`/`gpt_tiny_muon` differ by ~2e-6 on near-zero `c_attn.bias` gradients (the
   1e-6 relative tolerance is tighter than float noise there?), and (2) `log_softmax` of a row filled with float32 min
-  gives 0, not -log(4) (softmax per row on Metal). Open: is (2) a real Metal bug in `reduce.js`'s row kernel? A fully
+  gives 0, not -log(4) (softmax per row on Metal), and (3) `sin(100)` is 2.4e-6 off (seen 2026-12-26, older code too). Open: is (2) a real Metal bug in `reduce.js`'s row kernel? A fully
   masked row doesn't occur in causal attention, but Hugging Face-style masks can make one.
   Also in pytest on the Mac (2026-11-13, on `main` too): `test_kernel_cases.py::test_mnist_env_fixture_matches_record`
   recomputes the full-size MNIST probe on the CPU and compares it with the PC's recording at atol 1e-6; ARM PyTorch

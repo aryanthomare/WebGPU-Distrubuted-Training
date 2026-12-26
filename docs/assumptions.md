@@ -4,6 +4,8 @@
 When an assumption gets confirmed or overturned, move or edit it here.
 
 ## Decided
+- Faster index writes, running sums and reductions (approved 2026-12-26, docs/superpowers/specs/2026-12-26-faster-ops-design.md): the
+  device decides how to run them when it loads a graph; the graph format, the protocol and M3 don't change.
 - Wider operation coverage (approved 2026-12-26, docs/superpowers/specs/2026-12-26-wider-ops-design.md):
   - Rewrites first, plus a few general kernels: running scan, sort, scatter, arg-reduce, and one-line maths.
   - A frozen parameter (`requires_grad=False`) is a `const` input: sent to devices, never trained or averaged.
@@ -502,6 +504,9 @@ When an assumption gets confirmed or overturned, move or edit it here.
   - With network devices the run waits for `min_devices` before its first round, then carries on below it.
   - The host keeps bulk objects of the last `ceil(deadline_factor) + 1` rounds.
   - No `prefetch` in streaming mode; `replay` refuses streaming runs.
+- **Faster index writes:** entries aimed at one target are added in their own order, so a run repeats exactly (one more pass than
+  the approved design). The thresholds (1/32 for a crowded target, 2^20 reads for the single kernel, rows over 256 and
+  reductions of 256 values into up to 4,096 outputs in blocks) were set on the RTX 5080 and the Mac M4, not on a phone.
 - **Wider operation coverage, choices of the rewrites:** a random number has 16 bits: `rand` takes 65,536 values, `randn` is a
   table of 65,536 normal quantiles (at most 4.32 from the mean), and a probability is rounded to 1/65536. Of equal values `topk`
   takes the lowest position and `x[i] = v` keeps the last write (PyTorch leaves both open). `erfc` is `1 - erf`, so it loses

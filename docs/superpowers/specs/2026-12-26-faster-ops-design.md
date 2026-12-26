@@ -27,8 +27,12 @@ leave most of the GPU idle or do needless work, and take up to 98% of a step:
   (`scratch: { name, dtype, shape }`, named `<node>#<what>`). It is planned, allocated and reused like any other value, lives only
   inside the node, and more than one part may write it. The graph format, the protocol and M3 don't change.
 - **Index writes** (`index_put`, the `scatter` family): (1) the list heads are cleared; (2) one thread per entry puts itself at the
-  front of its target's list with an atomic exchange; (3) one thread per output element walks its target's list. Plain writes
-  keep the last entry (the largest position), so they stay exact. Sums are added in no fixed order: runs differ by float32 rounding.
+  front of its target's list with an atomic exchange; (3) one thread per target puts its list in ascending order; (4) one thread per
+  output element walks its target's list.
+  - Changed while building: step (3) was not in the approved design, which let sums differ by rounding between runs. The
+    existing tests expect repeatable results, so entries are now added in their own order, as in M3.
+  - A target with more than 1/32 of the entries that could aim at it is marked crowded and looks through them all, as before.
+  - Small cases (up to 2^20 reads in all, or 32 entries per target's line) keep the single kernel: more passes cost more there.
 - **Running sums** (`cumsum`, `logcumsumexp`): a long row is cut into blocks of about its square root. (1) one thread per block
   totals it; (2) one thread per block takes in the totals before it, then runs along the block.
 - **Reductions** (`sum`, `mean`, `amax`, `amin`) with few outputs over many values: (1) partial results over blocks of the reduced
@@ -41,3 +45,5 @@ sorting, convolution backward.
 Each kernel's direct tests run at sizes that take the new path, against values computed in float64; the family graphs and every
 other fixture are compared with M3 on the RTX 5080 and the Mac M4. Then the 17 steps are profiled again, plus `bench_mlp`,
 `nanogpt-baby` and `mnist-resnet`, which must not get slower.
+
+Results: docs/benchmarks.md, "Index writes, running sums and reductions".
