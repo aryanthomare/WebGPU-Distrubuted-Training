@@ -3,7 +3,8 @@ import math
 
 import torch
 
-from host.exporter.rewrites import UnsupportedModel
+from host.exporter import rewrites
+from host.exporter.rewrites import UnsupportedModel, constant
 
 A = torch.ops.aten
 
@@ -105,4 +106,81 @@ ORDER = {
     A.bucketize.Tensor: lambda x, edges, **options: _searchsorted(edges, x, **options),
 }
 
-REWRITES = {**MATHS, **ORDER}
+
+def _whole(shape):
+    """A random whole number in 0..65535 per element, as a float: 16 fair bits from one dropout mask (spec/ir.md)."""
+    if 16 * math.prod(shape) >= 2**32:
+        raise UnsupportedModel(f"random numbers of shape {list(shape)} (the limit is 2^28 of them)")
+    bits = rewrites.draw_mask((16, *shape), 0.5, 128)  # 0 or 2
+    return (bits * torch.pow(2.0, torch.arange(-1, 15)).view(16, *[1] * len(shape))).sum(0)
+
+
+def _uniform(shape, low=0.0, high=1.0):
+    return (_whole(shape) + 0.5) * ((high - low) / 65536) + low
+
+
+def _normal(shape):
+    table = constant(lambda: (math.sqrt(2) * torch.erfinv((2 * torch.arange(65536, dtype=torch.float64) + 1) / 65536 - 1)).float())
+    return A.embedding.default(table.view(-1, 1), _whole(shape).to(torch.int64)).view(shape)
+
+
+def _randint(low, high, shape, dtype=None):
+    if not 0 < high - low <= 65536:
+        raise UnsupportedModel(f"randint with {high - low} different numbers is not supported (at most 65,536)")
+    return (_uniform(shape) * (high - low)).floor().to(dtype or torch.int64) + low
+
+
+def _exponential(shape, rate=1.0):
+    return -_uniform(shape).log() / rate
+
+
+def _multinomial(p, n, replacement=False, *, generator=None):
+    """The largest of log p + Gumbel noise is a draw with weights p; the n largest are n draws without replacement."""
+    if replacement:
+        p = p.unsqueeze(-2).expand(*p.shape[:-1], n, p.shape[-1])
+    keys = p.log() - _exponential(p.shape).log()
+    return A.argmax.default(keys, -1) if replacement else A.topk.default(keys, n)[1]
+
+
+def _rrelu(x, noise, lower=1 / 8, upper=1 / 3, training=False, generator=None):
+    slope = _uniform(x.shape, lower, upper) if training else torch.full_like(x, (lower + upper) / 2)
+    return torch.where(x < 0, x * slope, x), slope
+
+
+def _rrelu_backward(grad, x, noise, lower, upper, training, self_is_result):
+    return torch.where(x < 0, grad * (noise if training else (lower + upper) / 2), grad)
+
+
+def _factory(draw):
+    return lambda size, *, dtype=None, **_: draw(size).to(dtype or torch.get_default_dtype())
+
+
+def _like(draw):
+    return lambda x, *, dtype=None, **_: draw(x.shape).to(dtype or x.dtype)
+
+
+NOISE = {
+    A.rand.default: _factory(_uniform),
+    A.rand_like.default: _like(_uniform),
+    A.randn.default: _factory(_normal),
+    A.randn_like.default: _like(_normal),
+    A.normal_functional.default: lambda x, mean=0.0, std=1.0, *, generator=None: _normal(x.shape) * std + mean,
+    A.normal.Tensor_float: lambda mean, std=1.0, *, generator=None: _normal(mean.shape) * std + mean,
+    A.normal.float_Tensor: lambda mean, std, *, generator=None: _normal(std.shape) * std + mean,
+    A.normal.Tensor_Tensor: lambda mean, std, *, generator=None: _normal(torch.broadcast_shapes(mean.shape, std.shape)) * std + mean,
+    A.normal.float_float: lambda mean, std, size, *, dtype=None, **_: _normal(size) * std + mean,
+    A.uniform.default: lambda x, low=0.0, high=1.0, *, generator=None: _uniform(x.shape, low, high),
+    A.exponential.default: lambda x, rate=1.0, *, generator=None: _exponential(x.shape, rate),
+    A.randint.default: lambda high, size, *, dtype=None, **_: _randint(0, high, size, dtype),
+    A.randint.low: lambda low, high, size, *, dtype=None, **_: _randint(low, high, size, dtype),
+    A.randint_like.default: lambda x, high, *, dtype=None, **_: _randint(0, high, x.shape, dtype or x.dtype),
+    A.randint_like.low_dtype: lambda x, low, high, *, dtype=None, **_: _randint(low, high, x.shape, dtype or x.dtype),
+    A.bernoulli.default: lambda p, *, generator=None: (_uniform(p.shape) < p).to(p.dtype),
+    A.bernoulli.Tensor: lambda x, p, *, generator=None: (_uniform(x.shape) < p).to(x.dtype),
+    A.randperm.default: lambda n, *, dtype=None, **_: _sort(_uniform([n]), 0)[1].to(dtype or torch.int64),
+    A.multinomial.default: _multinomial,
+    A.rrelu_with_noise_functional.default: _rrelu,
+    A.rrelu_with_noise_backward.default: _rrelu_backward,
+}
+
+REWRITES = {**MATHS, **ORDER, **NOISE}

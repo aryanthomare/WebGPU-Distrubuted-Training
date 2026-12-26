@@ -164,12 +164,13 @@ def _cat(tensors, dim=0):
     return torch.cat([torch.cat(parts[k:k + 7], dim) for k in range(0, len(parts), 7)], dim)
 
 
-def _resize(x, rows, cols):
-    """(..., H, W) -> (..., H', W') with constant matrices: rows (H', H) mixes the rows and cols (W', W) the columns."""
-    lead, w = x.shape[:-2], cols.shape[0]
-    y = (x.reshape(-1, x.shape[-1]) @ cols.t()).view(*lead, x.shape[-2], w).transpose(-1, -2)
-    y = (y.reshape(-1, x.shape[-2]) @ rows.t()).view(*lead, w, rows.shape[0])
-    return y.transpose(-1, -2)
+def _resize(x, *matrices):
+    """The last dims of x mixed by constant matrices, one per dim in order: (out, in) turns a dim of `in` into `out`."""
+    for dim, m in zip(range(-1, -len(matrices) - 1, -1), reversed(matrices)):
+        y = x if dim == -1 else x.transpose(-1, dim)
+        y = (y.reshape(-1, y.shape[-1]) @ m.t()).view(*y.shape[:-1], m.shape[0])
+        x = y if dim == -1 else y.transpose(-1, dim)
+    return x
 
 
 def _pool_matrix(size, out):
@@ -181,50 +182,70 @@ def _pool_matrix(size, out):
 
 
 def _adaptive_pool(x, out):
-    return x.clone() if tuple(out) == tuple(x.shape[-2:]) else _resize(
-        x, *(constant(lambda n=n, o=o: _pool_matrix(n, o)) for n, o in zip(x.shape[-2:], out)))
+    return x.clone() if tuple(out) == tuple(x.shape[-len(out):]) else _resize(
+        x, *(constant(lambda n=n, o=o: _pool_matrix(n, o)) for n, o in zip(x.shape[-len(out):], out)))
 
 
-def _adaptive_pool_backward(grad, x):
+def _adaptive_pool_backward(grad, x, dims=2):
     return grad.clone() if grad.shape == x.shape else _resize(
-        grad, *(constant(lambda n=n, o=o: _pool_matrix(n, o).t().contiguous()) for n, o in zip(x.shape[-2:], grad.shape[-2:])))
+        grad, *(constant(lambda n=n, o=o: _pool_matrix(n, o).t().contiguous()) for n, o in zip(x.shape[-dims:], grad.shape[-dims:])))
 
 
 def _upsample(op):
-    """(forward, backward) of an upsampling operation. It mixes rows and columns separately and linearly, so its matrix
-    along one dim is what PyTorch's own `op` makes of unit inputs."""
+    """(forward, backward) of an upsampling operation. It mixes each dim separately and linearly, so its matrix along one
+    dim is what PyTorch's own `op` makes of unit inputs."""
+    dims = int(op.__name__.split(".")[0][-2])  # upsample_nearest2d
+    ones = [1] * (dims - 1)
+
     def matrix(size, out, options, scale):
-        units = torch.eye(size).view(1, size, size, 1)  # channel j holds a 1 in row j
-        return op(units, [out, 1], *options, scale, None)[0, :, :, 0].t().contiguous()
+        units = torch.eye(size).view(1, size, size, *ones)  # channel j holds a 1 in row j
+        return op(units, [out, *ones], *options, scale, *[None] * (dims - 1)).view(size, out).t().contiguous()
 
     def matrices(size, out, options):
-        *options, scale_h, scale_w = [*options, None, None][:len(op._schema.arguments) - 2]
-        return [(lambda n=n, o=o, s=s: matrix(n, o, options, s)) for n, o, s in zip(size, out, (scale_h, scale_w))]
+        n = len(op._schema.arguments) - 2 - dims
+        options, scales = options[:n], [*options[n:], *[None] * dims]
+        return [(lambda n=n, o=o, s=s: matrix(n, o, options, s)) for n, o, s in zip(size, out, scales)]
 
     def forward(x, out, *options):
-        return _resize(x, *(constant(m) for m in matrices(x.shape[-2:], out, options)))
+        return _resize(x, *(constant(m) for m in matrices(x.shape[-dims:], out, options)))
 
     def backward(grad, out, size, *options):
-        return _resize(grad, *(constant(lambda m=m: m().t().contiguous()) for m in matrices(size[-2:], out, options)))
+        return _resize(grad, *(constant(lambda m=m: m().t().contiguous()) for m in matrices(size[-dims:], out, options)))
     return forward, backward
 
 
-def _pair(v):
-    return list(v) * 2 if len(v) == 1 else list(v)
+def _each(v, dims):  # an option given once for every dim
+    return list(v) * dims if len(v) == 1 else list(v)
+
+
+def _depth_windows(x, size, stride, padding, dilation):
+    """3D convolution as 2D: each window of depths becomes channels. (N, C, D, H, W) -> (N * windows, C * size, H, W),
+    the windows' depths in x padded by `padding`, and that padded depth."""
+    x = _pad(x, [0, 0, 0, 0, padding, padding]) if padding else x
+    n, c, d, h, w = x.shape
+    at = constant(lambda: torch.arange(0, d - dilation * (size - 1), stride).unsqueeze(1) + dilation * torch.arange(size))
+    y = _index(x, [None, None, at]).permute(0, 2, 1, 3, 4, 5)
+    return y.reshape(n * at.shape[0], c * size, h, w), at, d
 
 
 def _convolution(x, w, bias, stride, padding, dilation, transposed, output_padding, groups):
     if x.dim() == 3:  # 1D: 2D of height 1
         return A.convolution.default(x.unsqueeze(2), w.unsqueeze(2), bias, [1, *stride], [0, *padding], [1, *dilation], transposed,
                                      [0, *output_padding], groups).squeeze(2)
-    if not transposed or x.dim() != 4:
+    dims = x.dim() - 2
+    s, p, d = (_each(v, dims) for v in (stride, padding, dilation))
+    if dims == 3 and not transposed:
+        y, at, _ = _depth_windows(x, w.shape[2], s[0], p[0], d[0])
+        y = A.convolution.default(y, w.reshape(w.shape[0], -1, *w.shape[3:]), bias, s[1:], p[1:], d[1:], False, [0, 0], groups)
+        return y.view(x.shape[0], at.shape[0], *y.shape[1:]).transpose(1, 2)
+    if not transposed or dims not in (2, 3):
         return NotImplemented
     # a transposed convolution is the input gradient of the ordinary one with the same weight
-    s, p, d, extra, channels = _pair(stride), _pair(padding), _pair(dilation), _pair(output_padding), w.shape[1] * groups
-    out = [(x.shape[2 + k] - 1) * s[k] - 2 * p[k] + d[k] * (w.shape[2 + k] - 1) + extra[k] + 1 for k in (0, 1)]
-    y = A.convolution_backward.default(x, x.new_zeros([x.shape[0], channels, *out]), w, None, s, p, d, False, [0, 0], groups,
+    extra, channels = _each(output_padding, dims), w.shape[1] * groups
+    out = [(x.shape[2 + k] - 1) * s[k] - 2 * p[k] + d[k] * (w.shape[2 + k] - 1) + extra[k] + 1 for k in range(dims)]
+    y = A.convolution_backward.default(x, x.new_zeros([x.shape[0], channels, *out]), w, None, s, p, d, False, [0] * dims, groups,
                                        [True, False, False])[0]
-    return y if bias is None else y + bias.view(1, -1, 1, 1)
+    return y if bias is None else y + bias.view(1, -1, *[1] * dims)
 
 
 def _convolution_backward(grad, x, w, bias_sizes, stride, padding, dilation, transposed, output_padding, groups, mask):
@@ -233,17 +254,29 @@ def _convolution_backward(grad, x, w, bias_sizes, stride, padding, dilation, tra
             grad.unsqueeze(2), x.unsqueeze(2), w.unsqueeze(2), bias_sizes, [1, *stride], [0, *padding], [1, *dilation], transposed,
             [0, *output_padding], groups, mask)
         return gx.squeeze(2) if mask[0] else None, gw.squeeze(2) if mask[1] else None, gb
-    if not transposed or x.dim() != 4:
+    dims = x.dim() - 2
+    s, p, d = (_each(v, dims) for v in (stride, padding, dilation))
+    if dims == 3 and not transposed:
+        y, at, depth = _depth_windows(x, w.shape[2], s[0], p[0], d[0])
+        n, c, _, *size = x.shape
+        gx, gw, gb = A.convolution_backward.default(
+            grad.transpose(1, 2).reshape(-1, grad.shape[1], *grad.shape[3:]), y, w.reshape(w.shape[0], -1, *w.shape[3:]), bias_sizes,
+            s[1:], p[1:], d[1:], False, [0, 0], groups, mask)
+        if mask[0]:  # every window's share goes back to the depths it read
+            gx = gx.view(n, at.shape[0], c, w.shape[2], *size).permute(0, 2, 1, 3, 4, 5)
+            gx = A.index_put.default(grad.new_zeros([n, c, depth, *size]), [None, None, at], gx, True).narrow(2, p[0], x.shape[2])
+        return gx, gw.reshape(w.shape) if mask[1] else None, gb
+    if not transposed or dims not in (2, 3):
         return NotImplemented
-    s, p, d = _pair(stride), _pair(padding), _pair(dilation)
-    gx = A.convolution.default(grad, w, None, s, p, d, False, [0, 0], groups) if mask[0] else None
-    gw = A.convolution_backward.default(x, grad, w, None, s, p, d, False, [0, 0], groups, [False, True, False])[1] if mask[1] else None
-    return gx, gw, grad.sum((0, 2, 3)) if mask[2] else None
+    gx = A.convolution.default(grad, w, None, s, p, d, False, [0] * dims, groups) if mask[0] else None
+    gw = A.convolution_backward.default(x, grad, w, None, s, p, d, False, [0] * dims, groups, [False, True, False])[1] if mask[1] else None
+    return gx, gw, grad.sum([0, *range(2, 2 + dims)]) if mask[2] else None
 
 
-# Functionalized in-place writes call this functional copy, which PyTorch has no derivative for
+# Functionalized in-place writes and detaches call these functional copies, which PyTorch has no derivative for
 _AUTOGRAD = torch.library.Library("aten", "IMPL")
 _AUTOGRAD.impl("copy", _copy, "Autograd")
+_AUTOGRAD.impl("detach_copy", lambda x: x.detach(), "Autograd")
 
 REWRITES = {
     A.mean.default: _mean,
@@ -263,6 +296,8 @@ REWRITES = {
     A.cat.default: _cat,
     A._adaptive_avg_pool2d.default: _adaptive_pool,
     A._adaptive_avg_pool2d_backward.default: _adaptive_pool_backward,
+    A._adaptive_avg_pool3d.default: _adaptive_pool,
+    A._adaptive_avg_pool3d_backward.default: lambda grad, x: _adaptive_pool_backward(grad, x, 3),
     A.convolution.default: _convolution,
     A.convolution_backward.default: _convolution_backward,
     A.bernoulli.p: _bernoulli,
@@ -273,7 +308,8 @@ REWRITES = {
     A.index_put.default: _index_put,
     A.index_select.default: lambda x, dim, index: _index(x, [None] * (dim % x.dim()) + [index]),
 }
-for _name in ("upsample_nearest2d", "_upsample_nearest_exact2d", "upsample_bilinear2d", "upsample_bicubic2d"):
+for _name in ("upsample_nearest2d", "_upsample_nearest_exact2d", "upsample_bilinear2d", "upsample_bicubic2d", "upsample_nearest1d",
+              "_upsample_nearest_exact1d", "upsample_linear1d", "upsample_nearest3d", "_upsample_nearest_exact3d", "upsample_trilinear3d"):
     _forward, _backward = _upsample(getattr(A, _name).default)
     REWRITES |= {getattr(A, _name).default: _forward, getattr(A, f"{_name}_backward").default: _backward}
 

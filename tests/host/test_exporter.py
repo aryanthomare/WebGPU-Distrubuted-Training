@@ -53,9 +53,9 @@ def test_nested_names_link_by_state_dict():                            # Review 
     assert list(res.weights) == list(dict(net.named_parameters()))
 
 
-class _Noise(nn.Module):  # a random op other than dropout (dropout is traced as masks: graph version 4)
+class _Noise(nn.Module):  # a random op that isn't built from the dropout mask (rewrites_math.py, NOISE)
     def forward(self, x):
-        return x + torch.rand_like(x)
+        return x + torch.poisson(x.abs())
 
 
 def test_random_ops_are_refused():
@@ -101,18 +101,19 @@ class _Ema(nn.Module):
         return y - self.ema
 
 
-def _frozen():
-    model = nn.Sequential(nn.Linear(2, 4), nn.BatchNorm1d(4), nn.Linear(4, 3))
-    model[1].weight.requires_grad_(False)
-    return model
+class _Strided(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.a = nn.Linear(2, 6)
+
+    def forward(self, x):
+        return self.a(x).as_strided((4, 3), (6, 2))
 
 
 @pytest.mark.parametrize("make, word", [
     (_Cached, "w: .*by reference"),
     (_Ema, "ema: .*replaced"),
-    (_frozen, "1.weight: .*requires_grad"),
-    (lambda: nn.Sequential(nn.Linear(2, 16), nn.Unflatten(1, (1, 4, 4)), nn.Conv2d(1, 3, 3, padding=1, padding_mode="circular"),
-                           nn.AdaptiveAvgPool2d(1), nn.Flatten()), "as_strided"),
+    (_Strided, "as_strided"),
 ])
 def test_silently_wrong_models_are_refused(make, word):
     with pytest.raises(ExportError, match=word):

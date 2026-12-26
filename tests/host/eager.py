@@ -25,8 +25,9 @@ def eager_update(model: nn.Module, loss, x, y, lr: float) -> tuple[dict[str, tor
     """The parameters after one plain SGD step of ordinary PyTorch, and the loss."""
     names, params = zip(*model.named_parameters())
     value = loss(model(x), y)
-    grads = torch.autograd.grad(value, params, allow_unused=True)
-    return {n: (p if g is None else p - lr * g).detach() for n, p, g in zip(names, params, grads)}, value.item()
+    model.zero_grad()
+    value.backward()  # not autograd.grad, which reentrant checkpointing refuses
+    return {n: (p if p.grad is None else p - lr * p.grad).detach() for n, p in zip(names, params)}, value.item()
 
 
 def assert_step_matches(make, x, y, loss, tol: float = 1e-5) -> dict:

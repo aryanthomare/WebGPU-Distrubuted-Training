@@ -95,7 +95,7 @@ def test_an_open_ended_slice_beside_in_place_writes():
 
 
 @pytest.mark.parametrize("fn, word", [(lambda h, x: h * h[x > 0].sum(), "boolean mask"),
-                                      (lambda h, x: x.index_put((I,), h), "accumulate")])
+                                      (lambda h, x: x.index_put((x > 0,), h.reshape(-1)[: int((X > 0).sum())]), "per element of the mask")])
 def test_other_indexing_is_refused(fn, word):
     with pytest.raises(ExportError, match=word):
         step(fn)
@@ -197,11 +197,6 @@ def test_cat_of_many(n, cats):
     assert len([s for s in sizes if s > 1]) <= cats and max(sizes) <= 7
 
 
-def test_other_norms_are_refused():
-    with pytest.raises(ExportError, match="norm of order 1"):
-        step(lambda h, x: h * torch.linalg.vector_norm(h, 1))
-
-
 def _exports():
     """Every committed fixture graph with the export that wrote it."""
     x, y = make_spiral()
@@ -218,6 +213,10 @@ def _exports():
     for name, (model, optimizer, _) in fixtures.TOKEN_FIXTURES.items():
         x, y = torch.randint(0, 65, (4, 16)), torch.randint(0, 65, (4, 16))  # two tensors: the tracer tells inputs apart by identity
         yield name, lambda m=model, o=optimizer, x=x, y=y: export(m(), fixtures.lm_loss, x, y, optimizer=o)
+    for name, (model, optimizer, _, data) in fixtures.LAYER_FIXTURES.items():
+        x, y = data(torch.Generator().manual_seed(0), 4)
+        loss = fixtures.lm_loss if data is fixtures._tokens else spiral_loss
+        yield name, lambda m=model, o=optimizer, x=x, y=y, loss=loss: export(m(), loss, x, y, optimizer=o)
 
 
 @pytest.mark.parametrize("name, make", list(_exports()), ids=[n for n, _ in _exports()])

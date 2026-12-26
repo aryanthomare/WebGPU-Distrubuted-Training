@@ -106,3 +106,8 @@ test('flip along one and two dims', async () => {
   assert.deepEqual((await run('flip.default', [x, { dims: [-1] }], { dtype: 'float32', shape: [2, 3] })).data, [3, 2, 1, 6, 5, 4]);
   assert.deepEqual((await run('flip.default', [x, { dims: [0, 1] }], { dtype: 'float32', shape: [2, 3] })).data, [6, 5, 4, 3, 2, 1]);
 });
+
+test('permute with dims counted from the end', async () => {
+  const x = { shape: [1, 2, 3], values: [1, 2, 3, 4, 5, 6] };
+  assert.deepEqual((await run('permute.default', [x, { dims: [0, -1, -2] }], { dtype: 'float32', shape: [1, 3, 2] })).data, [1, 4, 2, 5, 3, 6]);
+});

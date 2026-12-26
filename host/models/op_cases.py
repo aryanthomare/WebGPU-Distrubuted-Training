@@ -89,6 +89,25 @@ class _Bag(nn.Module):
         return self.bag((x > 0).long() + 2)
 
 
+class _Spectral(nn.Module):
+    """A Fourier neural operator's layer: the lowest frequencies times learned complex weights."""
+
+    def __init__(self):
+        super().__init__()
+        self.weight = nn.Parameter(torch.randn(2, 3, 4, 2) * 0.1)
+
+    def forward(self, x):
+        bins = torch.fft.rfft(x)
+        out = torch.zeros(len(x), 3, bins.size(-1), dtype=torch.cfloat)
+        out[:, :, :4] = torch.einsum("bix,iox->box", bins[:, :, :4], torch.view_as_complex(self.weight))
+        return torch.fft.irfft(out, n=x.size(-1))
+
+
+def _rotary(h):  # rotary positions as Llama's reference code writes them
+    turns = torch.polar(torch.ones(4, 2), torch.outer(torch.arange(4.0), torch.tensor([1.0, 0.1])))
+    return torch.view_as_real(torch.view_as_complex(h.view(-1, 4, 2, 2)) * turns).flatten(2)
+
+
 class _Steps(nn.Module):
     """A recurrent cell over 4 steps."""
 
@@ -256,6 +275,7 @@ LOSSES = {
 }
 
 FOURIER = {
+    "neural operator": Layer(_Spectral, (2, 8)), "rotary positions": _rotary,
     "rfft": lambda h: torch.fft.rfft(h).abs(), "rfft real": lambda h: torch.fft.rfft(h).real, "fft": lambda h: torch.fft.fft(h).imag, "fft2": lambda h: torch.fft.fft2(image(h)).real,
     "irfft": lambda h: torch.fft.irfft(torch.fft.rfft(h) * 2, n=WIDTH), "rfft2 and back": lambda h: torch.fft.irfft2(torch.fft.rfft2(image(h), norm="ortho") * image(h)[..., :3], norm="ortho"),
     "ifft": lambda h: torch.fft.ifft(torch.fft.fft(h, dim=0) * torch.fft.fft(h, dim=0), dim=0).real, "fftshift": lambda h: torch.fft.fftshift(torch.fft.fft(h)).abs(),
@@ -294,15 +314,15 @@ class CaseModel(nn.Module):
 
 # cases that must fail to export; they are left out of the GPU fixtures
 UNSUPPORTED = {
-    "one_hot", "Conv3d", "Conv3d options", "ConvTranspose3d", "ConvTranspose3d options", "conv replicate", "conv circular",
-    "max_pool3d", "max_pool3d options", "avg_pool3d", "avg_pool3d options", "adaptive_max_pool1d", "adaptive_max_pool2d",
-    "adaptive_max_pool3d", "adaptive_avg_pool3d", "grid_sample", "grid_sample nearest", "grid_sample border", "affine_grid",
-    "interpolate linear", "interpolate 1d", "interpolate trilinear", "interpolate 3d", "pad replicate", "pad circular",
-    "pad 1d replicate", "pad 1d circular", "pad 3d replicate", "pad 3d circular", "local_response_norm", "rand",
-    "rand of a shape", "randn", "reparameterised", "randint", "bernoulli", "gumbel_softmax", "gumbel_softmax hard", "normal",
-    "normal_", "uniform_", "randperm", "multinomial", "fractional_max_pool2d", "nn.RReLU", "nn.Bilinear",
-    "nn.EmbeddingBag mean", "nn.EmbeddingBag sum", "nn.EmbeddingBag max", "spectral_norm", "orthogonal", "cdist",
-    "cdist with itself", "cdist 1", "F.bilinear", "checkpoint", "checkpoint reentrant", "bce with logits", "gaussian nll",
-    "multi margin", "multilabel margin", "ctc", "rfft", "rfft real", "fft", "fft2", "irfft", "rfft2 and back", "ifft",
-    "fftshift", "view_as_real", "fnet", "stft", "inv", "det", "slogdet", "solve", "cholesky", "qr", "svdvals", "matrix_exp",
+    "fractional_max_pool2d", "spectral_norm", "orthogonal", "inv", "det", "slogdet", "solve", "cholesky", "qr", "svdvals",
+    "matrix_exp",
 }
+
+
+def family_model(family: str, seed: int = 0) -> CaseModel:
+    """Every supported case of a family in one model: one graph for the GPU checks (fixtures/ir/ops_<family>)."""
+    torch.manual_seed(seed)
+    return CaseModel([case for name, case in FAMILIES[family].items() if name not in UNSUPPORTED])
+
+
+GPU_FAMILIES = [family for family, cases in FAMILIES.items() if not set(cases) <= UNSUPPORTED]

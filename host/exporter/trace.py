@@ -15,6 +15,7 @@ from torch.utils._pytree import tree_map_only
 
 from host import dropout as masks  # registers torch.ops.wgdt.dropout_mask
 from host.exporter import rewrites
+from host.exporter.replaced import replaced_functions
 from host.exporter.rewrites import UnsupportedModel
 
 ADAMW_DEFAULTS = {"beta1": 0.9, "beta2": 0.999, "eps": 1e-8, "weight_decay": 0.01}
@@ -27,7 +28,7 @@ NS_EPS = 1e-7
 class Trace:
     gm: torch.fx.GraphModule
     params: list[str]   # state_dict names, in placeholder order
-    consts: dict[str, torch.Tensor]  # buffer name (const.<n>: made by the model) -> value, in placeholder order
+    consts: dict[str, torch.Tensor]  # frozen parameter or buffer name (const.<n>: made by the model) -> value, in placeholder order
     state: list[str]    # optimizer state names, in placeholder order (and in output order)
     hypers: list[str]   # hyper names, in placeholder order: lr, plus seed when the model draws dropout masks
     stats: list[str]    # the params that are BatchNorm's running mean and variance (the last ones)
@@ -220,9 +221,6 @@ def trace_step(model: nn.Module, loss_fn: Callable[[torch.Tensor, torch.Tensor],
         raise ValueError(f"optimizer {kind}: unknown option(s) {unknown}")
     o = {**defaults[kind], **o}
 
-    for name, p in model.named_parameters():
-        if not p.requires_grad:  # it would be trained: every parameter is a `param` of the graph
-            raise UnsupportedModel(f"{name}: a frozen parameter (requires_grad=False) is not supported")
     stats = _running_stats(model)
     args = (model, loss_fn, example_x, example_y, tracing_mode, kind, o, functionalize, stats)
     with _prepared(model), torch.backends.mkldnn.flags(enabled=False):  # MKL-DNN's LSTM is one CPU-only op
@@ -256,11 +254,12 @@ def _constants_to_inputs(gm: torch.fx.GraphModule, consts: dict[str, torch.Tenso
 
 
 def _trace(model, loss_fn, example_x, example_y, tracing_mode, kind, o, functionalize, stats, dropout) -> Trace:
-    own = {id(t): name for name, t in [*model.named_parameters(), *model.named_buffers()] if isinstance(t, nn.Parameter) or name in stats}
-    trained = {name: p.detach() for name, p in model.named_parameters()}
+    own = {id(t): name for name, t in [*model.named_parameters(), *model.named_buffers()] if t.requires_grad or name in stats}
+    trained = {name: p.detach() for name, p in model.named_parameters() if p.requires_grad}
+    frozen = {name: p.detach() for name, p in model.named_parameters() if not p.requires_grad}
     buffers = {name: b.detach() for name, b in model.named_buffers()}
     params = {**trained, **{name: buffers.pop(name) for name in stats}}
-    consts = buffers
+    consts = {**frozen, **buffers}
     by_muon = muon_params(model, {id(p): name for name, p in model.named_parameters()}) if kind == "muon" else set()
     state = {}
     if kind != "sgd":
@@ -315,7 +314,7 @@ def _trace(model, loss_fn, example_x, example_y, tracing_mode, kind, o, function
     if tracing_mode == "fake":  # make_fx's own fake mode refuses the real tensors a model makes itself
         fake = FakeTensorMode(allow_non_fake_inputs=True)
         inputs = tree_map_only(torch.Tensor, fake.from_tensor, inputs)
-    with _plain_attention(), fake:
+    with _plain_attention(), replaced_functions(), fake:
         gm = make_fx(step_dropout if dropout else step, decomposition_table=rewrites.table(), tracing_mode="real")(*inputs)
     if functionalize:
         gm.graph.eliminate_dead_code()

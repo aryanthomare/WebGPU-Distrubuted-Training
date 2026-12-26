@@ -13,10 +13,7 @@ from host.exporter import ExportError, export  # noqa: E402
 from host.interp import run_step, validate_ir  # noqa: E402
 
 # cases that can't train yet: a case that starts working fails its test until it is taken out of here
-UNSUPPORTED = {
-    # parked (docs/future.md)
-    "Conv3d", "topk mixture", "noise layer", "cumsum", "FFT",
-}
+UNSUPPORTED: set[str] = set()
 
 
 def without_random_layers(model: nn.Module) -> nn.Module:

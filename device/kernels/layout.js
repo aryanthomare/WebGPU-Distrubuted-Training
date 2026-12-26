@@ -7,7 +7,7 @@ function permute(node, metaOf) {
   const [x, dims] = node.args;
   const inMeta = metaOf(x.ref);
   const inStrides = strides(inMeta.shape);
-  const terms = dims.map((src, d) => `${coord(node.out.shape, d)} * ${inStrides[src]}u`);
+  const terms = dims.map((src, d) => `${coord(node.out.shape, d)} * ${inStrides.at(src)}u`); // a dim may count from the end
   const index = terms.length ? terms.join(' + ') : '0u';
   return { code: kernel([inMeta], node.out, `  out[i] = in0[${index}];`), refs: [x.ref], numel: numel(node.out.shape) };
 }

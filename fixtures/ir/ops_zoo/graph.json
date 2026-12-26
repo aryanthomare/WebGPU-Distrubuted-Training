@@ -5781,11 +5781,28 @@
    }
   },
   {
+   "name": "clone_11",
+   "op": "aten.clone.default",
+   "args": [
+    {
+     "ref": "permute_9"
+    }
+   ],
+   "kwargs": {},
+   "out": {
+    "dtype": "float32",
+    "shape": [
+     16,
+     4
+    ]
+   }
+  },
+  {
    "name": "mm_4",
    "op": "aten.mm.default",
    "args": [
     {
-     "ref": "permute_9"
+     "ref": "clone_11"
     },
     {
      "ref": "add_38"
@@ -5862,7 +5879,7 @@
    }
   },
   {
-   "name": "clone_11",
+   "name": "clone_12",
    "op": "aten.clone.default",
    "args": [
     {
@@ -5886,7 +5903,7 @@
      "ref": "lr_1"
     },
     {
-     "ref": "clone_11"
+     "ref": "clone_12"
     }
    ],
    "kwargs": {},

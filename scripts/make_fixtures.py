@@ -15,6 +15,7 @@ from host.models.bench import bench_mlp
 from host.models.cnn import cnn_zoo, mnist_cnn
 from host.models.gpt import gpt, lm_loss, transformer_zoo
 from host.models.mnist import mnist_mlp
+from host.models.op_cases import GPU_FAMILIES, family_model
 from host.models.spiral import make_spiral, spiral_loss, spiral_mlp
 from host.models.zoo import image_zoo, ops_zoo, sequence_zoo
 
@@ -101,7 +102,9 @@ def _rows(*shape: int, classes: int = 10):
 
 # Models from host/models/zoo.py: (model, optimizer, lr, data); tokens go with lm_loss, rows with a class each with spiral_loss
 LAYER_FIXTURES = {"ops_zoo": (ops_zoo, None, 0.1, _rows(16)), "image_zoo": (image_zoo, None, 0.01, _rows(64)),
-                  "sequence_zoo": (sequence_zoo, None, 0.1, _tokens)}
+                  "sequence_zoo": (sequence_zoo, None, 0.1, _tokens),
+                  # one model per family of host/models/op_cases.py
+                  **{f"ops_{f}": (lambda f=f: family_model(f), None, 0.01, _rows(16)) for f in GPU_FAMILIES}}
 
 
 def make_token_fixtures(out_dir: Path, model_fn, optimizer: dict | None, lr: float, batch: int = 4, data=_tokens, loss=lm_loss) -> None:
