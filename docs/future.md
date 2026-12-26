@@ -44,12 +44,14 @@ Still refused: `momentum=None` (a cumulative average needs a batch counter) and 
 
 ## Models that still don't export
 **Idea:** the 5 of the 62 surveyed cases (`tests/host/coverage_cases.py`) that fail with a clear error, and what each needs:
-- **Frozen parameters (`requires_grad=False`, fine-tuning):** the exporter refuses them (it used to train them). They could be
-  `const` inputs, as buffers are; that adds a case to `const` in spec/ir.md. Comes back with the first fine-tuning run.
 - **Conv3d and 3D pooling:** the convolution and pooling kernels with a third dimension.
 - **`topk` routing (mixtures of experts):** a sort kernel, and `scatter` by its result.
 - **Noise inside the model (VAEs):** seeded normal random numbers, bit-exact between M3 and the devices, as the masks are.
 - **`cumsum`:** a running-sum kernel. **FFT:** complex numbers, a new data type everywhere.
+
+Not in the survey:
+- **Frozen parameters (`requires_grad=False`, fine-tuning):** the exporter refuses them (it used to train them). They could be
+  `const` inputs, as buffers are; that adds a case to `const` in spec/ir.md. Comes back with the first fine-tuning run.
 
 Also untested: Hugging Face models (the library isn't installed), models with more than one input or target. Refused:
 boolean mask indexing (its result has no fixed size), `x[index] = value`, vector norms other than order 2.
