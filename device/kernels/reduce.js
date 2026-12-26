@@ -69,7 +69,7 @@ function reduce(node, metaOf, first, fold, { acc = storageType(node.out.dtype), 
 }
 
 /** sum: a bool input counts trues (int64 output). */
-const sum = (node, metaOf, result) => reduce(node, metaOf, `${storageType(node.out.dtype)}(0)`, (v) => `acc += ${v};`, { result, inBlocks: true });
+export const sum = (node, metaOf, result) => reduce(node, metaOf, `${storageType(node.out.dtype)}(0)`, (v) => `acc += ${v};`, { result, inBlocks: true });
 
 /** prod(x, dim, keepdim), or of every element. In one pass: a block's product could overflow where the whole one doesn't. */
 function prod(node, metaOf) {

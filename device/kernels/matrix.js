@@ -12,7 +12,7 @@ const SIDE = 16, PER = TILE / SIDE; // tiled: threads per side of the workgroup;
 const range = (n) => Array.from({ length: n }, (_, i) => i);
 
 /** tiled: 16x16 threads, each 4x4 outputs (one vec4 accumulator per row). */
-function tiledCode({ head, M, N, prologue, ia, ib, aAt, bAt, store }) {
+function tiledCode({ head, M, N, prologue, a, b, store }) {
   return `${head}
 var<workgroup> ta: array<f32, ${TILE * KBLOCK}>; // [row in tile][k in block]
 var<workgroup> tb: array<f32, ${KBLOCK * TILE}>; // [k in block][column in tile]
@@ -29,7 +29,7 @@ fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: ve
         let m = m0 + r;
         let k = k0 + lid.x;
         var v = 0.0;
-        if (m < ${M}u && k < kEnd) { v = in${ia}[${aAt}]; }
+        if (m < ${M}u && k < kEnd) { v = ${a}; }
         ta[r * ${KBLOCK}u + lid.x] = v;
       }
       {
@@ -37,7 +37,7 @@ fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: ve
         let n = n0 + c;
         let k = k0 + lid.y;
         var v = 0.0;
-        if (n < ${N}u && k < kEnd) { v = in${ib}[${bAt}]; }
+        if (n < ${N}u && k < kEnd) { v = ${b}; }
         tb[lid.y * ${TILE}u + c] = v;
       }
     }
@@ -63,13 +63,13 @@ ${store(`m0 + lid.y * ${PER}u + j`, `n0 + lid.x * ${PER}u + c`, 'acc[j][c]')}
  * memory is [k in block][64 rows or columns] as vec4, so one read gives a thread 4 rows of `a` or 4 columns of `b`;
  * each thread loads 4 of those vec4s per piece and writes them whole.
  */
-function reg8Code({ head, M, N, prologue, ia, ib, aAt, bAt, store }) {
+function reg8Code({ head, M, N, prologue, a, b, store }) {
   const W = TILE / 4; // vec4s per k row of a piece
   const acc = range(8).flatMap((r) => range(2).map((h) => `acc${r}_${h}`));
   const inner = `    for (var kk = 0u; kk < ${KBLOCK}u; kk++) {
       let a0 = ta[kk * ${W}u + lid.y * 2u]; let a1 = ta[kk * ${W}u + lid.y * 2u + 1u];
       let b0 = tb[kk * ${W}u + lid.x * 2u]; let b1 = tb[kk * ${W}u + lid.x * 2u + 1u];
-${range(8).map((r) => { const a = `${r < 4 ? 'a0' : 'a1'}.${'xyzw'[r % 4]}`; return `      acc${r}_0 += ${a} * b0; acc${r}_1 += ${a} * b1;`; }).join('\n')}
+${range(8).map((r) => { const v = `${r < 4 ? 'a0' : 'a1'}.${'xyzw'[r % 4]}`; return `      acc${r}_0 += ${v} * b0; acc${r}_1 += ${v} * b1;`; }).join('\n')}
     }`;
   const writes = range(8).flatMap((r) => range(2).flatMap((h) => range(4).map((c) =>
     store(`m0 + lid.y * 8u + ${r}u`, `n0 + lid.x * 8u + ${h * 4 + c}u`, `acc${r}_${h}[${c}]`)))).join('\n');
@@ -92,12 +92,12 @@ ${acc.map((a) => `  var ${a} = vec4f(0.0);`).join('\n')}
       let w4 = (idx % ${W}u) * 4u;
       {
         var v = vec4f(0.0);
-        for (var c = 0u; c < 4u; c++) { let m = m0 + w4 + c; if (m < ${M}u && k < kEnd) { v[c] = in${ia}[${aAt}]; } }
+        for (var c = 0u; c < 4u; c++) { let m = m0 + w4 + c; if (m < ${M}u && k < kEnd) { v[c] = ${a}; } }
         ta[idx] = v;
       }
       {
         var v = vec4f(0.0);
-        for (var c = 0u; c < 4u; c++) { let n = n0 + w4 + c; if (n < ${N}u && k < kEnd) { v[c] = in${ib}[${bAt}]; } }
+        for (var c = 0u; c < 4u; c++) { let n = n0 + w4 + c; if (n < ${N}u && k < kEnd) { v[c] = ${b}; } }
         tb[idx] = v;
       }
     }
@@ -112,14 +112,38 @@ ${writes}
 
 const CODE = { tiled: tiledCode, reg8: reg8Code };
 
+/** Whether `tiles` can run this in one dispatch: at most 65,535 workgroups on each side. */
+export const canTile = ({ B = 1, M, N, S = 1 }) => Math.ceil(N / TILE) <= 65535 && Math.ceil(M / TILE) <= 65535 && B * S <= 65535;
+
 /**
- * out[(B,) M, N] = (bias broadcast to [M,N] +) a[(B,) M, K] @ b[(B,) K, N], with the node's kernel (default tiled).
- * With `split: S` (split-K, lower.js) the node's out is [S, (B,) M, N]: S partial sums, split sp over K chunk
- * [sp * Kc, min(K, (sp + 1) * Kc)), Kc = ceil(K / S), one workgroup layer per (batch, split); a sum adds them.
+ * A kernel for B products of [M, K] by [K, N], with the node's matmul kernel (default tiled). `a` and `b` are WGSL
+ * expressions for the elements at (q: which product, m, k) and (q, k, n), over the inputs `metas` (in0, in1, ...) and any
+ * functions in `head`. Output (q, m, n) goes to `at`, where `fits` holds, with `plus` in front of the sum.
+ * With S > 1 (split-K) the output is [S, B, M, N], in that order: S partial sums, split sp over K chunk
+ * [sp * Kc, min(K, (sp + 1) * Kc)), Kc = ceil(K / S), one workgroup layer per (product, split).
  */
-function matmul(node, metaOf, a, b, bias) {
+export function tiles(node, { refs, metas, out, B = 1, M, N, K, S = 1, a, b, at, fits, plus = '', head = '' }) {
   const kernel = node.matmul ?? 'tiled';
   if (!(kernel in CODE)) throw new Error(`${node.name} (${node.op}): unknown matmul kernel ${JSON.stringify(kernel)}`);
+  if (!canTile({ B, M, N, S })) throw new Error(`${node.name} (${node.op}): too large for one dispatch (${JSON.stringify(out.shape)})`);
+  const Kc = Math.ceil(K / S);
+  // q: which product; kBegin..kEnd: the K range this workgroup sums (all of K unless split)
+  const prologue = S > 1
+    ? `let q = wid.z / ${S}u; let sp = wid.z % ${S}u; let kBegin = sp * ${Kc}u; let kEnd = min(${K}u, kBegin + ${Kc}u);`
+    : `let q = wid.z; let kBegin = 0u; let kEnd = ${K}u;`;
+  const index = S === 1 && at ? at : `${S > 1 ? `(sp * ${B}u + q)` : 'q'} * ${M * N}u + m * ${N}u + n`;
+  /** Write one output (m, n): skipped past the matrix's edge. */
+  const store = (m, n, value) => `  { let m = ${m}; let n = ${n};
+    if (m < ${M}u && n < ${N}u${fits ? ` && ${fits}` : ''}) { let i = ${index}; out[i] = ${plus}${value}; } }`;
+  const code = CODE[kernel]({ head: `${bindings(metas, out)}${head && `\n${head}`}`, M, N, prologue, a, b, store });
+  return { code, refs, numel: numel(out.shape), workgroups: [Math.ceil(N / TILE), Math.ceil(M / TILE), B * S] };
+}
+
+/**
+ * out[(B,) M, N] = (bias broadcast to [M,N] +) a[(B,) M, K] @ b[(B,) K, N]. With `split: S` (split-K, lower.js) the
+ * node's out is [S, (B,) M, N], partial sums (see `tiles`); a sum adds them.
+ */
+function matmul(node, metaOf, a, b, bias) {
   const S = node.split ?? 1;
   if (S > 1 && bias) throw new Error(`${node.name} (${node.op}): split-K needs mm or bmm`);
   const shape = S > 1 ? node.out.shape.slice(1) : node.out.shape; // the product's own shape
@@ -135,24 +159,13 @@ function matmul(node, metaOf, a, b, bias) {
   }
   if (want !== have) throw new Error(`${node.name} (${node.op}): operand shapes ${have} do not give ${JSON.stringify(shape)}`);
   const refs = bias ? [bias.ref, a.ref, b.ref] : [a.ref, b.ref];
-  const ia = bias ? 1 : 0, ib = ia + 1;
-  const aAt = `q * ${M * K}u + ${a.t ? `k * ${M}u + m` : `m * ${K}u + k`}`;
-  const bAt = `q * ${K * N}u + ${b.t ? `n * ${K}u + k` : `k * ${N}u + n`}`;
-  const biasTerm = bias ? `in0[${broadcastIndex(node.out.shape, metaOf(bias.ref).shape)}] + ` : '';
-  const Kc = Math.ceil(K / S);
-  // q: batch entry; kBegin..kEnd: the K range this workgroup sums (all of K unless split)
-  const prologue = S > 1
-    ? `let q = wid.z / ${S}u; let sp = wid.z % ${S}u; let kBegin = sp * ${Kc}u; let kEnd = min(${K}u, kBegin + ${Kc}u);`
-    : `let q = wid.z; let kBegin = 0u; let kEnd = ${K}u;`;
-  const entry = S > 1 ? `(sp * ${B}u + q)` : 'q'; // which [M, N] matrix of the output
-  /** Write one output (m, n): skipped past the matrix's edge. */
-  const store = (m, n, value) => `  { let m = ${m}; let n = ${n};
-    if (m < ${M}u && n < ${N}u) { let i = ${entry} * ${M * N}u + m * ${N}u + n; out[i] = ${biasTerm}${value}; } }`;
-  const code = CODE[kernel]({ head: bindings(refs.map(metaOf), node.out), M, N, prologue, ia, ib, aAt, bAt, store });
-  if (Math.ceil(N / TILE) > 65535 || Math.ceil(M / TILE) > 65535 || B * S > 65535) {
-    throw new Error(`${node.name} (${node.op}): too large for one dispatch (${JSON.stringify(node.out.shape)})`);
-  }
-  return { code, refs, numel: numel(node.out.shape), workgroups: [Math.ceil(N / TILE), Math.ceil(M / TILE), B * S] };
+  const ia = bias ? 1 : 0;
+  return tiles(node, {
+    refs, metas: refs.map(metaOf), out: node.out, B, M, N, K, S,
+    a: `in${ia}[q * ${M * K}u + ${a.t ? `k * ${M}u + m` : `m * ${K}u + k`}]`,
+    b: `in${ia + 1}[q * ${K * N}u + ${b.t ? `n * ${K}u + k` : `k * ${N}u + n`}]`,
+    plus: bias ? `in0[${broadcastIndex(node.out.shape, metaOf(bias.ref).shape)}] + ` : '',
+  });
 }
 
 /** mm(a[M,K], b[K,N]) -> [M,N] */
