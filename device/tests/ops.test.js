@@ -145,9 +145,9 @@ test('entries of one row are added in their own order: crowded rows, long lists 
   assert.deepEqual(got.data, [...want]); // bit for bit
 });
 
-test('the scatter family with many entries, along each dim, with an index smaller than x and than the source', async () => {
-  const X = [30, 40], I = [25, 90], S = [26, 95], f = { dtype: 'float32', shape: null };
-  for (const dim of [0, 1]) {
+test('the scatter family with many and with few entries, along each dim, with an index smaller than x and than the source', async () => {
+  const X = [300, 40], S = [260, 95], f = { dtype: 'float32', shape: null };
+  for (const [dim, I, parts] of [[0, [250, 90], 4], [1, [250, 90], 4], [0, [250, 60], 1], [1, [250, 20], 1]]) {
     const flip = (s) => (dim ? s : [s[1], s[0]]), [xs, is, ss] = [X, I, S].map(flip);
     const x = random(size(xs)).map(Math.fround), s = random(size(ss), 3).map(Math.fround), i = random(size(is), 4).map((u) => Math.floor(u * 40));
     const inputs = { x: t('float32', xs, x), i: t('int64', is, i), s: t('float32', ss, s) }, out = { ...f, shape: xs };
@@ -166,7 +166,7 @@ test('the scatter family with many entries, along each dim, with an index smalle
     near(await go('scatter_reduce.two', ['mean'], { include_self: false }), expected('add', false, true), 1e-6);
     near(await go('scatter_reduce.two', ['amax'], { include_self: false }), expected('amax', false), 0);
     near(await go('scatter_reduce.two', ['amin']), expected('amin', true), 0);
-    assert.equal(partsOf('scatter_add.default', [ref('x'), dim, ref('i'), ref('s')], out, { x: ['float32', xs], i: ['int64', is], s: ['float32', ss] }), 4);
+    assert.equal(partsOf('scatter_add.default', [ref('x'), dim, ref('i'), ref('s')], out, { x: ['float32', xs], i: ['int64', is], s: ['float32', ss] }), parts);
   }
 });
 

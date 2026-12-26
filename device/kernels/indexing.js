@@ -19,6 +19,7 @@ function gather(node, metaOf) {
 const FOLDS = { sum: 'r += v;', mean: 'r += v;', prod: 'r *= v;', amax: 'r = max(r, v);', amin: 'r = min(r, v);' };
 
 const CROWDED = 32; // a target with more than 1/32 of the entries that could aim at it looks through them all instead
+const FEW_READS = 2 ** 20; // up to so many reads in all, looking through every entry is cheaper than building lists
 
 /**
  * Lists of the index entries aimed at each target, in one scratch value: element t is the first entry of target t's list
@@ -27,9 +28,10 @@ const CROWDED = 32; // a target with more than 1/32 of the entries that could ai
  * thread came first. Reading a target then costs its own entries, not all of them.
  * `target`: WGSL that sets `to` (u32) for entry i, or returns for an entry that writes nowhere. `line`: how many entries could
  * aim at one target, the k-th being entry `entry(k)`, which does when `mine`, both WGSL of the reading kernel.
- * @returns { parts, meta, name, each(t, take): WGSL running `take` for each entry j (i32) of target t, in ascending order }
+ * Small cases make no lists, just one kernel (`reach`: WGSL, whether output element i has entries that could aim at it).
+ * The reading kernel binds `inputs` / `refs` from in<at> on. @returns { parts, inputs, refs, each(t, take): WGSL running `take` for each entry j (i32) of target t, in ascending order }
  */
-function linkEntries(node, targets, index, iMeta, target, { line, entry, mine }) {
+function linkEntries(node, targets, index, iMeta, target, { line, entry, mine, reach = 'true', at }) {
   const n = numel(iMeta.shape), name = `${node.name}#links`, meta = { name, dtype: 'int32', shape: [targets + n] };
   const part = (inputs, refs, out, body, threads) => ({ code: kernel(inputs, out, body, threads), refs, numel: targets + n, workgroups: dispatch(threads), scratch: meta });
   const link = `${target}
@@ -70,15 +72,15 @@ function linkEntries(node, targets, index, iMeta, target, { line, entry, mine })
   }
   out[i] = head;`;
   const parts = [part([], [], meta, '  out[i] = -1;', targets), part([iMeta], [index.ref], { ...meta, atomic: true }, link, n), part([], [], meta, order, targets)];
-  const each = (t, take) => `  let first = in1[${t}];
-  if (first == -2) {
-    for (var k = 0u; k < ${line}u; k++) {
-      let j = i32(${entry});
-      if (${mine}) { ${take} }
-    }
-  }
-  for (var j = first; j >= 0; j = in1[${targets}u + u32(j)]) { ${take} }`;
-  return { name, meta, parts, each };
+  const scan = (take) => `for (var k = 0u; k < ${line}u; k++) {
+    let j = i32(${entry});
+    if (${mine}) { ${take} }
+  }`;
+  if (line <= CROWDED || numel(node.out.shape) * line <= FEW_READS) return { inputs: [], refs: [], parts: [], each: (t, take) => `  if (${reach}) { ${scan(take)} }` };
+  const each = (t, take) => `  let first = in${at}[${t}];
+  if (first == -2) { ${scan(take)} }
+  for (var j = first; j >= 0; j = in${at}[${targets}u + u32(j)]) { ${take} }`;
+  return { inputs: [meta], refs: [name], parts, each };
 }
 
 /**
@@ -92,21 +94,23 @@ function scatter(node, metaOf, value, fold, { includeSelf = true, mean = false }
   const rank = xMeta.shape.length, dim = norm(dimArg, rank), xs = strides(xMeta.shape), is = strides(I);
   const sum = (terms) => terms.join(' + ') || '0u';
   const place = I.map((_, d) => (d === dim ? `u32(in0[i]) * ${xs[d]}u` : `${coord(I, d)} * ${xs[d]}u`));
+  const src = value?.ref ? metaOf(value.ref) : null;
   const links = linkEntries(node, numel(xMeta.shape), index, iMeta,
     `  if (in0[i] < 0 || in0[i] >= ${xMeta.shape[dim] ?? 1}) { return; }\n  let to = ${sum(place)};`, {
       line: I[dim] ?? 1,
       entry: sum(I.map((_, d) => (d === dim ? `k * ${is[d]}u` : `${coord(xMeta.shape, d)} * ${is[d]}u`))),
-      mine: `in2[j] == i32(${rank ? coord(xMeta.shape, dim) : '0u'})`,
+      mine: `in1[j] == i32(${rank ? coord(xMeta.shape, dim) : '0u'})`,
+      reach: I.map((n, d) => (d === dim ? 'true' : `${coord(xMeta.shape, d)} < ${n}u`)).join(' && ') || 'true',
+      at: src ? 3 : 2,
     });
-  const src = value?.ref ? metaOf(value.ref) : null;
-  const v = src ? `in3[${sum(I.map((_, d) => `${coord(I, d, 'u32(j)')} * ${strides(src.shape)[d]}u`))}]`
+  const v = src ? `in2[${sum(I.map((_, d) => `${coord(I, d, 'u32(j)')} * ${strides(src.shape)[d]}u`))}]`
     : literal(Number(typeof value === 'object' ? value.float.replace('inf', 'Infinity') : value), T);
   const body = `  var r = in0[i];
   var n = ${includeSelf ? 1 : 0}u;
 ${links.each('i', `let v = ${v}; if (n == 0u) { r = v; } else { ${fold} } n++;`)}
   out[i] = ${mean ? 'r / f32(max(n, 1u))' : 'r'};`;
-  return [...links.parts, { code: kernel([xMeta, links.meta, iMeta, ...(src ? [src] : [])], node.out, body), refs: [x.ref, links.name, index.ref, ...(src ? [value.ref] : [])],
-    numel: numel(node.out.shape) }];
+  return [...links.parts, { code: kernel([xMeta, iMeta, ...(src ? [src] : []), ...links.inputs], node.out, body),
+    refs: [x.ref, index.ref, ...(src ? [value.ref] : []), ...links.refs], numel: numel(node.out.shape) }];
 }
 
 /** scatter(x, dim, index, value or src) and scatter_add(x, dim, index, src). */
@@ -148,13 +152,13 @@ function indexPut(node, metaOf) {
   if (numel(vMeta.shape) !== n * row) throw new Error(`${node.name} (${node.op}): values must have one row per index`);
   const V = xMeta.shape[0];
   const links = linkEntries(node, V, indices[0], iMeta, `  let r = select(in0[i], in0[i] + ${V}, in0[i] < 0);\n  if (r < 0 || r >= ${V}) { return; }\n  let to = u32(r);`,
-    { line: n, entry: 'k', mine: `in2[k] == r || in2[k] == r - ${V}` });
+    { line: n, entry: 'k', mine: `in1[k] == r || in1[k] == r - ${V}`, at: 3 });
   const body = `  let r = i32(i / ${row}u);
   let c = i % ${row}u;
   var acc = in0[i];
-${links.each('r', `acc ${accumulate ? '+=' : '='} in3[u32(j) * ${row}u + c];`)}
+${links.each('r', `acc ${accumulate ? '+=' : '='} in2[u32(j) * ${row}u + c];`)}
   out[i] = acc;`;
-  return [...links.parts, { code: kernel([xMeta, links.meta, iMeta, vMeta], node.out, body), refs: [x.ref, links.name, indices[0].ref, values.ref], numel: numel(node.out.shape) }];
+  return [...links.parts, { code: kernel([xMeta, iMeta, vMeta, ...links.inputs], node.out, body), refs: [x.ref, indices[0].ref, values.ref, ...links.refs], numel: numel(node.out.shape) }];
 }
 
 export const INDEXING = {

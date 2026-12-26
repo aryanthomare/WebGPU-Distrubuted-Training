@@ -60,11 +60,11 @@ function reduce(node, metaOf, first, fold, { acc = storageType(node.out.dtype), 
   ${'}'.repeat(runs.length)}
   out[i] = ${write};`;
   if (!split) return { code: kernel([inMeta], node.out, body('i', result)), refs: [x.ref], numel: outputs };
-  const partial = { name: `${node.name}#partial`, dtype: node.out.dtype, shape: [outputs, blocks] };
+  const partial = { name: `${node.name}#partial`, dtype: node.out.dtype, shape: [blocks, outputs] }; // neighbouring threads take neighbouring outputs, so they read neighbouring values
   const combine = `  var acc = ${first};
-  for (var b = 0u; b < ${blocks}u; b++) { ${fold(`in0[i * ${blocks}u + b]`)} }
+  for (var b = 0u; b < ${blocks}u; b++) { ${fold(`in0[b * ${outputs}u + i]`)} }
   out[i] = ${result};`;
-  return [{ code: kernel([inMeta], partial, `  let b = i % ${blocks}u;\n${body(`i / ${blocks}u`, 'acc')}`), refs: [x.ref], numel: outputs * blocks, scratch: partial },
+  return [{ code: kernel([inMeta], partial, `  let b = i / ${outputs}u;\n${body(`i % ${outputs}u`, 'acc')}`), refs: [x.ref], numel: outputs * blocks, scratch: partial },
     { code: kernel([partial], node.out, combine), refs: [partial.name], numel: outputs }];
 }
 
