@@ -32,7 +32,7 @@ function feedText(state, e) {
     case 'device_error': return `${name(e.device)}: ${e.code}${e.message ? ` (${e.message})` : ''}`;
     case 'upload_rejected': return `upload rejected (${e.status}) from ${e.device ? name(e.device) : 'unknown device'}`;
     case 'run_end': return `run ended: ${e.stopped_by}`;
-    case 'verify': return `${name(e.device)} ${e.level === 'quick' ? 'quick check' : 'full check'} round ${e.round} `
+    case 'verify': return `${name(e.device)} ${e.level} check round ${e.round} `
       + `${e.ok ? 'passed' : 'failed'} (${e.steps} steps, error ${e.error == null ? 'not a number' : e.error.toExponential(1)})`;
     default: return e.event;
   }
@@ -150,11 +150,12 @@ export function applyEvent(state, e) {
     case 'left':
       device(state, e.device).connected = false;
       break;
-    case 'eval': { // val_* only when the run has a validation set
+    case 'eval': { // val_* only when the run has a validation set; sync: it can arrive during the next round
       const m = { accuracy: e.accuracy, loss: e.loss, valAccuracy: e.val_accuracy ?? null, valLoss: e.val_loss ?? null };
-      if (round && round.round === e.round) Object.assign(round, m);
+      const scored = state.rounds.find((r) => r.round === e.round);
+      if (scored) Object.assign(scored, m);
       Object.assign(state.run, m);
-      if (state.run.mode !== 'async') state.host.phase = 'idle';
+      if (state.run.mode !== 'async' && e.round === state.run.round) state.host.phase = 'idle';
       break;
     }
     case 'best': // round 0 (the weights before training) comes before any round exists

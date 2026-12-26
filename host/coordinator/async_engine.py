@@ -4,14 +4,12 @@ scaled by 1/sqrt(1 + staleness) (FedBuff). `round` is the version: the number of
 import asyncio
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import torch
 
-from host.coordinator.engine import Coordinator, RunSummary
-from host.coordinator.simclock import offload
+from host.coordinator.engine import Coordinator, RunSummary, Work
 from host.coordinator.strategy import Result
-from host.coordinator.verify import quick_check, verdict
 from host.experiments.config import RunConfig, buffer_size
 
 
@@ -24,17 +22,10 @@ def make_coordinator(cfg: RunConfig, devices: list, runs_root, **kw) -> Coordina
 
 
 @dataclass
-class _Done:
+class _Done(Work):
     """A reported job waiting in the buffer."""
-    job: int
-    device: str
-    version: int
-    start: dict  # the start version's params + consts
-    probe: torch.Tensor
-    chunk: torch.Tensor
-    weights: dict  # what the device trained to (start + change in float16 runs)
+    version: int  # its start weights are this version's
     samples: int
-    losses: list
     change: dict | None = None  # float16 runs: the job's change, as the host decoded it
 
 
@@ -55,7 +46,11 @@ class AsyncCoordinator(Coordinator):
         self._job = 0
         self._end: str | None = None  # why the run ends, once decided
         self._apply_lock = asyncio.Lock()
-        if kw.get("resume_from") is not None:  # job numbers stay unique across the crashed attempt and this one
+        if kw.get("resume_from") is not None:
+            saved = json.loads((self.log.dir / "config.json").read_text(encoding="utf-8"))
+            # min_devices may differ now; the run keeps the buffer it started with (spec/protocol.md, `min_devices`)
+            self.cfg = replace(self.cfg, buffer=self.cfg.buffer or saved["min_devices"])
+            # job numbers stay unique across the crashed attempt and this one
             lines = (self.log.dir / "events.jsonl").read_text(encoding="utf-8").splitlines()
             self._job = max((json.loads(x).get("job", 0) for x in lines
                              if '"job_start"' in x or '"reserved"' in x), default=0)
@@ -89,14 +84,8 @@ class AsyncCoordinator(Coordinator):
         pending = [i for idx in self._inflight.values() for i in idx.tolist()]
         return {**state, "remaining": pending + state["remaining"]}
 
-    def _log_verify(self, job: int, did: str, level: str, steps: int, error: float) -> None:
-        error, ok = verdict(error, self.cfg.verify_tolerance if level == "quick" else self.cfg.round_tolerance)
-        self.log.event("verify", job=job, round=self.round, device=did, level=level, steps=steps, error=error, ok=ok)
-
-    def _full(self, d: _Done, level: str) -> None:
-        task = asyncio.create_task(self._full_check(d.job, d.device, level, d.start, d.probe, d.chunk, d.weights))
-        self._checks.add(task)
-        task.add_done_callback(self._checks.discard)
+    def _log_verify(self, n: int, w: Work, level: str, fields: dict) -> None:
+        self.log.event("verify", job=w.job, round=n, device=w.device, level=level, **fields)
 
     def _drop_job(self, j: int, did: str, dev, reason: str, phase: str) -> None:
         self.pool.give_back(self._inflight.pop(j))
@@ -186,19 +175,7 @@ class AsyncCoordinator(Coordinator):
             self.log.event("result", job=j, device=did, samples_trained=t.samples, losses=t.losses,
                            seconds=t.seconds, gpu_ms=t.gpu_ms)
             self.last_chunk[did] = (rows, t.seconds)
-            try:  # 2 M3 steps off the event loop; a failed check never ends the run
-                error = await offload(None, quick_check, self.ir, start, self._batch(probe_idx),
-                                      self._batch(chunk_idx[:b]), hyper, p.loss, t.losses[0])
-            except Exception:
-                error = float("nan")
-            self._log_verify(j, did, "quick", 2, error)
-            d = _Done(j, did, v, start, probe_idx, chunk_idx, t.weights, t.samples, t.losses, t.change)
-            if did not in self._checked:
-                self._checked.add(did)
-                self._full(d, "join")
-            if self._end is not None and self._end != "stop":
-                return self._discard(d, "run_end")
-            self._buffer.append(d)
+            self._buffer.append(_Done(j, did, start, probe_idx, chunk_idx, p.loss, t.losses, t.weights, v, t.samples, t.change))
         except BaseException:  # an unexpected error (or a force stop): the job's samples go back to the pool
             if j in self._inflight and not any(d.job == j for d in self._buffer):
                 self.pool.give_back(self._inflight.pop(j))
@@ -219,15 +196,12 @@ class AsyncCoordinator(Coordinator):
                 take = len(self._buffer) if force else k
                 done, self._buffer = self._buffer[:take], self._buffer[take:]
                 self._combine(done)
-                metrics = await self._evaluate()
+                self._request_checks(self.round, done)
+                rnd, weights = self.round, self.weights
+                metrics = await self._evaluate(weights)
                 self._metrics = metrics
-                self.log.event("eval", round=self.round, **metrics)
-                self._note(metrics)
-                kv = self.cfg.verify_every
-                if kv and self.round % kv == 0:
-                    ids = sorted({d.device for d in done})
-                    pick = ids[(self.round // kv) % len(ids)]
-                    self._full(next(d for d in done if d.device == pick), "periodic")
+                self.log.event("eval", round=rnd, **metrics)
+                self._note(rnd, weights, metrics)
                 if self.round % self.cfg.checkpoint_every == 0:
                     self._checkpoint()
                 self._check_end(metrics)
@@ -254,17 +228,17 @@ class AsyncCoordinator(Coordinator):
         if self.round >= cfg.max_rounds:
             self._end = "max_rounds"
         else:
-            self._end = self._target_reached(metrics)
+            self._end = self._target_reached(self.round, metrics)
         if self._end is not None:
             self._wake.set()
 
     # ---- the run ----
     async def _run(self) -> RunSummary:
         cfg = self.cfg
-        self._metrics = await self._evaluate()
+        self._metrics = await self._evaluate(self.weights)
         self.log.event("run_start", round=self.round, devices=sorted(self.active), mode="async",
                        buffer=buffer_size(cfg))
-        self._note(self._metrics)
+        self._note(self.round, self.weights, self._metrics)
         if self.round >= cfg.max_rounds:
             self._end = "max_rounds"
         paused = False
@@ -306,6 +280,7 @@ class AsyncCoordinator(Coordinator):
         if self._end in ("stop", "no_devices"):
             await self._apply(force=True)
         else:
+            self._request_checks(self.round, self._buffer, periodic=False)  # no update, so no periodic check
             for d in self._buffer:
                 self._discard(d, "run_end")
             self._buffer = []

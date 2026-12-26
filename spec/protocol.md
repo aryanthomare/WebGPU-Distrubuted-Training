@@ -51,7 +51,7 @@ without a version change. Unknown `type` values are logged and ignored.
 **`hello`** (device → host, first message)
 ```json
 {"type": "hello", "role": "device", "protocol": 5,
- "device_id": "3f2c…", "name": "Aryan's MacBook",
+ "device_id": "3f2c…", "name": "MacBook",
  "gpu": {"vendor": "apple", "architecture": "metal-3", "description": "Apple M2", "is_fallback": false},
  "limits": {"max_buffer_size": 4294967296, "max_storage_buffer_binding_size": 4294967292},
  "machine": {"platform": "macOS", "cores": 8, "memory_gb": 8, "user_agent": "…"},
@@ -240,12 +240,12 @@ Rejected uploads are logged as events.
   During a run it first stops that run after its current round (as `stop`), then starts the new one.
 - dashboard → host: **`continue`** `{"type": "continue", "rounds": 20}`: once a run is `done`, resume it from its latest
   checkpoint in the same folder and run exactly `rounds` more rounds (an integer, 1 to 100000), with the
-  target-accuracy stop off. Refused during a run, without a checkpoint, or with a bad `rounds`; a refusal is logged as
+  config's early stops (`target_accuracy`, `target_loss`, `patience`) off. Refused during a run, without a checkpoint, or with a bad `rounds`; a refusal is logged as
   `bad_message` while a run's log is open (after `done` the run's log is closed, so it just does nothing).
 - dashboard → host: **`min_devices`** `{"type": "min_devices", "value": 3}`: devices needed (an integer, 1 to 1000).
   During a run it applies at once, logged as an event `min_devices` `{round, value, was}`: a waiting run starts once
   that many devices are in; a running one pauses at the end of its round (async: stops handing out jobs) while fewer
-  are. An async run keeps the `buffer` it started with. The value also holds for the runs after this one until the host
+  are. An async run keeps the `buffer` it started with, also when continued. The value also holds for the runs after this one until the host
   quits (then the config's value is back). A bad `value` is refused as `bad_message`. `paused` events carry `need`.
 - When a run starts (`new_run` or `continue`), every dashboard receives a fresh **`snapshot`** for that run and rebuilds
   from it. `run` also carries `checkpoint` (the latest checkpoint's round, or `null`), so the page knows whether
@@ -257,8 +257,8 @@ host → A, B   probe{round 12}            A, B fetch weights + probe batch, run
 A → host      probe_result{gpu_ms 3}     host: A fast  → chunk 320 rows (40 steps)
 B → host      probe_result{gpu_ms 19}    host: B slow  → chunk  64 rows ( 8 steps)
 host → A, B   job{...}                   fetch chunk parts (next while training current), POST /upload/12
-A, B → host   result{...}                host waits for both, averages in device-ID order, evaluates, logs
-host → A, B   probe{round 13} ...
+A, B → host   result{...}                host waits for both, averages in device-ID order, logs
+host → A, B   probe{round 13} ...        the host evaluates round 12's weights while round 13 trains
 ```
 
 **Out of memory on the device (protocol 3).** If a `probe` fails with an allocation error while fetching or decoding

@@ -36,6 +36,10 @@ training windows, last 10% of the text held out); Baby GPT's best is ~1.50 test 
 `[data] val_fraction` (a validation set that picks the best round, kept as `checkpoints/best.json` and used by
 `sample`; `--final` for the last) and `[rounds] patience` (stop after N rounds without a better validation loss).
 Variants and `compare` take `key=value` overrides (`lan_series --variants "sync,target_seconds=15"`, `compare --set`).
+Host work off the round: each device is checked against M3 once, when it joins (`[rounds] verify_steps = 16`; `verify_every = K`
+and `quick_checks = true` check more), in the background, and a sync round is evaluated while the next one trains, so
+targets and `patience` stop a run one round late. `nanogpt-char` rounds on PC + Mac: 59.9 -> 34.3 s
+(docs/benchmarks.md, "Evaluation off the round").
 Next: a bigger model (`nanogpt-char` over the LAN).
 Each step is planned in `docs/superpowers/plans/`, built test-first, reviewed, then tested on the Mac.
 **Adding a new feature** (a kernel change, a new option, anything beyond a one-file fix): once the design is approved,
@@ -54,8 +58,8 @@ phone, start the host and open `/device/bench/agent.html` once, then queue jobs 
 results in `runs/bench/<date>.jsonl`). A job can also run a kernel check from `device/tests/cases.js` on the
 device against M3's fixtures: `[{"graph": "check reg8", "device": "iphone", "call": {"fn": "runtimeScenario", "args":
 ["probe+chunk", "gpt_tiny_adamw", {"matmul": "reg8"}]}}]` (`value.mismatches` is empty when it matches M3); run one
-on the phone after a kernel change, not just timings. The Mac M4 is `ssh mac` (repo at `~/WebGPU-Distrubuted-Inference`; `git push
-mac:WebGPU-Distrubuted-Inference <branch>`; bench graphs are not in git, `scp` them to `fixtures/bench/`).
+on the phone after a kernel change, not just timings. The Mac M4 is
+reached over SSH (`git push <ssh host>:<repo path> <branch>`; bench graphs are not in git, `scp` them to `fixtures/bench/`).
 
 ## Specs (the contracts modules implement)
 - `spec/encoding.md`: tensor sets as bytes (dtypes, layout, deterministic encoding).

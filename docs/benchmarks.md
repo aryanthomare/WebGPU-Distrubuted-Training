@@ -841,3 +841,62 @@ likely to pass (21 ms on the M4, 22 ms on the PC); `nanogpt-char` is close on th
 Test suites at the end of the build, on the Mac: Python 502 passed (the MNIST fixture test excluded: fails on the Mac
 before this branch too); `npm run test:all` 267 of 270 (the 3 Mac-only failures from before: fused gpt_tiny AdamW and
 Muon, softmax of a float32-min row); the float16 e2e ran with gzip uploads, every check passed, replay within 5.6e-5.
+
+## Verification on join (2026-11-18)
+
+Spec: docs/superpowers/specs/2026-11-16-verification-on-join-design.md. Defaults now: each device is checked once
+when it joins (M3 replays the probe and the first 15 job steps, `verify_steps = 16`, and compares each step's loss);
+`verify_every` and `quick_checks` are off, and no check holds up a round.
+`python -m scripts.lan_series configs/nanogpt-baby-lan.toml --devices 2 --repeat 1 --seconds 180 --variants sync
+"sync,model=nanogpt-char,batch_size=64,target_seconds=30,test_fraction=0.1,val_fraction=0.0,window_stride=0"`; host
+on the Mac, which also trained (headless Chrome, `device/join.js`); the PC (RTX 5080) over Wi-Fi. The same two
+variants as the 2026-11-16 A/B without `compress_uploads` (docs/benchmarks.md, "LAN A/B, Windows RTX 5080 + Mac M4").
+Runs `runs/20261118-212919-nanogpt-baby-lan-sync` and `runs/20261118-213624-...-nanogpt-char-...`
+(table: `runs/series-20261118-213938.md`).
+
+| Variant | Median round | 2026-11-16 | Last upload -> eval | Join checks: error (steps), PC / Mac | Check done after its result |
+|---|---|---|---|---|---|
+| Baby GPT, 15 s rounds | 16.1 s | 16.4 / 16.1 s | 0.6-0.8 s | 9.3e-7 (16) / 7.8e-6 (16) | 1.1 / 0.6 s |
+| `nanogpt-char`, 30 s rounds | **39.1 s** | 55.1 / 55.1 s | 4.0-7.8 s | 7.7e-7 (16) / 1.5e-6 (16) | 100 / 52 s |
+
+What it shows:
+- **`nanogpt-char` rounds are 29% shorter** (39.1 s against 55.1 s): the ~15 s of quick checks that ran after the
+  uploads are gone. Baby GPT's rounds are unchanged (its quick checks took under a second).
+- **Every check passed**, 4 of 4, including the PC's `nanogpt-char` join check, which failed on every run before
+  (0.27-0.56 over 52-138 steps). Baby GPT on the RTX passes at 9.3e-7, so the 16-step window works there too, not
+  only on `nanogpt-char`. No weights were compared: every first round was longer than 16 steps (the Mac's
+  `nanogpt-char` round was 17).
+- **A `nanogpt-char` join check takes ~50 s** of host CPU (16 M3 steps at ~3 s); the PC's waited behind the Mac's on
+  the one verify worker, so it finished 100 s after its result. Rounds 1-3 ran while the checks did, and the host's
+  time from the last upload to the evaluation was 6.9-7.8 s in them against 4.0-4.1 s after: the checks share the
+  host CPU (the Mac also trains), but no round waits for them. Round 2 took 39.9 s, rounds 3-4 38.3 and 37.0 s.
+
+## Evaluation off the round (2026-12-25)
+
+Spec: docs/superpowers/specs/2026-12-25-background-evaluation-design.md. Three versions of the host on the same PC, one
+run each, at most 6 rounds: b803ebb (checks and evaluation hold the round), cb0d0ae (checks on join, in the background)
+and 2f14163 (evaluation in the background too). Devices: the PC's own RTX 5080 and the Mac M4, both headless Chrome.
+The two computers were on different networks, so the Mac reached the host through an SSH tunnel (200-330 Mbit/s).
+Configs: `configs/nanogpt-char-lan.toml` (30 s rounds) and `configs/nanogpt-baby-lan.toml` (15 s).
+
+| Run | Round start to round start (s) | Median | Last upload -> next round | Join checks: PC, Mac |
+|---|---|---|---|---|
+| `nanogpt-char`, b803ebb | 52.3, 61.7, 59.9, 59.9 | 59.9 s | 21.3-29.3 s | failed 0.678 (138 steps), passed 5.1e-5 (17) |
+| `nanogpt-char`, checks on join | 40.5, 41.6, 42.1, 37.6 | 41.1 s | 5.7-9.6 s | both passed, at most 9.4e-7 (16) |
+| `nanogpt-char`, evaluation too | 34.4, 34.1, 34.3, 34.5, 33.3 | **34.3 s** | 0.8-1.1 s | both passed, at most 6.5e-7 (16) |
+| Baby GPT, checks on join | 6.9, 15.6, 16.0, 16.0, 16.0 | 16.0 s | 0.5-0.7 s | both passed, at most 1.4e-5 (16) |
+| Baby GPT, evaluation too | 9.1, 15.0, 15.6, 16.0, 15.6 | 15.6 s | 0.0 s | both passed, at most 3.4e-6 (16) |
+
+b803ebb's checks compared the whole round's weights (limit 0.05), so its failure is the known false one on this model
+(docs/issues.md, "Live verification"); the later ones compare the first 16 steps' losses (limit 1e-4).
+
+What it shows:
+- **`nanogpt-char` rounds went from 59.9 to 34.3 s** (-43%); checks on join alone gave 41.1 s. What is left above
+  the 30 s target is ~1 s of averaging and checkpoint, and mostly probes and transfers (not broken down). Baby GPT gains
+  half a second at most.
+- **The host's background work doesn't slow a device on the same PC:** the RTX took 109-110 ms of GPU time per
+  `nanogpt-char` step in all three versions (the Mac ~911 ms).
+- **An evaluation fits well inside a round:** 9 s after the last upload while checks run, 5.3-6.4 s after.
+- **The run stopped one round late, as designed:** the target loss of 1.6 was met in round 5 by all three; the new
+  version stopped after round 6 (1.495, then 1.417).
+- Baby GPT's test loss after 6 rounds was 1.60 against 1.55 with checks on join only: one run each, so noise isn't ruled out.

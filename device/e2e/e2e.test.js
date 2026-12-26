@@ -86,7 +86,7 @@ test('two Chrome clients train with the real host while the dashboard watches', 
   assert.ok(['on', 'needs-tap', 'unsupported', 'released'].includes(screen), `screen state: ${screen}`);
   const dash = await openPage(h, 'dashboard', 'dashboard'); // opened mid-run: rebuilt from the snapshot's history
 
-  let shown = 0; // round 3 has started, so rounds 1 and 2 are evaluated (two points per chart)
+  let shown = 0; // round 3 has started, so round 1 is evaluated
   for (const end = Date.now() + 60_000; shown < 3 && Date.now() < end;) {
     shown = await roundShown(dash);
     if (shown < 3) await new Promise((r) => setTimeout(r, 250));
@@ -97,10 +97,14 @@ test('two Chrome clients train with the real host while the dashboard watches', 
   const totals = await dash.evaluate(() => ({ ...document.querySelector('#live-totals')?.dataset }));
   assert.ok(Number(totals.runDown) > 0 && Number(totals.runUp) > 0, `live totals: ${JSON.stringify(totals)}`);
   assert.match(await dash.evaluate(() => document.querySelector('#live svg')?.getAttribute('aria-label') ?? ''), /^Host /);
-  const points = await dash.evaluate(() => document.querySelector('#chart-accuracy polyline')?.getAttribute('points')?.trim().split(/\s+/).length ?? 0);
+  let points = 0; // round 2 is evaluated while round 3 trains
+  for (const end = Date.now() + 10_000; points < 2 && Date.now() < end;) {
+    points = await dash.evaluate(() => document.querySelector('#chart-accuracy polyline')?.getAttribute('points')?.trim().split(/\s+/).length ?? 0);
+    if (points < 2) await new Promise((r) => setTimeout(r, 100));
+  }
   assert.ok(points >= 2, `accuracy chart has ${points} points`);
   assert.equal(await dash.locator('#view canvas').count(), 1);
-  const cells = await dash.locator('tr[data-device] td:nth-child(5)').allTextContents(); // round 1's quick checks are in
+  const cells = await dash.locator('tr[data-device] td:nth-child(5)').allTextContents(); // the join checks are in
   assert.ok(cells.every((c) => /\d\.\de[+-]\d+/.test(c)), `verification cells: ${JSON.stringify(cells)}`);
 
   assert.equal(await hostExit(h, 180_000), 0, h.out);
@@ -119,13 +123,12 @@ test('two Chrome clients train with the real host while the dashboard watches', 
   assert.ok(probes.length && probes.every((e) => ['tiled', 'reg8'].includes(e.matmul?.kernel)), JSON.stringify(probes.map((e) => e.matmul)));
   const verifies = ev.filter((e) => e.event === 'verify'); // live verification against M3 on this GPU
   assert.ok(verifies.every((e) => e.ok && e.error < 1e-4), `verify: ${JSON.stringify(verifies.filter((e) => !e.ok))}`);
-  assert.equal(verifies.filter((e) => e.level === 'quick').length, results.length);
-  assert.deepEqual(verifies.filter((e) => e.level === 'join').map((e) => e.device).sort(),
-    [...new Set(results.map((e) => e.device))].sort());
+  assert.deepEqual(verifies.map((e) => `${e.level} ${e.device}`).sort(), // each device once, when it joins
+    [...new Set(results.map((e) => `join ${e.device}`))].sort());
   const evals = ev.filter((e) => e.event === 'eval');
   assert.ok(evals.at(-1).loss < evals[0].loss, `loss ${evals[0].loss} -> ${evals.at(-1).loss}`);
   const rep = JSON.parse(execFileSync(python(), ['-m', 'host.experiments.replay', runDir], { cwd: ROOT, encoding: 'utf8' }));
-  // each round replayed alone from the GPU's own starting weights, as full checks measure it: the share of the
+  // each round replayed alone from the GPU's own starting weights, as a check of a whole round measures it: the share of the
   // round's update that differs, ||run - replay|| / ||replay - start|| (round_tolerance 0.05);
   // the whole-run figure compounds float differences over rounds and is logged as research data
   const perRound = Object.values(rep.per_round);
@@ -202,7 +205,7 @@ test('two Chrome clients train a GPT with AdamW through the real host (graph ver
   assert.deepEqual(ev.filter((e) => e.event === 'dropped'), []);
   const verifies = ev.filter((e) => e.event === 'verify');
   console.log(`GPT verify errors: ${JSON.stringify(verifies.map((e) => [e.level, e.steps, e.error]))}`);
-  assert.ok(verifies.length >= 8 && verifies.every((e) => e.ok), `verify: ${JSON.stringify(verifies.filter((e) => !e.ok))}`);
+  assert.ok(verifies.length === 2 && verifies.every((e) => e.ok), `verify: ${JSON.stringify(verifies.filter((e) => !e.ok))}`);
   const evals = ev.filter((e) => e.event === 'eval');
   assert.ok(evals.at(-1).loss < evals[0].loss, `loss ${evals[0].loss} -> ${evals.at(-1).loss}`);
   const rep = JSON.parse(execFileSync(python(), ['-m', 'host.experiments.replay', runDir], { cwd: ROOT, encoding: 'utf8' }));
@@ -227,7 +230,9 @@ test('two Chrome clients train the spiral in async mode', { timeout: 300_000 }, 
   assert.ok(sends.some((e) => e.what === 'prefetch'), 'no prefetch was sent');
   const verifies = ev.filter((e) => e.event === 'verify');
   console.log(`async verify errors: ${JSON.stringify(verifies.map((e) => [e.level, e.job, e.error]))}`);
-  assert.ok(verifies.length > 0 && verifies.every((e) => e.ok), `verify: ${JSON.stringify(verifies.filter((e) => !e.ok))}`);
+  assert.ok(verifies.every((e) => e.ok), `verify: ${JSON.stringify(verifies.filter((e) => !e.ok))}`);
+  assert.deepEqual(verifies.map((e) => `${e.level} ${e.device}`).sort(), // each device once, when it joins
+    [...new Set(ev.filter((e) => e.event === 'result').map((e) => `join ${e.device}`))].sort());
   const evals = ev.filter((e) => e.event === 'eval');
   assert.ok(evals.at(-1).loss < evals[0].loss, `loss ${evals[0].loss} -> ${evals.at(-1).loss}`);
   const rep = JSON.parse(execFileSync(python(), ['-m', 'host.experiments.replay', runDir], { cwd: ROOT, encoding: 'utf8' }));
@@ -254,7 +259,7 @@ test('two Chrome clients train the spiral with float16 weights down and float16 
   assert.ok(uploads.length === 10 && uploads.every((e) => e.wire_bytes < e.bytes), JSON.stringify(uploads));
   const verifies = ev.filter((e) => e.event === 'verify'); // M3 from the same float16 start, the change put through float16
   console.log(`float16 verify errors: ${JSON.stringify(verifies.map((e) => [e.level, e.error]))}`);
-  assert.ok(verifies.length >= 12 && verifies.every((e) => e.ok), `verify: ${JSON.stringify(verifies.filter((e) => !e.ok))}`);
+  assert.ok(verifies.length === 2 && verifies.every((e) => e.ok), `verify: ${JSON.stringify(verifies.filter((e) => !e.ok))}`);
   const evals = ev.filter((e) => e.event === 'eval');
   assert.ok(evals.at(-1).loss < evals[0].loss, `loss ${evals[0].loss} -> ${evals.at(-1).loss}`);
   const rep = JSON.parse(execFileSync(python(), ['-m', 'host.experiments.replay', runDir], { cwd: ROOT, encoding: 'utf8' }));

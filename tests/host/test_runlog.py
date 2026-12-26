@@ -196,6 +196,39 @@ def test_reopen_after_a_torn_write_keeps_pointers_right(tmp_path):              
     assert [load_samples(log.dir, e) for e in lines(again)] == [[1, 2], [3, 4, 5]]
 
 
+def test_reopen_drops_a_torn_last_event(tmp_path):
+    log = RunLog(tmp_path, CFG)
+    log.event("a")
+    log.event("b")
+    log.close()
+    events = log.dir / "events.jsonl"
+    events.write_bytes(events.read_bytes()[:-5])              # a crash cut the last line short
+    again = RunLog(tmp_path, CFG, run_dir=log.dir)
+    again.event("c")
+    again.close()
+    assert [e["event"] for e in lines(again)] == ["a", "c"]
+
+
+@pytest.mark.parametrize("files_done", [0, 1, 2])
+def test_crash_while_saving_a_checkpoint_keeps_the_previous_one(tmp_path, monkeypatch, files_done):
+    from host.experiments import runlog
+    log = RunLog(tmp_path, CFG)
+    log.checkpoint(1, {"w": torch.ones(2)}, {"round": 1}, optimizer={"m/w": torch.ones(2)})
+    done, real = [], runlog.os.replace
+
+    def crash(src, dst):
+        if len(done) == files_done:
+            raise KeyboardInterrupt
+        done.append(real(src, dst))
+
+    monkeypatch.setattr(runlog.os, "replace", crash)
+    with pytest.raises(KeyboardInterrupt):
+        log.checkpoint(2, {"w": torch.zeros(2)}, {"round": 2}, optimizer={"m/w": torch.zeros(2)})
+    log.close()
+    rnd, weights, state = RunLog.read_latest_checkpoint(log.dir)
+    assert rnd == 1 and state == {"round": 1} and torch.equal(weights["w"], torch.ones(2))
+
+
 def test_load_optimizer_missing_is_empty(tmp_path):                                  # server optimizers
     from host.experiments.runlog import load_optimizer
     log = RunLog(tmp_path, CFG)

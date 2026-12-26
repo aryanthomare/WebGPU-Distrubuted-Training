@@ -178,13 +178,25 @@ def test_target_stop_discards_in_flight(tmp_path):
 
 
 def test_verification_per_job(tmp_path):
-    c, s, ev = run(replace(A, max_rounds=4), [dev("a"), dev("b")], tmp_path)
+    c, s, ev = run(replace(A, max_rounds=4), [dev("a"), dev("b")], tmp_path / "rules")
     verifies = of(ev, "verify")
-    quick = [e for e in verifies if e["level"] == "quick"]
-    assert sorted(e["job"] for e in quick) == sorted(e["job"] for e in of(ev, "result"))
-    assert sorted(e["device"] for e in verifies if e["level"] == "join") == ["a", "b"]
-    assert len([e for e in verifies if e["level"] == "periodic"]) == 2  # versions 2 and 4
-    assert all(e["ok"] for e in verifies)
+    first_job = {}
+    for e in of(ev, "result"):
+        first_job.setdefault(e["device"], e["job"])
+    assert {e["device"]: e["job"] for e in verifies if e["level"] == "join"} == first_job
+    assert [e["round"] for e in verifies if e["level"] == "periodic"] == [2, 4]
+    assert len(verifies) == 4 and all(e["ok"] for e in verifies)
+
+    c, s, ev = run(replace(A, max_rounds=4, quick_checks=True), [dev("a"), dev("b")], tmp_path / "quick")
+    assert of(ev, "discarded")  # results the run ended too soon to use are checked too
+    assert sorted(e["job"] for e in of(ev, "verify")) == sorted(e["job"] for e in of(ev, "result"))
+
+
+def test_async_periodic_skips_a_join_checked_job(tmp_path):
+    c, s, ev = run(replace(A, verify_every=1, max_rounds=1), [dev("a"), dev("b")], tmp_path)
+    (apply,) = of(ev, "apply")
+    assert sorted(j["device"] for j in apply["jobs"]) == ["a", "b"]  # version 1 holds both first jobs
+    assert sorted((e["level"], e["device"]) for e in of(ev, "verify")) == [("join", "a"), ("join", "b")]
 
 
 class Rejoiner(SimDevice):

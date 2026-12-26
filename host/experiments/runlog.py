@@ -27,6 +27,23 @@ def _git_commit() -> str | None:
         return None
 
 
+def _drop_torn_line(path: Path) -> None:
+    """Cut off a last line without its newline (left by a crash), so the next event starts on a line of its own."""
+    with open(path, "r+b") as f:
+        whole = sum(len(line) for line in f if line.endswith(b"\n"))
+        f.truncate(whole)
+
+
+def _write_whole(path: Path, data: bytes) -> None:
+    """Write a file so that a crash or power loss leaves the old one or the new one, never part of it."""
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())  # else a power loss can keep the rename but lose the data
+    os.replace(tmp, path)
+
+
 class RunLog:
     def __init__(self, root: Path, cfg: RunConfig, run_dir: Path | None = None):
         """New run folder under root, or (run_dir given) reopen an existing one to append to."""
@@ -40,6 +57,8 @@ class RunLog:
             meta = asdict(cfg) | {"torch_version": torch.__version__.split("+")[0], "git_commit": _git_commit()}
             (run_dir / "config.json").write_text(json.dumps(meta, indent=1) + "\n", encoding="utf-8")
         self.dir = Path(run_dir)
+        if (self.dir / "events.jsonl").exists():
+            _drop_torn_line(self.dir / "events.jsonl")
         self._events = open(self.dir / "events.jsonl", "ab")
         self._samples = open(self.dir / "samples.bin", "ab")
         self._losses = open(self.dir / "losses.bin", "ab")
@@ -111,11 +130,11 @@ class RunLog:
                    optimizer: dict[str, torch.Tensor] | None = None) -> None:
         """optimizer: the server optimizer's state (fedopt), saved as opt-round-NNNNN.wgts when there is any."""
         self.flush()  # a checkpoint on disk means every event before it is too (resume and replay rely on it)
-        stem = self.dir / "checkpoints" / f"round-{rnd:05d}"
-        stem.with_suffix(".wgts").write_bytes(encode_tensor_set(weights))
+        ckpt = self.dir / "checkpoints"
+        _write_whole(ckpt / f"round-{rnd:05d}.wgts", encode_tensor_set(weights))
         if optimizer:  # before the .json, which marks the checkpoint complete
-            (self.dir / "checkpoints" / f"opt-round-{rnd:05d}.wgts").write_bytes(encode_tensor_set(optimizer))
-        stem.with_suffix(".json").write_text(json.dumps(state) + "\n", encoding="utf-8")
+            _write_whole(ckpt / f"opt-round-{rnd:05d}.wgts", encode_tensor_set(optimizer))
+        _write_whole(ckpt / f"round-{rnd:05d}.json", (json.dumps(state) + "\n").encode())
 
     def best(self, rnd: int, weights: dict[str, torch.Tensor], info: dict) -> None:
         """The best round so far: weights as best-NNNNN.wgts, then best.json naming the round (each replaced whole),
@@ -123,11 +142,8 @@ class RunLog:
         self.flush()
         ckpt = self.dir / "checkpoints"
         name = f"best-{rnd:05d}.wgts"
-        for path, data in ((ckpt / name, encode_tensor_set(weights)),
-                           (ckpt / "best.json", (json.dumps({"round": rnd, **info}) + "\n").encode())):
-            tmp = path.with_name(path.name + ".tmp")
-            tmp.write_bytes(data)
-            os.replace(tmp, path)
+        _write_whole(ckpt / name, encode_tensor_set(weights))
+        _write_whole(ckpt / "best.json", (json.dumps({"round": rnd, **info}) + "\n").encode())
         for old in ckpt.glob("best-*.wgts"):
             if old.name != name:
                 old.unlink()

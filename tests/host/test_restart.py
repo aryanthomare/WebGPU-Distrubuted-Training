@@ -44,6 +44,7 @@ from aiohttp.test_utils import TestServer
 from host.coordinator.async_engine import make_coordinator
 from host.coordinator.runs import run_until_quit
 from host.coordinator.server import Server
+from host.experiments.config import buffer_size
 from netclient import NetClient
 from test_dashboard import Dash
 from test_engine import events
@@ -115,8 +116,13 @@ def test_new_run_after_done_uses_the_same_devices(tmp_path):
     assert snap["run"]["checkpoint"] is None and snap["run"]["config_max_rounds"] == 3
 
 
-def test_continue_runs_n_more_rounds_in_the_same_folder(tmp_path):
-    cfg = replace(NET, target_accuracy=0.5, checkpoint_every=1, max_rounds=10)   # reached in round 1
+@pytest.mark.parametrize("stopped_by, early_stop", [
+    ("target_accuracy", {"target_accuracy": 0.5}),
+    ("target_loss", {"target_loss": 100.0}),
+    ("patience", {"patience": 1, "val_fraction": 0.1, "lr": 1e-9}),
+])
+def test_continue_runs_n_more_rounds_in_the_same_folder(tmp_path, stopped_by, early_stop):
+    cfg = replace(NET, checkpoint_every=1, max_rounds=10, **early_stop)          # round 1 meets each; read a round late
 
     async def main():
         h = await Host().start(tmp_path, cfg)
@@ -127,11 +133,11 @@ def test_continue_runs_n_more_rounds_in_the_same_folder(tmp_path):
 
     h, last = asyncio.run(main())
     first, cont = h.ends
-    assert first.stopped_by == "target_accuracy" and first.rounds == 1
-    assert cont.run_dir == first.run_dir and cont.rounds == 3 and cont.stopped_by == "max_rounds"
+    assert first.stopped_by == stopped_by and first.rounds == 2
+    assert cont.run_dir == first.run_dir and cont.rounds == 4 and cont.stopped_by == "max_rounds"
     ev = events(cont)
-    assert [e["round"] for e in ev if e["event"] == "run_resumed"] == [1]
-    assert ev[-1]["event"] == "run_end" and ev[-1]["round"] == 3
+    assert [e["round"] for e in ev if e["event"] == "run_resumed"] == [2]
+    assert ev[-1]["event"] == "run_end" and ev[-1]["round"] == 4
 
 
 def test_new_run_mid_run_stops_then_starts_once(tmp_path):
@@ -287,6 +293,25 @@ def test_dashboard_lowers_devices_needed_and_the_run_starts(tmp_path, mode):
     snap = next(m for m in h.msgs if m["type"] == "snapshot")  # the second run's snapshot
     assert snap["run"]["min_devices"] == 1
     assert {e["device"] for e in events(second) if e["event"] == "result"} == {"dev-a"}
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_continue_after_devices_needed_changed(tmp_path, mode):
+    cfg = replace(NET, mode=mode)  # min_devices 2
+
+    async def main():
+        h = await Host().start(tmp_path, cfg)
+        await until(lambda: len(h.ends) == 1, 30)
+        await h.send({"type": "min_devices", "value": 1})
+        await h.send({"type": "continue", "rounds": 2})
+        await until(lambda: len(h.ends) == 2 or h.loop.done(), 30)
+        return h, await h.quit()
+
+    h, last = asyncio.run(main())
+    assert last.run_dir == h.ends[0].run_dir and last.rounds == h.ends[0].rounds + 2
+    assert h.server.c.cfg.min_devices == 1
+    if mode == "async":
+        assert buffer_size(h.server.c.cfg) == 2  # a run keeps the buffer it started with (spec/protocol.md)
 
 
 def test_dashboard_raising_devices_needed_pauses_the_run(tmp_path):
