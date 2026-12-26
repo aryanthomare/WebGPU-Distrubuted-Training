@@ -17,6 +17,18 @@ for (const fixture of ['bench_mlp', 'cnn_zoo', 'gpt_tiny_adamw', 'transformer_zo
   }
 }
 
+test('a graph with convolutions: they take the kernel its matmuls take, and match M3', async () => {
+  const codes = {};
+  for (const matmul of ['tiled', 'reg8', 'auto']) {
+    const r = await inPage('runtimeScenario', 'probe+parts', 'mnist_cnn', { matmul });
+    assert.deepEqual(r.mismatches, [], matmul);
+    codes[matmul] = r.matmul.convolutions;
+  }
+  assert.ok(codes.tiled.length >= 2, JSON.stringify(codes)); // a forward and a weight gradient
+  assert.ok(codes.tiled.every((k) => k === 'tiled') && codes.reg8.every((k) => k === 'reg8'), JSON.stringify(codes));
+  assert.equal(new Set(codes.auto).size, 1);
+});
+
 test('matmul auto remembers its choice per graph and GPU, and a remembered kernel that fails is an error', async () => {
   const r = await inPage('rememberCase', 'transformer_zoo', 'gpt_tiny');
   assert.equal(r.first.remembered, false, JSON.stringify(r.first));

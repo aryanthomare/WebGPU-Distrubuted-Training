@@ -107,7 +107,8 @@ export async function runtimeScenario(name, fixture = 'spiral_mlp', options = {}
   const { ir, expected, sets } = await loadSpiralFixture(fixture);
   const rt = await loadGraph(await getDevice(), ir, options);
   const MATMULS = ['aten.mm.default', 'aten.addmm.default', 'aten.bmm.default'];
-  const matmul = { choice: rt.matmulChoice, steps: rt.steps.filter((s) => MATMULS.includes(s.op)).length };
+  const matmul = { choice: rt.matmulChoice, steps: rt.steps.filter((s) => MATMULS.includes(s.op)).length,
+    convolutions: rt.steps.filter((s) => s.matmul && s.op.startsWith('aten.convolution')).map((s) => s.matmul) }; // the kernel of each that runs as a matmul
   const splitSteps = rt.steps.filter((s) => s.label.endsWith('_splitk')).length; // split-K partial matmuls (lower.js)
   const lr = { lr: expected.lr, ...(expected.seed !== undefined && { seed: expected.seed }) }; // seed: graph version 4
   const mismatches = [], steps = [], gpuMs = [];
@@ -317,6 +318,50 @@ export async function matmulCase({ M, K, N, ta = false, tb = false, bias = false
     }
   }
   return got.data.length === split * M * N ? worst : Infinity;
+}
+
+/** The nodes of a convolution and of its backward, `shape`: { N, G, ICg, OCg, size, kernel, stride, pad, dilation } (pairs: height, width). */
+export function convNodes({ N, G = 1, ICg, OCg, size: [H, W], kernel: [KH, KW], stride = [1, 1], pad = [0, 0], dilation = [1, 1] }, { matmul = 'tiled', mask = [true, true, true] } = {}) {
+  const f = (...shape) => ({ dtype: 'float32', shape }), over = (n, k, d) => Math.floor((n + 2 * pad[d] - dilation[d] * (k - 1) - 1) / stride[d]) + 1;
+  const metas = { x: f(N, G * ICg, H, W), w: f(G * OCg, ICg, KH, KW), b: f(G * OCg), y: f(N, G * OCg, over(H, KH, 0), over(W, KW, 1)) };
+  const options = [stride, pad, dilation, false, [0, 0], G], outs = ['x', 'w', 'b'].map((k, i) => (mask[i] ? { name: `g${k}`, ...metas[k] } : null));
+  return { metas,
+    forward: { name: 'fw', op: 'aten.convolution.default', args: [{ ref: 'x' }, { ref: 'w' }, mask[2] ? { ref: 'b' } : null, ...options], kwargs: {}, out: metas.y, matmul },
+    backward: { name: 'bw', op: 'aten.convolution_backward.default', args: [{ ref: 'y' }, { ref: 'x' }, { ref: 'w' }, mask[2] ? [G * OCg] : null, ...options, mask], kwargs: {}, outs, matmul } };
+}
+
+/** Both nodes on random values against float64 loops: per value written, the largest error over its largest value. */
+export async function convCase(shape, options) {
+  const { N, G = 1, ICg, OCg, size: [H, W], kernel: [KH, KW], stride = [1, 1], pad = [0, 0], dilation = [1, 1] } = shape;
+  const { metas, forward, backward } = convNodes(shape, options), bias = backward.outs[2] !== null, [, , OH, OW] = metas.y.shape;
+  let seed = 4321; // a fixed sequence, so a failure repeats
+  const rand = (n) => Float32Array.from({ length: n }, () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 31 - 1; });
+  const size = (k) => metas[k].shape.reduce((a, b) => a * b, 1);
+  const v = Object.fromEntries(Object.keys(metas).map((k) => [k, rand(size(k))])); // y: the output's gradient
+  const want = { fw: new Float64Array(size('y')), gx: new Float64Array(size('x')), gw: new Float64Array(size('w')), gb: new Float64Array(size('b')) };
+  for (let s = 0; s < N; s++) for (let oc = 0; oc < G * OCg; oc++) for (let oh = 0; oh < OH; oh++) for (let ow = 0; ow < OW; ow++) {
+    const y = ((s * G * OCg + oc) * OH + oh) * OW + ow;
+    want.gb[oc] += v.y[y];
+    if (bias) want.fw[y] += v.b[oc];
+    for (let ic = 0; ic < ICg; ic++) for (let kh = 0; kh < KH; kh++) for (let kw = 0; kw < KW; kw++) {
+      const h = oh * stride[0] + kh * dilation[0] - pad[0], w = ow * stride[1] + kw * dilation[1] - pad[1];
+      if (h < 0 || h >= H || w < 0 || w >= W) continue;
+      const x = ((s * G * ICg + Math.floor(oc / OCg) * ICg + ic) * H + h) * W + w, k = ((oc * ICg + ic) * KH + kh) * KW + kw;
+      want.fw[y] += v.x[x] * v.w[k];
+      want.gx[x] += v.y[y] * v.w[k];
+      want.gw[k] += v.y[y] * v.x[x];
+    }
+  }
+  const env = new Map(Object.entries(metas).map(([k, m]) => [k, { ...m, data: v[k] }])), device = await getDevice();
+  const out = await runNode(device, forward, env, (r) => metas[r]), grads = await runNode(device, backward, env, (r) => metas[r]);
+  const errors = {};
+  for (const [name, got] of [['fw', out], ...backward.outs.map((o, k) => [o?.name, grads[k]])]) {
+    if (!got) continue;
+    let worst = 0, scale = 0;
+    want[name].forEach((x, k) => { const e = Math.abs(got.data[k] - x); worst = Number.isNaN(e) ? Infinity : Math.max(worst, e); scale = Math.max(scale, Math.abs(x)); });
+    errors[name] = got.data.length === want[name].length ? worst / scale : Infinity;
+  }
+  return errors;
 }
 
 /** The same probe + chunk on a fused and an unfused runtime: kernel counts, and where losses or weights differ. */

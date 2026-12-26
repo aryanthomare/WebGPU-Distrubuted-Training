@@ -1,6 +1,10 @@
-// Convolution and pooling (forward and backward), 2D, NCHW. Direct kernels: one thread per output element.
+// Convolution and pooling (forward and backward), 2D, NCHW. Pooling and convolutions with few channels: direct kernels, one
+// thread per output element. With more channels a convolution is a matrix multiply per group, channels by positions, and
+// runs on the matmul kernels (matrix.js `tiles`), whose loads read straight from the image.
 // Multi-output ops (graph version 2) return one kernel part per non-null output, each with its own output binding.
-import { checkKwargs, isNan, kernel } from './wgsl.js';
+import { canTile, tiles } from './matrix.js';
+import { sum } from './reduce.js';
+import { checkKwargs, isNan, kernel, numel } from './wgsl.js';
 
 /** int or [a] or [a, b] (or [] → fallback) as [a, b]. */
 function pair(v, fallback) {
@@ -13,10 +17,10 @@ function need4d(node, meta, what) {
   if (meta.shape.length !== 4) throw new Error(`${node.name} (${node.op}): ${what} must be 4-D (N, C, H, W), got ${JSON.stringify(meta.shape)}`);
 }
 
-/** WGSL lines splitting flat index `i` over a 4-D shape into the four named u32 coordinates. */
-function split4(shape, [a, b, c, d]) {
+/** WGSL lines splitting a flat index over a 4-D shape into the four named u32 coordinates. */
+function split4(shape, [a, b, c, d], i = 'i') {
   const [, B, C, D] = shape;
-  return `  let ${a} = i / ${B * C * D}u;\n  let ${b} = (i / ${C * D}u) % ${B}u;\n  let ${c} = (i / ${D}u) % ${C}u;\n  let ${d} = i % ${D}u;`;
+  return `  let ${a} = ${i} / ${B * C * D}u;\n  let ${b} = (${i} / ${C * D}u) % ${B}u;\n  let ${c} = (${i} / ${D}u) % ${C}u;\n  let ${d} = ${i} % ${D}u;`;
 }
 
 // ---- convolution ----
@@ -29,6 +33,23 @@ function convParams(node, inMeta, wMeta, at) {
   return { N, IC, H, W, OC, ICg, KH, KW, SH, SW, PH, PW, DH, DW, G: groups, OCg: OC / groups };
 }
 
+// As tiles: at least `minRows` channels on the output's side and `minKernel` values on the kernel's. Measured on an RTX 5080 and a
+// Mac M4 (docs/benchmarks.md): with 8 channels the direct kernels are still faster on both.
+const TILES = { minRows: 16, minKernel: 32 };
+// A weight gradient has few outputs and a long sum, so it runs as partial sums. As tiles: like SPLIT_K in lower.js. Directly: over
+// blocks of the samples' rows, at most `threads` partials in all.
+const SPLIT = { minChunk: 128, targetTiles: 256, maxSplit: 64 }, BLOCKS = { minSummed: 256, max: 128, threads: 262144 };
+
+const asTiles = (kernelSide, plan) => plan.M >= TILES.minRows && kernelSide >= TILES.minKernel && canTile(plan);
+
+/** WGSL function: the pixel (sample s, channel c) that kernel value t reads for output position o; 0 in the padding. */
+const pixelFn = (p, OW, input) => `fn pixel(s: u32, c: u32, o: u32, t: u32) -> f32 {
+  let ih = i32(o / ${OW}u * ${p.SH}u + t / ${p.KW}u * ${p.DH}u) - ${p.PH};
+  let iw = i32(o % ${OW}u * ${p.SW}u + t % ${p.KW}u * ${p.DW}u) - ${p.PW};
+  if (ih < 0 || ih >= ${p.H} || iw < 0 || iw >= ${p.W}) { return 0.0; }
+  return in${input}[((s * ${p.IC}u + c) * ${p.H}u + u32(ih)) * ${p.W}u + u32(iw)];
+}`;
+
 function convolution(node, metaOf) {
   checkKwargs(node);
   const [x, w, bias] = node.args;
@@ -36,6 +57,16 @@ function convolution(node, metaOf) {
   need4d(node, inMeta, 'input');
   const p = convParams(node, inMeta, wMeta, 3);
   const refs = [x.ref, w.ref, ...(bias ? [bias.ref] : [])];
+  const [, , OH, OW] = node.out.shape, OO = OH * OW, KK = p.KH * p.KW;
+  // out[channel, position] = weight[channel, kernel value] @ image[kernel value, position], a kernel value being (input channel, kh, kw)
+  const plan = { B: p.G, M: p.OCg, N: p.N * OO, K: p.ICg * KK };
+  if (asTiles(plan.K, plan)) {
+    return tiles(node, { ...plan, refs, metas: refs.map(metaOf), out: node.out, head: pixelFn(p, OW, 0),
+      a: `in1[(q * ${p.OCg}u + m) * ${plan.K}u + k]`,
+      b: `pixel(n / ${OO}u, q * ${p.ICg}u + k / ${KK}u, n % ${OO}u, k % ${KK}u)`,
+      at: `((n / ${OO}u) * ${p.OC}u + q * ${p.OCg}u + m) * ${OO}u + n % ${OO}u`,
+      plus: bias ? `in2[q * ${p.OCg}u + m] + ` : '' });
+  }
   const body = `${split4(node.out.shape, ['n', 'oc', 'oh', 'ow'])}
   let g = oc / ${p.OCg}u;
   var acc = ${bias ? 'in2[oc]' : 'f32(0.0)'};
@@ -52,7 +83,97 @@ function convolution(node, metaOf) {
     }
   }
   out[i] = acc;`;
-  return { code: kernel(refs.map(metaOf), node.out, body), refs, numel: node.out.shape.reduce((a, b) => a * b, 1) };
+  return { code: kernel(refs.map(metaOf), node.out, body), refs, numel: numel(node.out.shape) };
+}
+
+/**
+ * The input gradient as tiles: grad[input channel, pixel] = weight[input channel, kernel value] @ out grad[kernel value, pixel].
+ * With a stride, only some kernel values reach a given pixel, the same ones for all pixels x = i * S + ph of a phase ph: those k with
+ * k * D = ph + P (mod S). So each pair of phases (row, column) is a product of its own, over its own kernel values:
+ * with g = gcd(S, D), none unless g divides ph + P, else k = first(ph), first(ph) + S / g, ... Null where the direct kernel is better.
+ */
+function inputGradTiles(node, metaOf, p, out) {
+  const [go, , w] = node.args, [, , OH, OW] = metaOf(go.ref).shape;
+  const axis = (S, D, P, K, size) => {
+    let g = S;
+    for (let r = D % S; r; [g, r] = [r, g % r]); // gcd(S, D)
+    const step = S / g;
+    let inverse = 0; // of D / g, mod step
+    while ((inverse * (D / g)) % step !== 1 % step) inverse++;
+    return { taps: Math.ceil(K / step), pixels: Math.ceil(size / S), g,
+      tap: (ph, j) => `(${ph} + ${P}u) / ${g}u * ${inverse}u % ${step}u + ${j} * ${step}u` };
+  };
+  const h = axis(p.SH, p.DH, p.PH, p.KH, p.H), v = axis(p.SW, p.DW, p.PW, p.KW, p.W);
+  const phases = p.SH * p.SW, taps = h.taps * v.taps, pixels = h.pixels * v.pixels;
+  const plan = { B: p.G * phases, M: p.ICg, N: p.N * pixels, K: p.OCg * taps };
+  if (!asTiles(plan.K, plan)) return null;
+  const refs = [go.ref, w.ref];
+  const head = `const NONE = vec2u(${p.KH}u, ${p.KW}u);
+/** (kh, kw) of kernel value j of product q, or a value past the kernel's edge. */
+fn tap(q: u32, j: u32) -> vec2u {
+  let ph = q % ${phases}u / ${p.SW}u;
+  let pw = q % ${p.SW}u;
+  if ((ph + ${p.PH}u) % ${h.g}u != 0u || (pw + ${p.PW}u) % ${v.g}u != 0u) { return NONE; }
+  return vec2u(${h.tap('ph', `(j / ${v.taps}u)`)}, ${v.tap('pw', `(j % ${v.taps}u)`)});
+}
+fn weight(q: u32, m: u32, k: u32) -> f32 {
+  let t = tap(q, k % ${taps}u);
+  if (t.x >= NONE.x || t.y >= NONE.y) { return 0.0; }
+  return in1[(((q / ${phases}u * ${p.OCg}u + k / ${taps}u) * ${p.ICg}u + m) * ${p.KH}u + t.x) * ${p.KW}u + t.y];
+}
+fn grad(q: u32, k: u32, n: u32) -> f32 {
+  let t = tap(q, k % ${taps}u);
+  if (t.x >= NONE.x || t.y >= NONE.y) { return 0.0; }
+  let at = n % ${pixels}u;
+  let th = i32(at / ${v.pixels}u * ${p.SH}u + q % ${phases}u / ${p.SW}u + ${p.PH}u) - i32(t.x * ${p.DH}u);
+  let tw = i32(at % ${v.pixels}u * ${p.SW}u + q % ${p.SW}u + ${p.PW}u) - i32(t.y * ${p.DW}u);
+  if (th < 0 || tw < 0 || th / ${p.SH} >= ${OH} || tw / ${p.SW} >= ${OW}) { return 0.0; }
+  return in0[((n / ${pixels}u * ${p.OC}u + q / ${phases}u * ${p.OCg}u + k / ${taps}u) * ${OH}u + u32(th / ${p.SH})) * ${OW}u + u32(tw / ${p.SW})];
+}`;
+  const row = `(n % ${pixels}u / ${v.pixels}u * ${p.SH}u + q % ${phases}u / ${p.SW}u)`, col = `(n % ${v.pixels}u * ${p.SW}u + q % ${p.SW}u)`;
+  return tiles(node, { ...plan, refs, metas: refs.map(metaOf), out, head, a: 'weight(q, m, k)', b: 'grad(q, k, n)',
+    at: `((n / ${pixels}u * ${p.IC}u + q / ${phases}u * ${p.ICg}u + m) * ${p.H}u + ${row}) * ${p.W}u + ${col}`,
+    fits: p.H % p.SH || p.W % p.SW ? `${row} < ${p.H}u && ${col} < ${p.W}u` : '' });
+}
+
+/** The weight gradient's parts: out grad[channel, position] @ image[position, kernel value], or the direct kernel; long sums as partials. */
+function weightGrad(node, metaOf, p, out) {
+  const [go, x] = node.args, [, , OH, OW] = metaOf(go.ref).shape, refs = [go.ref, x.ref], metas = refs.map(metaOf);
+  const OO = OH * OW, KK = p.KH * p.KW, weights = numel(out.shape), values = p.N * OO;
+  const partials = (count) => ({ name: `${node.name}#weight`, dtype: out.dtype, shape: [count, weights] });
+  const withSum = (part, partial) => [{ ...part, scratch: partial },
+    sum({ name: node.name, op: node.op, args: [{ ref: partial.name }, [0]], kwargs: {}, out: { dtype: out.dtype, shape: [weights] } }, () => partial)];
+
+  const plan = { B: p.G, M: p.OCg, N: p.ICg * KK, K: values }, count = p.G * Math.ceil(plan.M / 64) * Math.ceil(plan.N / 64);
+  const S = Math.max(1, Math.min(Math.ceil(SPLIT.targetTiles / count), Math.floor(values / SPLIT.minChunk), SPLIT.maxSplit));
+  if (asTiles(plan.N, { ...plan, S })) {
+    const partial = partials(S), part = tiles(node, { ...plan, S, refs, metas, out: S > 1 ? partial : out, head: pixelFn(p, OW, 1),
+      a: `in0[(k / ${OO}u * ${p.OC}u + q * ${p.OCg}u + m) * ${OO}u + k % ${OO}u]`,
+      b: `pixel(k / ${OO}u, q * ${p.ICg}u + n / ${KK}u, k % ${OO}u, n % ${KK}u)` });
+    return S > 1 ? withSum(part, partial) : [part];
+  }
+
+  const rows = p.N * OH, wanted = values < BLOCKS.minSummed ? 1 : Math.max(1, Math.min(BLOCKS.max, Math.floor(BLOCKS.threads / weights)));
+  const block = Math.ceil(rows / wanted), blocks = Math.ceil(rows / block), partial = partials(blocks);
+  const code = kernel(metas, blocks > 1 ? partial : out, `  let e = i % ${weights}u;
+${split4(out.shape, ['oc', 'ic', 'kh', 'kw'], 'e')}
+  let first = i / ${weights}u * ${block}u; // rows of the output, over all samples
+  let c = (oc / ${p.OCg}u) * ${p.ICg}u + ic;
+  var acc = f32(0.0);
+  for (var r = first; r < min(first + ${block}u, ${rows}u); r++) {
+    let n = r / ${OH}u;
+    let oh = r % ${OH}u;
+    let ih = i32(oh * ${p.SH}u + kh * ${p.DH}u) - ${p.PH};
+    if (ih < 0 || ih >= ${p.H}) { continue; }
+    for (var ow = 0u; ow < ${OW}u; ow++) {
+      let iw = i32(ow * ${p.SW}u + kw * ${p.DW}u) - ${p.PW};
+      if (iw < 0 || iw >= ${p.W}) { continue; }
+      acc += in0[((n * ${p.OC}u + oc) * ${OH}u + oh) * ${OW}u + ow] * in1[((n * ${p.IC}u + c) * ${p.H}u + u32(ih)) * ${p.W}u + u32(iw)];
+    }
+  }
+  out[i] = acc;`);
+  const part = { code, refs, numel: blocks * weights };
+  return blocks > 1 ? withSum(part, partial) : [part];
 }
 
 function convolutionBackward(node, metaOf) {
@@ -62,14 +183,17 @@ function convolutionBackward(node, metaOf) {
   need4d(node, inMeta, 'input');
   const p = convParams(node, inMeta, wMeta, 4);
   const [, , OH, OW] = goMeta.shape;
-  const numelOf = (s) => s.reduce((a, b) => a * b, 1);
-  const parts = [];
-  const add = (k, refs, body) => {
-    const out = node.outs[k];
-    if (out) parts.push({ code: kernel(refs.map(metaOf), out, body), refs, numel: numelOf(out.shape), out: k });
-  };
+  const [gradInput, gradWeight, gradBias] = node.outs, parts = [];
+  if (gradInput) parts.push({ ...(inputGradTiles(node, metaOf, p, gradInput) ?? direct()), out: 0 });
+  if (gradWeight) parts.push(...weightGrad(node, metaOf, p, gradWeight).map((part) => ({ ...part, out: 1 })));
+  // grad bias: the output gradient summed over samples and positions
+  if (gradBias) parts.push(...[sum({ name: node.name, op: node.op, args: [go, [0, 2, 3]], kwargs: {}, out: gradBias }, metaOf)].flat().map((part) => ({ ...part, out: 2 })));
+  return parts;
+
   // grad input: every output window that read this pixel, through the matching weight
-  add(0, [go.ref, w.ref], `${split4(inMeta.shape, ['n', 'c', 'h', 'w'])}
+  function direct() {
+    const refs = [go.ref, w.ref];
+    const body = `${split4(inMeta.shape, ['n', 'c', 'h', 'w'])}
   let g = c / ${p.ICg}u;
   let ic = c % ${p.ICg}u;
   var acc = f32(0.0);
@@ -87,31 +211,9 @@ function convolutionBackward(node, metaOf) {
       }
     }
   }
-  out[i] = acc;`);
-  // grad weight: every (sample, output position) that used this weight
-  add(1, [go.ref, x.ref], `${split4(wMeta.shape, ['oc', 'ic', 'kh', 'kw'])}
-  let c = (oc / ${p.OCg}u) * ${p.ICg}u + ic;
-  var acc = f32(0.0);
-  for (var n = 0u; n < ${p.N}u; n++) {
-    for (var oh = 0u; oh < ${OH}u; oh++) {
-      let ih = i32(oh * ${p.SH}u + kh * ${p.DH}u) - ${p.PH};
-      if (ih < 0 || ih >= ${p.H}) { continue; }
-      for (var ow = 0u; ow < ${OW}u; ow++) {
-        let iw = i32(ow * ${p.SW}u + kw * ${p.DW}u) - ${p.PW};
-        if (iw < 0 || iw >= ${p.W}) { continue; }
-        acc += in0[((n * ${p.OC}u + oc) * ${OH}u + oh) * ${OW}u + ow] * in1[((n * ${p.IC}u + c) * ${p.H}u + u32(ih)) * ${p.W}u + u32(iw)];
-      }
-    }
+  out[i] = acc;`;
+    return { code: kernel(refs.map(metaOf), gradInput, body), refs, numel: numel(gradInput.shape) };
   }
-  out[i] = acc;`);
-  // grad bias: the output gradient summed over samples and positions
-  add(2, [go.ref], `  let oc = i;
-  var acc = f32(0.0);
-  for (var n = 0u; n < ${p.N}u; n++) {
-    for (var o = 0u; o < ${OH * OW}u; o++) { acc += in0[(n * ${p.OC}u + oc) * ${OH * OW}u + o]; }
-  }
-  out[i] = acc;`);
-  return parts;
 }
 
 // ---- pooling ----

@@ -3,7 +3,7 @@
 // weights on the GPU between chunks.
 // No DOM access: M8 runs this in a web worker.
 import { uploadChunk } from './data.js';
-import { MATMUL_OPS, MATMUL_SETTINGS, matmulKey, median, pickMatmul, timePairs } from './autotune.js';
+import { MATMUL_SETTINGS, matmulCodes, matmulKey, median, pickMatmul, timePairs } from './autotune.js';
 import { DTYPES, float16Bits, float16Values } from './encoding.js';
 import { compileNode, generateNode } from './gpu.js';
 import { KERNELS } from './kernels/index.js';
@@ -142,24 +142,19 @@ export class Runtime {
     for (const [view, source] of viewOf) this.buffers.set(view, this.buffers.get(source)); // in order: chains resolve
     // a remembered choice (matmulCache) runs as if forced: no timing, no second compile
     let kernel = this.matmul, key = null, remembered = null;
-    const matmulNodes = this.nodes.filter((n) => !n.view && MATMUL_OPS.has(n.op));
-    if (kernel === 'auto' && this.matmulCache && matmulNodes.length) {
-      const codeOf = (n, k) => {
-        try { return generateNode({ ...n, matmul: k }, metaOf).map((p) => p.code); } catch { return ['(none)']; }
-      };
-      const codes = matmulNodes.flatMap((n) => [...codeOf(n, 'tiled'), ...codeOf(n, 'reg8')]);
-      key = await matmulKey(this.device.adapterInfo ?? {}, codes);
+    const matmulNodes = new Map(); // the nodes the choice changes (matmuls, many convolutions) -> their shaders
+    for (const n of this.nodes) { const codes = n.view ? null : matmulCodes(n, metaOf); if (codes) matmulNodes.set(n, codes); }
+    if (kernel === 'auto' && this.matmulCache && matmulNodes.size) {
+      key = await matmulKey(this.device.adapterInfo ?? {}, [...matmulNodes.values()].flat());
       try { remembered = (await this.matmulCache.get(key))?.kernel ?? null; } catch { remembered = null; }
       if (remembered) kernel = remembered;
     }
     // auto: matmuls compiled with both kernels, as two step lists sharing every other step, then timed as whole steps
     const auto = kernel === 'auto';
     let alt = auto ? [] : null; // the steps with reg8 matmuls; null once reg8 fails to compile here
-    let matmuls = 0;
     for (const node of this.nodes) {
       if (node.view) continue;
-      const isMatmul = MATMUL_OPS.has(node.op);
-      matmuls += isMatmul;
+      const isMatmul = matmulNodes.has(node);
       let steps;
       try {
         steps = await this.#compileSteps(isMatmul ? { ...node, matmul: auto ? 'tiled' : kernel } : node, metaOf);
@@ -176,7 +171,7 @@ export class Runtime {
     // auto: { kernel, ms: { tiled, reg8 } (median ms per step), pairs (how many timed), remembered: false }, ms null
     // when reg8 didn't compile; a remembered choice: { kernel, ms: null, remembered: true }
     this.matmulChoice = remembered ? { kernel: remembered, ms: null, remembered: true } : null;
-    if (auto && matmuls) {
+    if (auto && matmulNodes.size) {
       const choice = alt ? await this.#chooseSteps(alt) : { kernel: 'tiled', ms: null };
       this.matmulChoice = { ...choice, remembered: false };
       if (key) { try { await this.matmulCache.set(key, { kernel: choice.kernel }); } catch { /* not remembered: timed again next load */ } }
@@ -191,7 +186,7 @@ export class Runtime {
         layout: pipeline.getBindGroupLayout(0),
         entries: [...refs, out].map((r, binding) => ({ binding, resource: { buffer: this.buffers.get(r) } })),
       });
-      steps.push({ pipeline, bindGroup, workgroups, label: out, op: node.op });
+      steps.push({ pipeline, bindGroup, workgroups, label: out, op: node.op, matmul: node.matmul });
     }
     return steps;
   }

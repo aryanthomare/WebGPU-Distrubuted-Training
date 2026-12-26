@@ -6,7 +6,10 @@
 // 5-10 ms off the real step times and picked tiled in two of four runs (runs/bench jobs 7-10). So now: warm the GPU
 // up first (its clock rises while it works), then time the two kernels back to back in pairs, alternating which
 // goes first, and keep reg8 only on a median speedup that most pairs agree with.
-export const MATMUL_OPS = new Set(['aten.mm.default', 'aten.addmm.default', 'aten.bmm.default']);
+import { generateNode } from './gpu.js';
+
+// a convolution runs on these kernels too, if it has enough channels (kernels/conv.js)
+const MATMUL_OPS = new Set(['aten.mm.default', 'aten.addmm.default', 'aten.bmm.default', 'aten.convolution.default', 'aten.convolution_backward.default']);
 export const MATMUL_SETTINGS = ['auto', 'tiled', 'reg8'];
 const MARGIN = 0.05; // reg8's median speedup must be at least this: timing noise must not flip the choice
 const MAJORITY = 0.7; // ... and reg8 must be faster in at least this share of the pairs
@@ -25,6 +28,15 @@ export async function matmulKey(info, codes) {
   const text = JSON.stringify([info.vendor ?? '', info.architecture ?? '', info.description ?? '', codes]);
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** The shaders of `node` with tiled, then with reg8 ('(none)' for a kernel that can't be generated); null if the choice changes nothing. */
+export function matmulCodes(node, metaOf) {
+  if (!MATMUL_OPS.has(node.op)) return null;
+  const [tiled, reg8] = ['tiled', 'reg8'].map((matmul) => {
+    try { return generateNode({ ...node, matmul }, metaOf).map((p) => p.code); } catch { return ['(none)']; }
+  });
+  return tiled.some((code, k) => code !== reg8[k]) ? [...tiled, ...reg8] : null;
 }
 
 export function median(xs) {

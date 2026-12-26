@@ -2,8 +2,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { matmulKey, pickMatmul, timePairs } from '../autotune.js';
+import { matmulCodes, matmulKey, pickMatmul, timePairs } from '../autotune.js';
 import { generateNode } from '../gpu.js';
+import { convNodes } from './cases.js';
 
 const f32 = (shape) => ({ dtype: 'float32', shape });
 const metas = new Map([['a', f32([70, 33])], ['b', f32([33, 65])]]);
@@ -97,6 +98,19 @@ test('split: S partial results over K chunks, one workgroup layer per (batch, sp
   assert.match(g.code, /kEnd/);
   const addmm = { ...mm({ split: 2, out: f32([2, 70, 65]) }), op: 'aten.addmm.default', args: [{ ref: 'c' }, { ref: 'a' }, { ref: 'b' }] };
   assert.throws(() => generateNode(addmm, (r) => (r === 'c' ? f32([65]) : metas.get(r))), /split-K needs mm or bmm/);
+});
+
+test('matmulCodes: the shaders of both kernels for a node that runs as a matmul, null for any other', () => {
+  const of = (node, m = (r) => metas.get(r)) => matmulCodes(node, m);
+  const [tiled, reg8] = of(mm());
+  assert.match(tiled, /@workgroup_size\(16, 16\)/);
+  assert.match(reg8, /@workgroup_size\(8, 8\)/);
+  assert.equal(of({ name: 't', op: 'aten.tanh.default', args: [{ ref: 'a' }], kwargs: {}, out: f32([70, 33]) }), null);
+  const conv = (more) => convNodes({ N: 4, ICg: 16, OCg: 16, size: [8, 8], kernel: [3, 3], ...more });
+  const many = conv({}), depthwise = conv({ G: 16, ICg: 1, OCg: 1 });
+  assert.equal(of(many.forward, (r) => many.metas[r]).length, 2);
+  assert.ok(of(many.backward, (r) => many.metas[r]).length >= 6); // three gradients with each kernel
+  for (const node of [depthwise.forward, depthwise.backward]) assert.equal(of(node, (r) => depthwise.metas[r]), null);
 });
 
 test('matmulKey: the same adapter and shaders give the same key; a changed shader or adapter does not', async () => {
