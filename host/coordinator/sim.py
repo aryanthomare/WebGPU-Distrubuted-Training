@@ -43,6 +43,7 @@ class SimDevice:
     wait: bool = False  # sleep the simulated seconds on the running loop (the virtual clock: simclock.py)
     stalls: Callable[[], float] | None = None  # called once per probe: seconds to stall first (0 = none)
     merge_delay_s: float = 0.0  # streaming: simulated seconds from merge() until the device can apply it
+    _inbox: list = field(default_factory=list, init=False, repr=False)  # streaming: (usable at, round, tensors, alpha)
 
     def _rows(self, batch: dict) -> int:
         return next(iter(batch.values())).shape[0]
@@ -55,6 +56,7 @@ class SimDevice:
                     half: bool = False) -> ProbeResult:
         """half (float16 downloads) only changes the bytes a network device is sent: ignored here."""
         self._maybe_drop(rnd, "probe")
+        self._inbox = []  # this is a download: merges sent from now on are on top of these weights
         if self.stalls is not None and (stall := self.stalls()) > 0:
             await asyncio.sleep(stall)  # a paused app: the host's deadline sees it
         self._ir = ir
@@ -64,7 +66,6 @@ class SimDevice:
         self._start = {k: weights[k] for k in self._weights}  # the params this round started from
         self._probe_rows = self._rows(batch)
         self._ref = dict(self._start)  # streaming: per tensor, the last global values the device was sent
-        self._inbox: list[tuple[float, int, dict, float]] = []  # streaming: merges not applied yet
         self._jobs = 0  # streaming jobs since this download
         seconds = self.fixed_s + self.per_sample_s * self._probe_rows
         if self.wait:

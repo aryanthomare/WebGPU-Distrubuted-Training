@@ -41,6 +41,7 @@ class StreamingCoordinator(Coordinator):
         self._loops: dict[str, asyncio.Task] = {}
         self._ready: dict[str, int] = {}  # device -> the round its download held (it has weights to train)
         self._last: dict[str, int] = {}  # device -> the round of its latest job
+        self._probes: dict[str, tuple] = {}  # device -> (start weights, probe samples, ProbeResult) for its first job
         self._probed: dict[str, tuple[int, float]] = {}  # device -> (rows, seconds) of its probe, until the next fit
         self._uploads: dict[int, float] = {}  # closed round -> time of its last result (merge delays)
         self._reported = asyncio.Event()
@@ -62,6 +63,24 @@ class StreamingCoordinator(Coordinator):
         while self._due(r) - now < self.cfg.target_seconds / 2 - 1e-9:
             r += 1
         return r if r <= self.cfg.max_rounds else None
+
+    def _cut_off(self, r: int, now: float) -> float:
+        """Seconds left before round r's jobs are cut off."""
+        return max(0.0, self._start_of(r) + self.cfg.deadline_factor * self.cfg.target_seconds - now)
+
+    def join(self, device) -> None:
+        """A (re)joining device downloads the global model again for its next job."""
+        did = device.device_id
+        self._ready.pop(did, None)
+        self._probes.pop(did, None)
+        self._probed.pop(did, None)
+        if did in self._loops and self._loops[did].done():
+            del self._loops[did]
+        super().join(device)
+
+    def leave(self, device) -> None:
+        super().leave(device)
+        self._wake.set()
 
     def _round(self, r: int) -> _Round:
         if r not in self._rounds:
@@ -97,12 +116,42 @@ class StreamingCoordinator(Coordinator):
         dev, loop = self.devices[did], asyncio.get_running_loop()
         try:
             while self._end is None and self.devices.get(did) is dev and did in self.active:
+                if did not in self._ready:  # its first job's round is chosen once its download and probe are done
+                    if not await self._download(did, dev):
+                        break
+                    continue
                 r = self._next_round(did, loop.time())
                 if r is None:
                     break
                 await self._one_job(did, dev, r)
         finally:
+            if self.devices.get(did) is not dev and self._loops.get(did) is asyncio.current_task():
+                del self._loops[did]  # replaced by a newer connection: the main loop starts one for it
             self._wake.set()
+
+    async def _download(self, did: str, dev) -> bool:
+        """The global model and the probe step. Merges of rounds closed from now on are sent to the device.
+        False when no round is left to train."""
+        cfg, loop = self.cfg, asyncio.get_running_loop()
+        r = self._next_round(did, loop.time())
+        if r is None:
+            return False
+        self._last[did] = r  # a probe that fails moves the device on, so a retry is for a later round
+        hyper = self.hyper_for(r, did, cfg.lr)
+        start, self._ready[did] = self._start(), self.round
+        probe_idx = self.pool.take(cfg.batch_size)
+        p = await self._phase(lambda: dev.probe(r, self.ir, start, self._batch(probe_idx), hyper, half=self.half),
+                              cfg.deadline_factor * cfg.target_seconds)
+        if isinstance(p, str):
+            self._ready.pop(did, None)
+            self._drop(r, did, dev, p, "probe", probe_idx)
+            return True
+        self.log.event("probe", round=r, device=did, samples=probe_idx, loss=p.loss, seconds=p.seconds,
+                       gpu_ms=p.gpu_ms, **({"seed": hyper["seed"]} if "seed" in hyper else {}))
+        self._probes[did] = (start, probe_idx, p)
+        self._probed[did] = (cfg.batch_size, p.seconds)
+        self._last[did] = self.round  # the first job takes the earliest round still far enough away
+        return True
 
     async def _one_job(self, did: str, dev, r: int) -> None:
         cfg, b, loop = self.cfg, self.cfg.batch_size, asyncio.get_running_loop()
@@ -111,29 +160,17 @@ class StreamingCoordinator(Coordinator):
         self._last[did] = r
         hyper = self.hyper_for(r, did, cfg.lr)
         g = r % self.fragments
-        first = did not in self._ready
-        p = start = probe_idx = None
+        first = did in self._probes
+        start, probe_idx, p = self._probes.pop(did) if first else (None, None, None)
         try:
-            if first:  # the device downloads the global model and runs the probe step
-                start, held = self._start(), self.round
-                probe_idx = self.pool.take(b)
-                self._inflight[(r, did)] = probe_idx
-                p = await self._phase(lambda: dev.probe(r, self.ir, start, self._batch(probe_idx), hyper,
-                                                         half=self.half), None)
-                if isinstance(p, str):
-                    return self._drop(r, did, p, "probe")
-                self._ready[did] = held
-                self._probed[did] = (b, p.seconds)
-                self.log.event("probe", round=r, device=did, samples=probe_idx, loss=p.loss, seconds=p.seconds,
-                               gpu_ms=p.gpu_ms, **({"seed": hyper["seed"]} if "seed" in hyper else {}))
             chunk_idx = self.pool.take(self._rows(did, p, self._due(r) - loop.time()))
             served = chunk_idx if probe_idx is None else torch.cat([probe_idx, chunk_idx])
             self._inflight[(r, did)] = served
             self.log.event("job", round=r, device=did, samples=chunk_idx, steps=len(chunk_idx) // b)
             t = await self._phase(lambda: dev.stream(r, self._batch(chunk_idx), hyper, self.groups[g],
-                                                      change=self.half), None)
-            if isinstance(t, str):
-                return self._drop(r, did, t, "train")
+                                                      change=self.half), self._cut_off(r, loop.time()))
+            if isinstance(t, str):  # cut off: the device keeps what it trained and gets its next job
+                return self._drop(r, did, dev, t, "train", self._inflight.pop((r, did)))
             now = loop.time()
             self.log.event("result", round=r, device=did, group=g, samples_trained=t.samples, losses=t.losses,
                            seconds=t.seconds, gpu_ms=t.gpu_ms)
@@ -150,8 +187,10 @@ class StreamingCoordinator(Coordinator):
             rnd.reported.add(did)
             self._reported.set()
 
-    def _drop(self, r: int, did: str, reason: str, phase: str) -> None:
-        self.pool.give_back(self._inflight.pop((r, did)))
+    def _drop(self, r: int, did: str, dev, reason: str, phase: str, served: torch.Tensor) -> None:
+        self.pool.give_back(served)
+        if reason != "deadline" and not getattr(dev, "alive", False) and self.devices.get(did) is dev:
+            self.active.discard(did)  # gone; a still-connected device carries on
         self.log.event("dropped", round=r, device=did, reason=reason, phase=phase)
 
     # ---- closing rounds ----
@@ -168,7 +207,9 @@ class StreamingCoordinator(Coordinator):
 
     async def _close(self, r: int, rnd: _Round) -> None:
         group = self.groups[r % self.fragments]
-        results = [Result(did, {k: t.weights[k] for k in group}, t.samples, t.losses)
+        # float16 runs: the master plus the decoded change, never the float16 values the device holds
+        results = [Result(did, {k: t.weights[k] if t.change is None else self.weights[k] + t.change[k] for k in group},
+                          t.samples, t.losses)
                    for did, t in sorted(rnd.results, key=lambda x: x[0])]
         if results:
             self.weights = {**self.weights, **self.strategy.combine({k: self.weights[k] for k in group}, results)}
@@ -182,6 +223,8 @@ class StreamingCoordinator(Coordinator):
         end = "max_rounds" if r >= self.cfg.max_rounds else self._target_reached(r, self._metrics)
         if r % self.cfg.checkpoint_every == 0:
             self._checkpoint()
+        if not end and len(self.active) < self.cfg.min_devices:
+            end = "no_devices"
         if not end and self._stop:
             end = "stop"
         if results:  # every device whose download is older than this round blends the group in

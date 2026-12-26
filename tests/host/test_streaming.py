@@ -245,6 +245,9 @@ def sdev(name, per=1e-3, cls=SimDevice, **kw):
 def srun(cfg, devices, path, watch=None, **kw):
     """Run on the virtual clock. watch(c, event, now) sees each event as it is logged. Returns (c, summary, events)."""
     c = make_coordinator(cfg, devices, path, **kw)
+    for d in devices:
+        if hasattr(d, "coordinator"):
+            d.coordinator = c
     if watch:
         import asyncio as _a
         c.log.listeners.append(lambda e: watch(c, e, _a.get_running_loop().time()))
@@ -357,3 +360,153 @@ def test_join_check_only(tmp_path):
     v = of(ev, "verify")
     assert sorted((e["device"], e["round"], e["level"]) for e in v) == [("a", first["a"], "join"), ("b", first["b"], "join")]
     assert all(e["ok"] for e in v)
+
+
+# ---- Task 5: cut-off, drops, joins, the end, resume, float16, repeatability ----
+from host.experiments.runlog import load_samples  # noqa: E402
+from host.transfer import start_weights  # noqa: E402
+
+
+class Stalls(SimDevice):
+    """Sleeps `stall` simulated seconds before training its job for round `at`."""
+    at: int = 0
+    stall: float = 0.0
+    coordinator: object = None
+
+    async def stream(self, rnd, *a, **kw):
+        if rnd == self.at:
+            await asyncio.sleep(self.stall)
+        return await super().stream(rnd, *a, **kw)
+
+
+def stalls(name, at, stall, per=1e-3):
+    d = Stalls(name, 0.05, per, wait=True)
+    d.at, d.stall = at, stall
+    return d
+
+
+def test_cut_off_device_keeps_training(tmp_path):
+    T = S.target_seconds
+    c, s, ev = srun(S, [sdev("a"), stalls("b", 3, 10 * T, 3e-3)], tmp_path)
+    assert [(e["round"], e["device"], e["reason"], e["phase"]) for e in of(ev, "dropped")] == [(3, "b", "deadline", "train")]
+    assert 3 in {e["round"] for e in of(ev, "eval")}
+    assert {e["round"] for e in of(ev, "result") if e["device"] == "b"} & set(range(4, 7))
+
+
+def test_late_device_skips_a_round(tmp_path):                           # Review Focus 2
+    T, t = S.target_seconds, []
+    srun(replace(S, max_rounds=8), [sdev("a"), stalls("b", 3, 1.6 * T, 3e-3)], tmp_path, watch=_times(t))
+    t0 = next(x[3] for x in t if x[0] == "run_start")
+    b = [(r, now) for kind, d, r, now in t if kind == "result" and d == "b"]
+    i = [r for r, _ in b].index(3)
+    (r3, end3), (r_next, end_next) = b[i], b[i + 1]
+    assert end3 - (t0 + 3 * T) > T / 2 and r_next == 6  # 4 and 5 end too soon after round 3's late job
+    assert abs(end_next - (t0 + r_next * T)) <= 3e-3 * S.batch_size + 1e-9
+
+
+def test_drop_and_no_devices(tmp_path):
+    drops = lambda: sdev("b", 3e-3, drop_rounds={2}, drop_phase="train")  # noqa: E731
+    c, s, ev = srun(S, [sdev("a"), drops()], tmp_path / "two")
+    assert [(e["round"], e["device"], e["reason"]) for e in of(ev, "dropped")] == [(2, "b", "dropped")]
+    assert s.stopped_by == "no_devices" and s.rounds <= 2  # the next round to close after the drop
+    c, s, ev = srun(replace(S, min_devices=1), [sdev("a"), drops()], tmp_path / "one")
+    assert s.stopped_by == "max_rounds" and not [e for e in of(ev, "result") if e["device"] == "b" and e["round"] > 2]
+
+
+class Joins(SimDevice):
+    """Brings `newcomer` into the run when it starts its job for round 2."""
+    newcomer: object = None
+    coordinator: object = None
+    join_after: float = 0.0  # simulated seconds into that job
+
+    async def stream(self, rnd, *a, **kw):
+        if rnd == 2 and self.newcomer is not None:
+            await asyncio.sleep(self.join_after)
+            self.coordinator.join(self.newcomer)
+            self.newcomer = None
+        return await super().stream(rnd, *a, **kw)
+
+
+def test_join_mid_run(tmp_path):
+    T = S.target_seconds
+    late = SimDevice("c", 0.05, 1e-3, wait=True, stalls=lambda: 1.2 * T)  # its probe spans a round's close
+    a = Joins("a", 0.05, 1e-3, wait=True)
+    a.newcomer = late
+    c, s, ev = srun(replace(S, max_rounds=8), [a, sdev("b", 3e-3)], tmp_path)
+    held = next(e["round"] for e in of(ev, "joined") if e["device"] == "c")
+    assert len([e for e in of(ev, "probe") if e["device"] == "c"]) == 1
+    assert [(e["level"], e["ok"]) for e in of(ev, "verify") if e["device"] == "c"] == [("join", True)]
+    merged = [e for e in of(ev, "merge") if e["device"] == "c"]
+    assert [e["round"] for e in merged] == list(range(held + 1, held + 1 + len(merged)))  # none missed
+    first_job = min(e["round"] for e in of(ev, "result") if e["device"] == "c")
+    assert merged[0]["step"] == 0 and merged[0]["round"] <= first_job  # held during its first job
+
+
+def _averaged(run_dir, ev, upto):
+    return sum(len(load_samples(run_dir, e)) for e in ev if e["event"] in ("probe", "job") and e["round"] <= upto
+               and any(r["event"] == "result" and r["device"] == e["device"] and r["round"] == e["round"] for r in ev))
+
+
+class Stops(SimDevice):
+    coordinator: object = None
+
+    async def stream(self, rnd, *a, **kw):
+        if rnd == 3:
+            self.coordinator.stop()
+        return await super().stream(rnd, *a, **kw)
+
+
+def test_end_gives_back_running_jobs_samples(tmp_path):                  # Review Focus 3
+    cfg = replace(S, checkpoint_every=10)
+    c, s, ev = srun(cfg, [Stops("a", 0.05, 3e-3, wait=True), sdev("b", 6e-3)], tmp_path)
+    assert s.stopped_by == "stop" and of(ev, "job")[-1]["round"] > s.rounds  # jobs past the last round were running
+    rnd, _, state = RunLog(tmp_path, cfg, run_dir=s.run_dir).latest_checkpoint()
+    assert rnd == s.rounds
+    assert len(state["pool"]["remaining"]) == len(build_run(cfg).train_idx) - _averaged(s.run_dir, ev, s.rounds)
+
+
+def test_resume_continues_rounds(tmp_path):
+    first = srun(replace(S, max_rounds=3, checkpoint_every=1), [sdev("a"), sdev("b", 3e-3)], tmp_path)[1]
+    c, s, ev = srun(replace(S, max_rounds=6, checkpoint_every=1), [sdev("a"), sdev("b", 3e-3)], tmp_path,
+                    resume_from=first.run_dir)
+    after = ev[next(i for i, e in enumerate(ev) if e["event"] == "run_resumed"):]
+    assert [e["round"] for e in of(after, "eval")] == [4, 5, 6]
+    assert sorted(e["device"] for e in of(after, "probe")) == ["a", "b"]
+    assert sorted((e["device"], e["level"]) for e in of(after, "verify")) == [("a", "join"), ("b", "join")]
+
+
+class Keeps(Rec):
+    """Also keeps the merges it was sent."""
+
+    def merge(self, rnd, tensors, alpha):
+        self.__dict__.setdefault("_sent", {})[rnd] = tensors
+        super().merge(rnd, tensors, alpha)
+
+
+def test_float16_streaming_round(tmp_path):                            # Review Focus 5
+    w, a, b = {}, sdev("a", cls=Keeps), sdev("b", 3e-3, cls=Keeps)
+    cfg = replace(S, weights="float16", max_rounds=3)
+    srun(cfg, [a, b], tmp_path, watch=snapshots(w))
+    w[0] = dict(build_run(cfg).weights)
+    g = groups(w[0], 2)[1]  # round 1's group
+    ra, rb = a.out[1], b.out[1]
+    n = ra.samples + rb.samples
+    for k in g:  # the change is added to the float32 master, not to the float16 values the devices hold
+        want = w[0][k] + ra.change[k] * (ra.samples / n) + rb.change[k] * (rb.samples / n)
+        assert torch.allclose(w[1][k], want, atol=1e-7)
+    sent = start_weights({k: w[1][k] for k in g})
+    assert all(torch.equal(dev._sent[1][k], sent[k]) for dev in (a, b) for k in g)
+
+
+def test_same_seed_same_log(tmp_path):
+    def log():
+        ev = srun(S, [sdev("a"), sdev("b", 3e-3)], tmp_path)[2]
+        return [{k: v for k, v in e.items() if k != "t"} for e in ev]
+    assert log() == log()
+
+
+def test_join_after_the_last_round_is_issued_ends_cleanly(tmp_path):
+    a = Joins("a", 0.05, 1e-3, wait=True)
+    a.newcomer, a.join_after = SimDevice("c", 0.05, 1e-3, wait=True), 0.5  # c joins too late for round 2, the last
+    c, s, ev = srun(replace(S, max_rounds=2), [a, sdev("b", 3e-3)], tmp_path)
+    assert s.stopped_by == "max_rounds" and s.rounds == 2
