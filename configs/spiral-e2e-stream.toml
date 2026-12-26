@@ -1,0 +1,34 @@
+# End-to-end test (device/e2e/e2e.test.js) of a streaming run (protocol 6): as spiral-e2e-f16.toml, with the
+# weights in 2 groups, one averaged a round, and merges landing between the parts of the jobs that train meanwhile.
+name = "e2e-stream"
+seed = 0
+model = "spiral"
+
+[data]
+test_fraction = 0.2
+
+[train]
+batch_size = 8
+lr = 0.1
+strategy = "fedavg"
+
+[rounds]
+target_seconds = 1.0
+mode = "streaming"
+fragments = 2
+deadline_factor = 8.0  # cut-off 8 s after a round starts, so the first probe (shaders compiling, ~1.4 s) fits
+min_devices = 2
+max_rounds = 6
+target_accuracy = 0.0   # 0 = off
+checkpoint_every = 1     # every round, so each round can be checked against M3 alone
+verify_tolerance = 1e-4 # checked losses: max |gpu - ref| / (1 + |ref|)
+round_tolerance = 0.05  # weights, when the whole round fits in verify_steps: ||gpu - ref|| / ||ref - start||
+
+[timing_override]       # deterministic mode: size chunks from these instead of measured timings
+enabled = false
+fixed_s = 0.05
+per_sample_s = 0.001
+
+[network]
+weights = "float16"
+compress_uploads = true
