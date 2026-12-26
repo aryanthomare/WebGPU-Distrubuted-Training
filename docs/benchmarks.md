@@ -975,7 +975,7 @@ was stopped there.
 
 What it shows:
 - **Streaming beats the PC alone, and sync too, with `merge_alpha = 0`:** 1.45 in 91 s in both runs, which the RTX
-  alone never reached in 10 minutes (the bar: 10% sooner with a best loss no higher), and 15-20% sooner than sync;
+  alone never reached in 10 minutes (the bar: 10% sooner with a best loss no higher), and 13-20% sooner than sync;
   best 1.417 within 5 minutes, below sync's 10-minute best, and the lowest test loss so far.
 - **The paper's `merge_alpha = 0.5` is slow here** (1.45 only at ~600 s): each device keeps half its own weights at
   every merge, so the two copies never line up again. Probable reason, not tested: in the paper a group syncs every
