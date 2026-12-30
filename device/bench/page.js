@@ -1,8 +1,10 @@
 // Page side of `npm run bench`: load a benchmark graph (fixtures/bench/, from scripts/make_bench.py), train a few
-// steps on random weights and batches, and report speed. Speed doesn't depend on the values, so nothing is downloaded.
+// steps on random weights and batches, and report speed. Nothing is downloaded: speed depends only on where index values point
+// (indexedRows), not on the other values.
 import { timeCandidates } from '../autotune.js';
 import { DTYPES } from '../encoding.js';
 import { getDevice } from '../gpu.js';
+import { refsOf } from '../lower.js';
 import { loadGraph } from '../runtime.js';
 
 const numelOf = (shape) => shape.reduce((a, b) => a * b, 1);
@@ -14,6 +16,25 @@ function randomTensor(dtype, shape, classes, fill = null) {
   else if (dtype === 'float32') for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * 0.02;
   else for (let i = 0; i < data.length; i++) data[i] = Math.floor(Math.random() * classes);
   return { dtype, shape, data };
+}
+
+// op -> [position of its index tensor, position of the tensor whose rows it picks, position of the dim (none: 0)]
+const INDEXED = { 'aten.embedding.default': [1, 0], 'aten.index_put.default': [1, 0], 'aten.gather.default': [2, 0, 1], 'aten.scatter.value': [2, 0, 1],
+  'aten.scatter.src': [2, 0, 1], 'aten.scatter_add.default': [2, 0, 1], 'aten.scatter_reduce.two': [2, 0, 1] };
+
+/**
+ * How many rows the integer constant `name` picks from, following it through integer nodes to where it is used as an
+ * index; 1 if it never is. A constant of ones would send every entry to the same row, which an index write is slow at.
+ */
+export function indexedRows(ir, name) {
+  const shapes = new Map([...ir.inputs, ...ir.nodes.filter((n) => n.out).map((n) => ({ name: n.name, ...n.out }))].map((v) => [v.name, v.shape]));
+  const from = new Set([name]); // the constant and the integers made from it
+  for (const n of ir.nodes) {
+    const [at, of, dim] = INDEXED[n.op] ?? [];
+    if (at !== undefined && refsOf(n.args[at]).some((r) => from.has(r))) return shapes.get(n.args[of].ref).at(dim === undefined ? 0 : n.args[dim]);
+    if (n.out?.dtype === 'int64' && refsOf(n.args).some((r) => from.has(r))) from.add(n.name);
+  }
+  return 1;
 }
 
 const OPTIMIZER = 'optimizer (writes params/state)';
@@ -93,9 +114,10 @@ export async function bench({ graph, steps = 4, perKernel = true, byOp = true, t
   const loadMs = performance.now() - t0;
   try {
     const classes = ir.nodes.find((n) => n.op === 'aten._log_softmax.default')?.out.shape.at(-1) ?? 2;
-    // constants (masks) are ones: speed doesn't depend on them
+    // constants (masks) are ones, but indices are spread over the rows they pick from
+    const constant = (c, rows) => randomTensor(c.dtype, c.shape, rows, rows > 1 ? null : 1);
     rt.setWeights(new Map([...rt.params.map((p) => [p.state_dict, randomTensor(p.dtype, p.shape)]),
-      ...rt.consts.map((c) => [c.state_dict, randomTensor(c.dtype, c.shape, 0, 1)])]));
+      ...rt.consts.map((c) => [c.state_dict, constant(c, c.dtype === 'int64' ? indexedRows(ir, c.name) : 1)])]));
     const chunk = (n) => new Map(rt.batchInputs.map((i) => [i.batch_name,
       randomTensor(i.dtype, [n * ir.batch_size, ...i.shape.slice(1)], classes)]));
     const hyper = Object.fromEntries(rt.hyperInputs.map((h) => [h.hyper_name, 0.01]));

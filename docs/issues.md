@@ -31,9 +31,6 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 - **Matmul tile size per GPU is untuned.** The 64x64 tile gives 6,811 GFLOP/s on the RTX 5080 and 1,114 on the
   M4 (target 400: met), 153 on the iPhone. Unmeasured on the Intel GPUs; the constants are at the top of
   `device/kernels/matrix.js`.
-- **Softmax is one thread per row.** In `nanogpt-char` the 6 attention softmaxes (256-wide rows) are the slowest
-  kernels, ~4.1 ms each, ~13% of a 189 ms step on the RTX 5080. A workgroup per row (shared-memory max and sum) would
-  cut that; longer contexts make it worse.
 - **Small transformers are kernel-bound:** `nanogpt-baby` runs 655 kernels for 4 GFLOP per step (864 GFLOP/s).
   Fusing more (layer norm, AdamW's update chain per tensor) would help small models most.
 - **Long steps and the Windows GPU watchdog.** Steps per command buffer now shrink with the graph's kernel count
