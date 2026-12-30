@@ -1121,3 +1121,30 @@ Check on join against M3, Mac alone, 3 rounds: `mnist-resnet` 7.3e-8 over 3 step
 20261226-160526).
 
 The iPhone was not measured.
+
+## Matmul tile shapes (2026-12-30)
+
+A sweep of 27 variants of the 64x64-tile kernel and its neighbours (tile 32 to 128 a side, 64 to 1,024 threads, K blocks of 8 to 64,
+scalar or vec4 workgroup memory, inner loop rolled or unrolled), each timed on the distinct matmul shapes that make up most of a
+step's matmul time (`nanogpt-char` b64, Baby GPT b12 to b192, `mnist-resnet` b32, `bench_mlp` b16384). Per-shape timings on the RTX
+5080 moved by up to 20% between two runs of the same kernel, so only whole steps decided. Best variant on both machines: a 64x64 tile,
+8 x 16 threads (each 8 rows by 4 columns of outputs), K blocks of 16, both pieces kept in workgroup memory as vec4 along the outputs,
+each thread loading its own rows (columns). Its results equalled `tiled`'s bit for bit on every shape checked (each output summed in
+the same order).
+
+Whole steps, ms (median of 3, kernels alternated in one page, headless Chrome; the variant and `reg8` forced, prototype code):
+
+| Step | RTX `tiled` | RTX variant | RTX `reg8` | Mac `tiled` | Mac variant | Mac `reg8` |
+|---|---|---|---|---|---|---|
+| Baby GPT b12 | 1.77 | 1.85 (+4.5%) | 2.24 | 5.94 | 5.45 (-8.2%) | 5.73 |
+| Baby GPT b48 | 3.63 | 3.65 (+0.6%) | 4.35 | 21.68 | 19.43 (-10.3%) | 19.88 |
+| `mnist-resnet` b32 | 1.68 | 1.61 (-4.1%) | 1.97 | 6.29 | 5.63 (-10.5%) | 6.07 |
+| `bench_mlp` b16384 | 22.18 | 19.78 (-10.8%) | 23.71 | 168.7 | 145.6 (-13.7%) | 145.5 |
+| `nanogpt-char` b64 | 119.0 | 110.8 (-6.9%) | 137.3 | 1,040 | 905 (-13.0%) | 908 |
+
+What didn't help: 128-wide tiles (+13 to +32% on Baby GPT), 32x32 tiles, K blocks of 8 or 64, unrolling the inner loop, a 32-row
+by 8-column thread layout. Chrome's bounds checks off (`--enable-dawn-features=disable_robustness`): within 4% on four models, the
+size of the noise (not confirmed that the switch took effect). The iPhone was not measured.
+
+Also fixed in the bench page: integer constants used as indices were all ones, so every entry of an index write went to one row;
+they now spread over the rows they index (STFT step on the RTX: 4.2 -> 0.9 ms, the same code).
