@@ -324,3 +324,12 @@ docs/benchmarks.md): the ~7x step overshoots when one device (the RTX) dominates
 already 2,500+ AdamW steps; Baby GPT reaches its floor within ~10 rounds, so there is little to speed up.
 **Brings it back:** a bigger model and dataset (more rounds before the floor) or more equal devices, closer to
 DiLoCo's 8 equal workers.
+
+## Matrix hardware through subgroup matrix (looked at 2026-12-30)
+**Idea:** WebGPU's experimental subgroup-matrix extension uses the GPU's matrix units; the GPU Goldmines paper (arXiv 2610.17321)
+lists 48.7 TFLOP/s at float16 on an RTX 5080, against ~14 for our float32 kernels on `nanogpt-char`'s matmuls.
+**Why it's parked:** Chrome 159 offers no configurations on the RTX 5080 here; on the Mac M4 it offers f32 and f16 8x8x8 only behind
+`--enable-unsafe-webgpu`. On NVIDIA only float16 has been shown (ONNX Runtime PR 32937, Linux Vulkan), so training would need mixed
+precision; Khronos (SIGGRAPH 2026) reports no huge gain over plain code on an M1 Pro, with M5 the first Apple chip with matrix units.
+The extension is still being standardized.
+**Brings it back:** Chrome offering it without a flag, with float32 or float16 configurations on the devices we train on.
