@@ -1148,3 +1148,35 @@ size of the noise (not confirmed that the switch took effect). The iPhone was no
 
 Also fixed in the bench page: integer constants used as indices were all ones, so every entry of an index write went to one row;
 they now spread over the rows they index (STFT step on the RTX: 4.2 -> 0.9 ms, the same code).
+
+## iPhone 18 Pro Max: GPU neural accelerators, a spike (2026-12-30)
+
+The A20 Pro's GPU has a matrix unit in each core, reached only through Metal 4 tensor ops (MetalPerformancePrimitives
+`matmul2d`), not through WebGPU. A throwaway iOS app (not in git) timed one run of our `tiled` kernel ported to Metal against
+`matmul2d` (64x64 tiles, 4 SIMD groups), each result checked on 256 outputs against a double reference:
+
+| Matmul (M x K x N) | Ours, f32 | matmul2d f32 | matmul2d f16 in, f32 out | matmul2d bf16 in, f32 out |
+|---|---|---|---|---|
+| 768 x 128 x 512 (Baby GPT) | 1.32 TFLOP/s | 1.9x | 6.4x | 6.3x |
+| 16384 x 384 x 1536 (`nanogpt-char`) | 1.49 TFLOP/s | 1.8x | 7.4x (11.0 TFLOP/s) | 7.4x |
+| 16384 x 1536 x 384 | 1.46 TFLOP/s | 1.9x | 5.9x | 5.9x |
+| 384 x 16384 x 1536 (a weight gradient, no split-K) | 1.37 TFLOP/s | 1.9x | 3.6x | 3.9x |
+
+Largest error relative to the largest output: f32 3e-7 to 3e-6 (as ours), f16 2-3e-4, bf16 2e-3. f32 tensor ops gained about
+as much on the Mac M4, which has no matrix units (2.2-2.5x; 0.6x on the weight gradient), so only 16-bit inputs seem to reach
+the units. "Relaxed" f32 was less accurate than f16 (6-8e-4) and slower.
+
+The same phone in Safari (our WebGPU runtime, `npm run bench`'s page, one job): Baby GPT b12 5.92 ms a step (the M4: 5.94),
+`reg8` chosen (6.1 against 9.4 ms for `tiled`), matmuls (mm + bmm) 71% of the step. `nanogpt-char` was not measured.
+
+Mixed precision, emulated in PyTorch on the RTX 5080: Baby GPT trained centrally (batch 12, AdamW as in
+`configs/nanogpt-baby-lan.toml`) with every matmul's inputs rounded to f16 or bf16, forward and backward, sums and outputs in f32:
+
+| Inputs | Best validation loss, 8,000 steps (seeds 0 / 1) | Best validation, 24,000 steps (seed 0) | Test, step 24,000 |
+|---|---|---|---|
+| f32 | 1.605 / 1.596 | 1.509 | 1.638 |
+| f16 | 1.609 / 1.596 | 1.508 | 1.650 |
+| bf16 | 1.608 / 1.595 | 1.506 | 1.636 |
+
+f16 rounded 6% of the nonzero gradient values it saw to zero (no loss scaling), with no visible effect; bf16 none. Not
+tested: federated rounds with such devices mixed with float32 ones, other models, and the check against M3 at a looser tolerance.
