@@ -169,7 +169,9 @@ of every `mm`, `addmm` (not the bias) and `bmm` to bfloat16 before multiplying i
 bfloat16 numbers are exact in float32, so what's left is float32 summation order, the same kind of difference a
 browser device has. The check keeps `verify_tolerance` and `round_tolerance` as they are. If the first measurements
 show tensor ops summing differently enough to fail, a separate tolerance for bfloat16 devices is the fallback, chosen
-from those measurements and confirmed with the user.
+from those measurements and confirmed with the user. **Outcome (2026-12-31):** they did (Baby GPT on the Mac: 4.3e-4 and
+1.9e-3; M3 against itself in bfloat16 with only the summation order changed: up to 1.2e-3), so bfloat16 devices are
+checked against `bf16_verify_tolerance` = 1e-2 (user's choice; docs/assumptions.md, "Live verification").
 
 Training itself was checked: Baby GPT with every matmul's inputs rounded to bfloat16 trained as well as float32
 (docs/benchmarks.md, "Mixed precision"). Mixing such devices with float32 ones in one run is new, so success goal 6

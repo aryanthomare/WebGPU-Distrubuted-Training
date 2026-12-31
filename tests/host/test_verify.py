@@ -287,6 +287,21 @@ def test_wrong_gpu_is_flagged_not_dropped(tmp_path):
     assert all(torch.equal(got[k], expected[k]) for k in expected)   # the bad update was still averaged
 
 
+def test_bfloat16_devices_have_their_own_tolerance(tmp_path):
+    """User's choice, 2026-12-31: bfloat16 rounding flips make even M3 against M3 differ by ~1e-3 within a few steps."""
+    def devs():
+        a = RecordingDevice("a", .05, 1e-3, matmul_inputs="bfloat16")
+        a.bad = True  # losses[0] is 0.01 off
+        return [a, SimDevice("b", .05, 1e-3)]
+    cfg = replace(BASE, max_rounds=1, round_tolerance=1e6)  # only the losses decide
+    ev = _events(Coordinator(replace(cfg, bf16_verify_tolerance=1.0), devs(), tmp_path / "a").run())
+    assert all(e["ok"] for e in _verifies(ev, "join"))  # a passes on its tolerance, not verify_tolerance's 1e-4
+    ev = _events(Coordinator(replace(cfg, verify_tolerance=1.0, bf16_verify_tolerance=1e-6), devs(), tmp_path / "b").run())
+    (e,) = [e for e in _verifies(ev, "join") if e["device"] == "a"]
+    assert e["ok"] is False and e["first_bad_step"] == 1  # the job's first loss: the probe is step 0
+    assert RunConfig().bf16_verify_tolerance == 1e-2
+
+
 def _slow_check(monkeypatch, seconds=1.0):
     real = engine.check
 

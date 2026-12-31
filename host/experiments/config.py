@@ -51,6 +51,7 @@ class RunConfig:
     verify_every: int = 0  # also check one device every K rounds, in rotation; 0 = off
     quick_checks: bool = False  # also check every device every round, on 2 steps
     verify_tolerance: float = 1e-4  # checked losses: max |gpu - ref| / (1 + |ref|)
+    bf16_verify_tolerance: float = 1e-2  # the same, for a device whose matmul inputs are bfloat16 (rounding flips)
     round_tolerance: float = 0.05  # weights, when the whole round fits in the steps: ||gpu - ref|| / ||ref - start||
     mode: str = "sync"  # "sync": rounds; "async": results applied as they arrive, every `buffer` of them
     buffer: int | None = None  # async only: results per host update (default: min_devices)
@@ -67,7 +68,8 @@ SECTIONS = {
               "server_beta2", "server_tau", "optimizer", "beta1", "beta2", "eps", "weight_decay", "momentum", "ns_steps",
               "muon_weight_decay"},
     "rounds": {"target_seconds", "deadline_factor", "min_devices", "max_rounds", "target_accuracy", "target_loss", "patience",
-               "checkpoint_every", "verify_steps", "verify_every", "quick_checks", "verify_tolerance", "round_tolerance", "mode",
+               "checkpoint_every", "verify_steps", "verify_every", "quick_checks", "verify_tolerance", "bf16_verify_tolerance",
+               "round_tolerance", "mode",
                "buffer", "fragments", "merge_alpha"},
     "timing_override": {"enabled", "fixed_s", "per_sample_s"},
     "server": {"port"},

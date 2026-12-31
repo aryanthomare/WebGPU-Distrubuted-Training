@@ -37,7 +37,7 @@ class RunSummary:
 
 
 STOP_FIELDS = {"max_rounds", "target_accuracy", "target_loss", "patience"}  # may change on resume (e.g. to extend a run)
-CHECK_FIELDS = {"verify_steps", "verify_every", "quick_checks", "verify_tolerance", "round_tolerance"}  # only read
+CHECK_FIELDS = {"verify_steps", "verify_every", "quick_checks", "verify_tolerance", "bf16_verify_tolerance", "round_tolerance"}  # only read
 RESUME_FREE = STOP_FIELDS | CHECK_FIELDS | {"port", "min_devices"}  # the only fields allowed to differ on resume
 
 
@@ -290,11 +290,13 @@ class Coordinator:
     async def _check(self, n: int, w: Work, level: str, steps: int) -> None:
         """On the verify worker (it can take longer than a round); the event is logged on the event loop."""
         cfg, rows = self.cfg, (steps - 1) * self.cfg.batch_size
+        inputs = getattr(self.devices.get(w.device), "matmul_inputs", "float32")
+        tolerance = cfg.bf16_verify_tolerance if inputs == "bfloat16" else cfg.verify_tolerance
         try:
             fields = await offload(self._verifier, check, self.ir, w.start, self._batch(w.probe),
                                    self._batch(w.chunk[:rows]), self.hyper_for(w.job, w.device, lr_at(cfg, w.job)),
-                                   w.probe_loss, w.losses, steps, cfg.verify_tolerance, cfg.round_tolerance,
-                                   w.weights, self.half, getattr(self.devices.get(w.device), "matmul_inputs", "float32"))
+                                   w.probe_loss, w.losses, steps, tolerance, cfg.round_tolerance,
+                                   w.weights, self.half, inputs)
         except Exception:  # a failed check is a failed verification, never the end of the run
             fields = {"steps": min(steps, 1 + len(w.chunk) // cfg.batch_size), "error": None, "ok": False}
         self._log_verify(n, w, level, fields)
