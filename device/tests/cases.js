@@ -1,7 +1,8 @@
 // Runs inside the headless Chrome test page: executes kernels on the real GPU and compares with M3's tensors.
 // Results cross back to Node via page.evaluate, so everything returned is plain JSON.
 import { decodeTensorSet, DTYPES } from '../encoding.js';
-import { getDevice, runNode } from '../gpu.js';
+import { timeCandidates } from '../autotune.js';
+import { compileNode, getDevice, runNode } from '../gpu.js';
 import { compareTensors } from './compare.js';
 
 const cases = {};
@@ -318,6 +319,50 @@ export async function matmulCase({ M, K, N, ta = false, tb = false, bias = false
     }
   }
   return got.data.length === split * M * N ? worst : Infinity;
+}
+
+/**
+ * Speed of one mm [M, K] @ [K, N] with kernel `matmul` and `split` K chunks (split-K's partial matmuls, without their sum),
+ * for the bench agent's call jobs: the browser half of the native iPhone benchmark (not in git), with its shapes and its
+ * check (256 outputs against float64, the largest error over the largest output). @returns { M, K, N, matmul, split, ms, tflops, off }
+ */
+export async function matmulTiming({ M, K, N, matmul = 'tiled', split = 1 }) {
+  const device = await getDevice();
+  let seed = 12345;
+  const rand = (n) => Float32Array.from({ length: n }, () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 32 - 0.5; });
+  const a = rand(M * K), b = rand(K * N), metas = { a: { dtype: 'float32', shape: [M, K] }, b: { dtype: 'float32', shape: [K, N] } };
+  const node = { name: 'mat', op: 'aten.mm.default', args: [{ ref: 'a' }, { ref: 'b' }], kwargs: {},
+    out: { dtype: 'float32', shape: split > 1 ? [split, M, N] : [M, N] }, matmul, ...(split > 1 && { split }) };
+  const parts = await compileNode(device, node, (r) => metas[r]);
+  if (parts.length !== 1) throw new Error(`mm made ${parts.length} kernels`);
+  const [{ pipeline, workgroups }] = parts, size = 4 * split * M * N, use = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
+  const buffers = [a, b].map((x) => { const g = device.createBuffer({ size: x.byteLength, usage: use }); device.queue.writeBuffer(g, 0, x); return g; });
+  const out = device.createBuffer({ size, usage: use }), read = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+  try {
+    const bindGroup = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [...buffers, out].map((buffer, binding) => ({ binding, resource: { buffer } })) });
+    const encode = (pass) => { pass.setPipeline(pipeline); pass.setBindGroup(0, bindGroup); pass.dispatchWorkgroups(...workgroups); };
+    const { mm: ms } = await timeCandidates(device, { mm: encode }, 4096);
+    const enc = device.createCommandEncoder(), pass = enc.beginComputePass();
+    encode(pass);
+    pass.end();
+    enc.copyBufferToBuffer(out, 0, read, 0, size);
+    device.queue.submit([enc.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    const got = new Float32Array(read.getMappedRange().slice(0));
+    read.unmap();
+    let worst = 0, top = 0;
+    for (let i = 0; i < 256; i++) {
+      const m = (i * 7919) % M, n = (i * 104729) % N;
+      let want = 0, sum = 0;
+      for (let k = 0; k < K; k++) want += a[m * K + k] * b[k * N + n];
+      for (let p = 0; p < split; p++) sum += got[p * M * N + m * N + n];
+      worst = Math.max(worst, Math.abs(sum - want));
+      top = Math.max(top, Math.abs(want));
+    }
+    return { M, K, N, matmul, split, ms, tflops: (2 * M * K * N) / ms / 1e9, off: worst / top };
+  } finally {
+    for (const g of [...buffers, out, read]) g.destroy();
+  }
 }
 
 /** The nodes of a convolution and of its backward, `shape`: { N, G, ICg, OCg, size, kernel, stride, pad, dilation } (pairs: height, width). */

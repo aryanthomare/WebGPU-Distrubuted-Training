@@ -288,6 +288,16 @@ for (const matmul of ['tiled', 'reg8']) {
     const err = await inPage('matmulCase', { M: 4, K: 16384, N: 4, ta: true, matmul });
     assert.ok(err <= 1e-4, `error ${err}`);
   });
+
+  test(`${matmul} matmulTiming (the browser half of the native iPhone comparison): a speed and a checked result`, async () => {
+    for (const split of [1, 3]) {
+      const r = await inPage('matmulTiming', { M: 130, K: 300, N: 65, matmul, split });
+      assert.equal(r.matmul, matmul);
+      assert.equal(r.split, split);
+      assert.ok(r.ms > 0 && r.tflops > 0, JSON.stringify(r));
+      assert.ok(r.off <= 1e-5, `split ${split}: error ${r.off}`);
+    }
+  });
 }
 
 // ---- basic maths (host/models/zoo.py, ops_zoo) ----
