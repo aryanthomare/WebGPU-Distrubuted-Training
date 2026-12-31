@@ -35,3 +35,18 @@ let resources = Bundle.module.resourceURL!.appendingPathComponent("Resources")
     (error as? NagaError)?.message.contains("expected") == true
   }
 }
+
+@Test func onlyBuffersAreBoundsChecked() throws {
+  // naga's loop guards and checks on arrays inside a shader made the matmul kernels up to 7x slower
+  let source = try Naga.translate("""
+    @group(0) @binding(0) var<storage, read_write> out: array<f32>;
+    var<workgroup> part: array<f32, 64>;
+    @compute @workgroup_size(64) fn main(@builtin(local_invocation_index) i: u32) {
+      for (var k = 0u; k < 4u; k++) { part[i] += 1.0; }
+      out[i] = part[i];
+    }
+    """, buffers: 1).source
+  #expect(!source.contains("loop_bound"))
+  #expect(!source.contains("< 64"), "\(source)")
+  #expect(source.contains("if (uint(i) < 1 + (_buffer_sizes"), "\(source)")
+}

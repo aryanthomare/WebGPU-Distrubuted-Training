@@ -1209,3 +1209,23 @@ Mixed precision, emulated in PyTorch on the RTX 5080: Baby GPT trained centrally
 
 f16 rounded 6% of the nonzero gradient values it saw to zero (no loss scaling), with no visible effect; bf16 none. Not
 tested: federated rounds with such devices mixed with float32 ones, other models, and the check against M3 at a looser tolerance.
+
+## The app's kernels on the Mac M4: naga's safeguards (2026-12-31)
+
+The app (M12) translates our WGSL to Metal with naga, which by default guards every loop against running forever and bounds-checks
+arrays inside a shader. Together they made the app's `tiled` matmul up to 7 times slower than it should be. TFLOP/s, from
+Test mode's `matmul` jobs (`ios/README.md`):
+
+| naga options | 768x128x512 `tiled` / `reg8` | 1024x1024x1024 `tiled` / `reg8` |
+|---|---|---|
+| both safeguards | 0.19 / 0.87 | 0.20 / 1.09 |
+| no loop guard | 0.64 / 1.04 | 0.75 / 1.32 |
+| no loop guard, no checks on arrays inside a shader (now used) | 1.16 / 1.11 | 1.41 / 1.38 |
+
+Metal's relaxed math on top gained nothing, so the app keeps IEEE math. Checks on GPU buffers stay on, as in the browser. What
+the two safeguards covered was read through: every index into an array inside a shader (`ta`, `tb`, `acc`, `part`, `ks`, `rot`)
+is in range by construction, and every loop ends. All kernel families still match M3.
+
+With it, on the Mac: `bench_mlp` (batch 16384, `tiled`) 1,268 GFLOP/s (Chrome: 1,114, measured earlier); Baby GPT (batch 12) 7.1 ms/step with
+`tiled`, 7.8 with `reg8` and 6.1 with bfloat16 tensor ops (before: 9.1 with the kernel `auto` chose, 6.5 with bfloat16).
+bfloat16 matmuls: 2.42 TFLOP/s at 768x128x512 and 3.06 at 1024x1024x1024. One run each.

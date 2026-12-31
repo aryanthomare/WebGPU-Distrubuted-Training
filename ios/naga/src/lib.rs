@@ -57,13 +57,17 @@ fn translate(wgsl: &str, n_buffers: u32) -> Result<(String, String, [u32; 3], Ve
         .collect();
     let mut map = msl::EntryPointResourceMap::default();
     map.insert(ep.name.clone(), msl::EntryPointResources { resources, sizes_buffer: Some(n_buffers as u8), ..Default::default() });
-    let policy = BoundsCheckPolicy::ReadZeroSkipWrite; // out-of-range reads give zero, writes are dropped
+    // Buffers: out-of-range reads give zero, writes are dropped. Arrays inside a shader go unchecked and loops get no
+    // guard against running forever: each made the matmul kernels slower (tiled up to 7x with both, M4). The kernels in
+    // device/kernels keep such indices in range and end every loop; a new kernel must too.
+    let policy = BoundsCheckPolicy::ReadZeroSkipWrite;
     let options = msl::Options {
         lang_version: (3, 0),
         per_entry_point_map: map,
         fake_missing_bindings: false,
-        bounds_check_policies: BoundsCheckPolicies { index: policy, buffer: policy, image_load: policy, binding_array: policy },
+        bounds_check_policies: BoundsCheckPolicies { index: BoundsCheckPolicy::Unchecked, buffer: policy, image_load: policy, binding_array: policy },
         zero_initialize_workgroup_memory: true, // as WebGPU does
+        force_loop_bounding: false,
         ..Default::default()
     };
     let pipeline = msl::PipelineOptions { entry_point: Some((ep.stage, ep.name.clone())), ..Default::default() };
