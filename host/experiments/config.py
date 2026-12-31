@@ -51,7 +51,9 @@ class RunConfig:
     verify_every: int = 0  # also check one device every K rounds, in rotation; 0 = off
     quick_checks: bool = False  # also check every device every round, on 2 steps
     verify_tolerance: float = 1e-4  # checked losses: max |gpu - ref| / (1 + |ref|)
-    bf16_verify_tolerance: float = 1e-2  # the same, for a device whose matmul inputs are bfloat16 (rounding flips)
+    # a device whose matmul inputs are bfloat16: rounding flips make even M3 against M3 drift apart after ~4 steps
+    bf16_verify_steps: int = 4  # at most this many of its steps are checked
+    bf16_verify_tolerance: float = 1e-3  # against this instead of verify_tolerance
     round_tolerance: float = 0.05  # weights, when the whole round fits in the steps: ||gpu - ref|| / ||ref - start||
     mode: str = "sync"  # "sync": rounds; "async": results applied as they arrive, every `buffer` of them
     buffer: int | None = None  # async only: results per host update (default: min_devices)
@@ -68,7 +70,8 @@ SECTIONS = {
               "server_beta2", "server_tau", "optimizer", "beta1", "beta2", "eps", "weight_decay", "momentum", "ns_steps",
               "muon_weight_decay"},
     "rounds": {"target_seconds", "deadline_factor", "min_devices", "max_rounds", "target_accuracy", "target_loss", "patience",
-               "checkpoint_every", "verify_steps", "verify_every", "quick_checks", "verify_tolerance", "bf16_verify_tolerance",
+               "checkpoint_every", "verify_steps", "verify_every", "quick_checks", "verify_tolerance", "bf16_verify_steps",
+               "bf16_verify_tolerance",
                "round_tolerance", "mode",
                "buffer", "fragments", "merge_alpha"},
     "timing_override": {"enabled", "fixed_s", "per_sample_s"},
@@ -130,6 +133,8 @@ def _check_patience(cfg: RunConfig) -> None:
 def _check_verify(cfg: RunConfig) -> None:
     if type(cfg.verify_steps) is not int or cfg.verify_steps < 2:
         raise ValueError(f"verify_steps must be an integer >= 2, not {cfg.verify_steps!r}")
+    if type(cfg.bf16_verify_steps) is not int or cfg.bf16_verify_steps < 2:
+        raise ValueError(f"bf16_verify_steps must be an integer >= 2, not {cfg.bf16_verify_steps!r}")
     if type(cfg.verify_every) is not int or cfg.verify_every < 0:
         raise ValueError(f"verify_every must be an integer >= 0 (rounds; 0 = off), not {cfg.verify_every!r}")
     if type(cfg.quick_checks) is not bool:

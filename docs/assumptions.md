@@ -551,13 +551,15 @@ When an assumption gets confirmed or overturned, move or edit it here.
     compared and `first_bad_step` (0 = the probe) when a loss was wrong. `round` is the round whose work was checked (a
     check can finish during a later round). `error` and `weights_error` are `null` when not finite, and then `ok` is false.
   - Config, in `[rounds]`: `verify_steps` (16), `verify_every` (0 = off), `quick_checks` (false), `verify_tolerance` (1e-4),
-    `bf16_verify_tolerance` (1e-2), `round_tolerance`. They may differ on resume.
-- **Devices whose matmul inputs are bfloat16 (the iPhone app) are checked against `bf16_verify_tolerance` = 1e-2**
-  (user's choice, 2026-12-31) instead of `verify_tolerance`; `round_tolerance` is the same. M3 rounds their matmul inputs
-  to bfloat16 too, but a rounding flips on float32 differences as small as summation order: on Baby GPT, M3 against M3
-  with only its matmuls summed in another order differed by 7.8e-4 to 1.2e-3 within 16 steps (float32: 1.5e-6), and
-  wgdt-join on the Mac M4 by 4.3e-4 (sync) and 1.9e-3 (async), first at step 5. 1e-2 still catches a broken kernel; it
-  can't tell bfloat16 rounding from none (bf16 against float32 losses: 3e-6 to 5e-3), which the Swift tests check.
+    `bf16_verify_steps` (4), `bf16_verify_tolerance` (1e-3), `round_tolerance`. They may differ on resume.
+- **Devices whose matmul inputs are bfloat16 (the iPhone app): their first `bf16_verify_steps` = 4 steps, against
+  `bf16_verify_tolerance` = 1e-3** (user's choice, 2026-12-31), instead of 16 steps at `verify_tolerance`. M3 rounds
+  their matmul inputs to bfloat16 too, but a rounding flips on float32 differences as small as summation order, and
+  then the runs drift apart. On Baby GPT, M3 against M3 with only its matmuls summed in another order, 30 batches: at most
+  4.4e-5 in the first 4 steps, 2.6e-3 in 6, 1.7e-2 in 8, 6.6e-2 in 16 (float32: 1.5e-6 in 16). wgdt-join on the Mac M4
+  failed the 16-step check at 4.3e-4, 1.9e-3 and 4.9e-2, first at steps 5 to 7. A broken kernel shows at once, so 4
+  steps still catch it; no loss check can tell bfloat16 rounding from none (bf16 against float32 losses: 1e-5 to 1e-4
+  in 4 steps), which the Swift tests check against float64 and M3.
   - A device picked by several rules is checked once per round, as the first of join, periodic, quick.
   - Async mode applies the rules per job: join on a device's first result, periodic on one result of an update whose
     version is divisible by K, quick on every result. Results that the end of the run discards are checked too (join and

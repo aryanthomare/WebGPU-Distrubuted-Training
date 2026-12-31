@@ -121,7 +121,7 @@ def test_config_verify_keys(tmp_path):
     assert keys(RunConfig()) == (0, 16, False, 1e-4, 0.05)
 
 
-@pytest.mark.parametrize("line", ["verify_steps = 1", "verify_steps = true", "verify_steps = 2.5", "quick_checks = 1",
+@pytest.mark.parametrize("line", ["verify_steps = 1", "bf16_verify_steps = 1", "bf16_verify_steps = 2.5", "verify_steps = true", "verify_steps = 2.5", "quick_checks = 1",
                                   "verify_every = -1", "verify_every = 1.5"])
 def test_bad_verify_settings_are_refused(tmp_path, line):
     p = tmp_path / "c.toml"
@@ -288,18 +288,20 @@ def test_wrong_gpu_is_flagged_not_dropped(tmp_path):
 
 
 def test_bfloat16_devices_have_their_own_tolerance(tmp_path):
-    """User's choice, 2026-12-31: bfloat16 rounding flips make even M3 against M3 differ by ~1e-3 within a few steps."""
+    """User's choice, 2026-12-31: bfloat16 rounding flips make even M3 against M3 differ by up to 7e-2 within 16 steps,
+    under 5e-5 within the first 4: a bfloat16 device's first 4 steps are checked, against bf16_verify_tolerance."""
     def devs():
         a = RecordingDevice("a", .05, 1e-3, matmul_inputs="bfloat16")
         a.bad = True  # losses[0] is 0.01 off
         return [a, SimDevice("b", .05, 1e-3)]
-    cfg = replace(BASE, max_rounds=1, round_tolerance=1e6)  # only the losses decide
+    cfg = replace(BASE, max_rounds=1, target_seconds=3.0, round_tolerance=1e6)  # rounds of > 16 steps; losses decide
     ev = _events(Coordinator(replace(cfg, bf16_verify_tolerance=1.0), devs(), tmp_path / "a").run())
     assert all(e["ok"] for e in _verifies(ev, "join"))  # a passes on its tolerance, not verify_tolerance's 1e-4
+    assert {e["device"]: e["steps"] for e in _verifies(ev, "join")} == {"a": 4, "b": 16}
     ev = _events(Coordinator(replace(cfg, verify_tolerance=1.0, bf16_verify_tolerance=1e-6), devs(), tmp_path / "b").run())
     (e,) = [e for e in _verifies(ev, "join") if e["device"] == "a"]
     assert e["ok"] is False and e["first_bad_step"] == 1  # the job's first loss: the probe is step 0
-    assert RunConfig().bf16_verify_tolerance == 1e-2
+    assert (RunConfig().bf16_verify_tolerance, RunConfig().bf16_verify_steps) == (1e-3, 4)
 
 
 def _slow_check(monkeypatch, seconds=1.0):
