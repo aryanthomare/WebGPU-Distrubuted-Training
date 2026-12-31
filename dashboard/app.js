@@ -2,7 +2,7 @@
 // rendering at most once per animation frame.
 import { lineChart } from './charts.js';
 import { createLiveView } from './live.js';
-import { applyEvent, applyRunState, initialState } from './state.js';
+import { applyEvent, applyRunState, deviceLabel, initialState } from './state.js';
 
 const RECONNECT_MS = 2000;
 const $ = (sel) => document.querySelector(sel);
@@ -172,7 +172,7 @@ function renderDevices() {
       </td>
       <td class="num verify">${verifyCell(d)}</td>`;
     tr.querySelector('.dev-name').textContent = d.name;
-    tr.querySelector('.dev-gpu').textContent = d.gpu ? (d.gpu.description || d.gpu.vendor || '') : '';
+    tr.querySelector('.dev-gpu').textContent = deviceLabel(d);
     tr.querySelector('.status').textContent = d.connected ? d.status : `${d.status} · disconnected`;
     return tr;
   });

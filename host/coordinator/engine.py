@@ -193,7 +193,7 @@ class Coordinator:
         """A (re)joining device takes part from the next round."""
         self.devices[device.device_id] = device
         self.active.add(device.device_id)
-        info = {k: getattr(device, k) for k in ("name", "gpu") if hasattr(device, k)}
+        info = {k: getattr(device, k) for k in ("name", "gpu", "platform", "matmul_inputs") if hasattr(device, k)}
         self.log.event("joined", device=device.device_id, round=self.round, **info)
         self._wake.set()
 

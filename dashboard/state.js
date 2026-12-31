@@ -18,6 +18,11 @@ function gpuLabel(gpu) {
   return gpu ? (gpu.description || gpu.vendor || '') : '';
 }
 
+/** A device row's label: its GPU, then the iPhone app and bfloat16 matmuls when they apply (protocol.md, hello). */
+export function deviceLabel(d) {
+  return [gpuLabel(d.gpu), d.platform === 'iOS' && 'iPhone app', d.matmulInputs === 'bfloat16' && 'bf16'].filter(Boolean).join(' · ');
+}
+
 function feedText(state, e) {
   const name = (id) => state.devices.get(id)?.name ?? id;
   switch (e.event) {
@@ -50,7 +55,10 @@ export function initialState(snapshot) {
   if (Array.isArray(snapshot.devices)) { // the snapshot knows who is connected now (an earlier session's devices aren't)
     const now = new Set(snapshot.devices.map((d) => d.device_id));
     for (const d of state.devices.values()) d.connected = now.has(d.id);
-    for (const d of snapshot.devices) Object.assign(device(state, d.device_id), { name: d.name, gpu: d.gpu, connected: true });
+    for (const d of snapshot.devices) {
+      Object.assign(device(state, d.device_id), { name: d.name, gpu: d.gpu, platform: d.platform ?? null,
+        matmulInputs: d.matmul_inputs ?? 'float32', connected: true });
+    }
   }
   return state;
 }
@@ -162,7 +170,7 @@ export function applyEvent(state, e) {
       break;
     case 'joined':
       Object.assign(device(state, e.device), { name: e.name ?? e.device.slice(0, 8), gpu: e.gpu ?? null,
-        connected: true, status: 'idle' });
+        platform: e.platform ?? null, matmulInputs: e.matmul_inputs ?? 'float32', connected: true, status: 'idle' });
       break;
     case 'left':
       device(state, e.device).connected = false;

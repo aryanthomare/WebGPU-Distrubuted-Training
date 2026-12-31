@@ -79,6 +79,9 @@ class NetDevice:
         self.device_id, self.name, self.hello = device_id, name, hello
         gpu = hello.get("gpu")  # device-supplied: kept as short strings so logging it can never fail
         self.gpu = {str(k)[:32]: str(v)[:200] for k, v in list(gpu.items())[:8]} if isinstance(gpu, dict) else None
+        self.matmul_inputs = hello.get("matmul_inputs", "float32")  # checked by server.py before a NetDevice is made
+        machine = hello.get("machine")
+        self.platform = str(machine.get("platform"))[:32] if isinstance(machine, dict) and machine.get("platform") is not None else None
         self.ws, self.store, self.graph_id, self.log = ws, store, graph_id, log
         self.token = secrets.token_hex(16)
         self.connected = True

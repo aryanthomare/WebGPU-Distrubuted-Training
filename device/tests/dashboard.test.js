@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import { hostLabel } from '../../dashboard/live.js';
-import { applyEvent, applyRunState, FEED_MAX, initialState } from '../../dashboard/state.js';
+import { applyEvent, applyRunState, deviceLabel, FEED_MAX, initialState } from '../../dashboard/state.js';
 
 const RUN = { name: 'r', state: 'waiting', round: 0, join_url: null, batch_size: 8, min_devices: 2, max_rounds: 10,
   target_seconds: 2, view: 'boundary' };
@@ -391,4 +391,14 @@ test('events from a host without validation leave the new fields empty', () => {
   const s = initialState({ run: RUN, devices: [], history: history() });
   assert.equal(s.rounds.at(-1).valLoss, null);
   assert.equal(s.run.best, null);
+});
+
+test('the iPhone app and its bfloat16 matmuls show in the device label; a browser device is unchanged', () => {
+  const s = initialState(RUN);
+  applyEvent(s, ev('joined', { device: 'p', round: 0, name: 'iPhone', gpu: { vendor: 'apple', description: 'Apple A20 Pro GPU' },
+    platform: 'iOS', matmul_inputs: 'bfloat16' }));
+  applyEvent(s, ev('joined', { device: 'c', round: 0, name: 'PC', gpu: { vendor: 'nvidia', description: 'RTX 5080' },
+    platform: 'Win32', matmul_inputs: 'float32' }));
+  assert.equal(deviceLabel(s.devices.get('p')), 'Apple A20 Pro GPU · iPhone app · bf16');
+  assert.equal(deviceLabel(s.devices.get('c')), 'RTX 5080');
 });

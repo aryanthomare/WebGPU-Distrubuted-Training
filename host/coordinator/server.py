@@ -26,6 +26,7 @@ DASHBOARD_DIR = Path(__file__).resolve().parents[2] / "dashboard"
 BENCH_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "bench"
 DEVICE_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 REFUSALS = {"no_webgpu", "fallback_adapter"}
+MATMUL_INPUTS = {"bfloat16", "float32"}  # hello.matmul_inputs (protocol.md, "Joining"); absent: float32
 PROTOCOL = 6  # 2: job.chunk_ids (chunks in parts), gzip on /obj; 3: shuffled sets, zstd, weights cache, prefetch;
 #               4: float16 weights down, change sets up (job.result_kind), error code non_finite;
 #               5: float16 byte planes, job.upload_encoding, gzip uploads (Content-Type: application/gzip);
@@ -173,7 +174,8 @@ class Server:
 
     def _snapshot(self) -> dict:
         return {"type": "snapshot", "run": self._run_info(), "history": list(self.history),
-                "devices": [{"device_id": d.device_id, "name": d.name, "gpu": d.gpu}
+                "devices": [{"device_id": d.device_id, "name": d.name, "gpu": d.gpu, "platform": d.platform,
+                             "matmul_inputs": d.matmul_inputs}
                             for d in self.by_id.values() if d.connected]}
 
     async def _dashboard(self, ws: web.WebSocketResponse) -> None:
@@ -353,6 +355,8 @@ class Server:
             reason = "protocol_version"
         elif msg.get("refusal") is not None:
             reason = msg["refusal"] if msg["refusal"] in REFUSALS else "bad_hello"
+        elif not isinstance(msg.get("matmul_inputs", "float32"), str) or msg.get("matmul_inputs", "float32") not in MATMUL_INPUTS:
+            reason = "matmul_inputs"  # M3 couldn't check what such a device computes
         if reason:
             self._event("refused", device=did[:64] if isinstance(did, str) else None, reason=reason)
             await ws.send_json({"type": "welcome", "protocol": PROTOCOL, "accepted": False, "reason": reason})

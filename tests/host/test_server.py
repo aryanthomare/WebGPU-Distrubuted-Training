@@ -76,6 +76,39 @@ def test_refusals(tmp_path):
     assert [e["reason"] for e in events(s) if e["event"] == "refused"] == ["fallback_adapter", "protocol_version"]
 
 
+def test_hello_matmul_inputs(tmp_path):
+    """hello.matmul_inputs (protocol.md, "Joining"): bfloat16 or float32 (absent: float32) is recorded and logged;
+    anything else is refused with reason matmul_inputs."""
+    async def main():
+        c, server, base = await start(CFG, tmp_path)
+        replies = []
+        async with aiohttp.ClientSession() as http:
+            for did, change in (("dev-b", {"matmul_inputs": "bfloat16", "machine": {"platform": "iOS"}}), ("dev-f", {}),
+                                ("dev-x", {"matmul_inputs": "float16"}), ("dev-y", {"matmul_inputs": 7})):
+                ws = await http.ws_connect(base + "ws")
+                await ws.send_json(NetClient(base, did).hello() | change)
+                replies.append(await ws.receive_json())
+                if not replies[-1]["accepted"]:
+                    replies.append((await ws.receive()).type)
+        await until(lambda: {"dev-b", "dev-f"} <= set(c.devices))
+        kept = {d: c.devices[d].matmul_inputs for d in ("dev-b", "dev-f")}
+        c.stop()
+        s = await c.run_async()
+        await server.close()
+        return replies, kept, s
+
+    replies, kept, s = asyncio.run(main())
+    assert replies[0]["accepted"] and replies[1]["accepted"]
+    assert (replies[2]["accepted"], replies[2]["reason"]) == (False, "matmul_inputs")
+    assert (replies[4]["accepted"], replies[4]["reason"]) == (False, "matmul_inputs")
+    assert replies[3] == replies[5] == aiohttp.WSMsgType.CLOSE
+    assert kept == {"dev-b": "bfloat16", "dev-f": "float32"}
+    joined = {e["device"]: e for e in events(s) if e["event"] == "joined"}
+    assert (joined["dev-b"]["matmul_inputs"], joined["dev-b"]["platform"]) == ("bfloat16", "iOS")
+    assert joined["dev-f"]["matmul_inputs"] == "float32"
+    assert [e["reason"] for e in events(s) if e["event"] == "refused"] == ["matmul_inputs", "matmul_inputs"]
+
+
 class CloseOnJob(NetClient):
     async def on_job(self, msg):
         if msg["round"] == 2:
