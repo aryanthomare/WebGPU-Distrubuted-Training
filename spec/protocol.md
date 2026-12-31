@@ -56,8 +56,15 @@ without a version change. Unknown `type` values are logged and ignored.
  "limits": {"max_buffer_size": 4294967296, "max_storage_buffer_binding_size": 4294967292},
  "machine": {"platform": "macOS", "cores": 8, "memory_gb": 8, "user_agent": "…"},
  "cache_bytes": 1073741824,
+ "matmul_inputs": "float32",
  "refusal": null}
 ```
+`matmul_inputs` (optional): `"bfloat16"` when the device rounds the inputs of every `mm`, `addmm` (not its bias) and `bmm`,
+split-K's partial matmuls included, to bfloat16 (round to nearest even) and sums and outputs them in float32; `"float32"`
+otherwise. Absent means `"float32"` (every browser device). The host records it, shows it on the dashboard and checks the
+device against M3 with the same rounding. Any other value is refused (`"reason": "matmul_inputs"`), since M3 couldn't check
+it. The native iPhone app (M12) sends `"bfloat16"` (or `"float32"` when forced, or without Metal 4 tensor ops), reports
+`machine.platform: "iOS"` and `machine.user_agent: "wgdt-ios/<app version>"`, and takes its `gpu` and `limits` from Metal.
 `cache_bytes` (protocol 3) is the memory the device will spend on keeping weights between jobs (see "Weights
 cache"): a non-negative integer; missing or invalid counts as 0. The device page uses Chrome's JS heap limit / 4,
 else `navigator.deviceMemory` / 8, else 256 MB.
@@ -68,7 +75,7 @@ else `navigator.deviceMemory` / 8, else 256 MB.
 ```json
 {"type": "welcome", "protocol": 6, "accepted": true, "session_token": "9b1e…", "run": {"name": "spiral-01", "state": "waiting"}}
 ```
-On refusal: `"accepted": false, "reason": "no_webgpu" | "fallback_adapter" | "protocol_version"`, and the host closes the socket.
+On refusal: `"accepted": false, "reason": "no_webgpu" | "fallback_adapter" | "protocol_version" | "matmul_inputs"`, and the host closes the socket.
 
 A reconnecting device sends a new `hello` with the same `device_id` and gets a new `session_token`. It takes part from
 the next round's `probe`.

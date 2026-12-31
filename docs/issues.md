@@ -148,6 +148,16 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 - A job cut off by the host keeps running on the device; if it outlives the kept rounds its next part is gone
   (`hash_mismatch`, a fresh download).
 
+**M12 iPhone app** (docs/superpowers/specs/2026-12-31-iphone-app-design.md)
+- naga must translate our WGSL faithfully (atomics, workgroup memory, large arrays); every kernel family is checked against M3
+  on the Mac. A kernel it gets wrong gets a WGSL rewrite both Chrome and naga accept.
+- Tensor-op matmuls must give the same bits for the same job (determinism), and sum close enough to M3's bfloat16 rounding
+  to pass today's tolerances; if not, a separate tolerance for bfloat16 devices, from measurements, with the user.
+- The float32-to-bfloat16 conversion pass costs memory traffic the spike didn't time.
+- JavaScriptCore has no JIT in apps: generating a big graph's kernels (`nanogpt-char`) may take seconds at load.
+- iOS may kill the app for memory; `cache_bytes` is `os_proc_available_memory()` / 4.
+- A free Apple ID signs the app for 7 days; then it must be reinstalled from Xcode.
+
 ## Risks
 - `make_fx` / core ATen decomposition APIs aren't fully stable, so the graph can change between torch versions.
 - Browser GPU limits (buffer size, workgroup limits) vary by device and may cap model and chunk size.

@@ -82,6 +82,7 @@ touchpoints, and how it's tested on its own.
 | **M8 Device agent** (JS) | Capability check, connection, job → M5 → result | Against a stub coordinator |
 | **M9 Dashboard** | Coordinator state → what you see | Visually |
 | **M10 Data pipeline** (Py + JS) | Host: dataset → arrays that match the IR's batch inputs → a probe batch and a speed-sized chunk per device per round (sampled without replacement, dropped chunks returned to the pool). Device: upload the chunk to the GPU, feed a minibatch to each local step | Host half via simulated devices (M7 tests); device half via M5 offline tests |
+| **M12 iPhone app** (Swift + device JS) | Graph, weights and jobs over the protocol → results, as a device; the browser's kernel generators run in JavaScriptCore and naga turns their WGSL into Metal; mm / addmm / bmm on Metal 4 tensor ops with bfloat16 inputs; a Test mode takes bench-queue jobs (docs/superpowers/specs/2026-12-31-iphone-app-design.md) | Its macOS build against M3's fixtures and in real runs (`wgdt-join`), on the Mac M4 |
 | **M11 Experiment runner + metrics** (Py) | Run config (model, data split, algorithm, N, rounds, seed) → runs M7 → a log of per-round, per-device metrics (loss, accuracy, GPU time, transfer bytes/time, dropoffs) plus torch version and device info | Same config + seed with simulated devices gives the same log |
 
 **M3 is the key piece:** one small Python interpreter tests the exporter, provides the expected answers for kernels,
@@ -263,6 +264,9 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   kernel may use scratch values between its parts; `index_put` and `scatter` read only the entries aimed at each output; long
   `cumsum` rows and `sum` / `mean` / `amax` / `amin` with few outputs run in blocks. STFT step 73 -> 2.4 ms and graph network step
   30 -> 0.6 ms on the Mac M4, `mnist-resnet` 9.7 -> 6.8 ms on the RTX 5080 (docs/benchmarks.md).
+- [ ] M12 iPhone app (docs/superpowers/plans/2026-12-31-iphone-app.md): host + M3 (`matmul_inputs`, bfloat16 rounding,
+  `prepareGraph`); Swift runtime (naga, JavaScriptCore, float32 graphs, bfloat16 tensor-op matmuls, encoding); agent + app
+  (`wgdt-join`, Test mode, the iPhone app); on the phone (checks, speed, Baby GPT with the PC).
 - [x] Faster convolutions (2026-12-26; docs/superpowers/specs/2026-12-26-faster-conv-design.md): with 16 or more channels they run as
   tiled matmuls, forward and backward, reading straight from the image; other weight gradients run in blocks. `mnist-resnet` step
   6.7 -> 2.3 ms on the RTX 5080 and 16.2 -> 6.5 ms on the Mac M4 (docs/benchmarks.md).
