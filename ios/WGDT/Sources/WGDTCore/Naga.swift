@@ -9,6 +9,8 @@ public struct MSLKernel: Sendable {
   public let entry: String
   public let workgroup: MTLSize
   public let sizes: [UInt32]
+  /// Bytes of threadgroup memory at each index (Metal allocates it only when the encoder sets these).
+  public let threadgroup: [Int]
 }
 
 public struct NagaError: Error, CustomStringConvertible {
@@ -24,7 +26,8 @@ public enum Naga {
     guard let msl = r.msl, let entry = r.entry else { throw NagaError(message: "naga returned no source") }
     let w = r.workgroup
     let sizes = r.n_sizes == 0 ? [] : Array(UnsafeBufferPointer(start: r.sizes, count: Int(r.n_sizes)))
+    let threadgroup = (0..<Int(r.n_threadgroup)).map { Int(r.threadgroup[$0]) }
     return MSLKernel(source: String(cString: msl), entry: String(cString: entry),
-                     workgroup: MTLSize(width: Int(w.0), height: Int(w.1), depth: Int(w.2)), sizes: sizes)
+                     workgroup: MTLSize(width: Int(w.0), height: Int(w.1), depth: Int(w.2)), sizes: sizes, threadgroup: threadgroup)
   }
 }

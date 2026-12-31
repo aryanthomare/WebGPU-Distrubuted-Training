@@ -18,13 +18,17 @@ pub struct WgdtMsl {
     /// The bindings whose byte sizes `_mslBufferSizes` holds, in member order.
     pub sizes: *mut u32,
     pub n_sizes: u32,
+    /// Bytes of each workgroup variable the entry point uses, in argument order: Metal allocates threadgroup memory
+    /// only through setThreadgroupMemoryLength(_:index:), as wgpu does from the same list.
+    pub threadgroup: *mut u32,
+    pub n_threadgroup: u32,
 }
 
 fn c(s: String) -> *mut c_char {
     CString::new(s).unwrap_or_else(|_| CString::new("(text with a NUL byte)").unwrap()).into_raw()
 }
 
-fn translate(wgsl: &str, n_buffers: u32) -> Result<(String, String, [u32; 3], Vec<u32>), String> {
+fn translate(wgsl: &str, n_buffers: u32) -> Result<(String, String, [u32; 3], Vec<u32>, Vec<u32>), String> {
     let module = naga::front::wgsl::parse_str(wgsl).map_err(|e| e.emit_to_string(wgsl))?;
     let info = Validator::new(ValidationFlags::all(), Capabilities::all())
         .validate(&module)
@@ -44,6 +48,13 @@ fn translate(wgsl: &str, n_buffers: u32) -> Result<(String, String, [u32; 3], Ve
             sizes.push(b.binding);
         }
     }
+    let mut layouter = naga::proc::Layouter::default();
+    layouter.update(module.to_ctx()).map_err(|e| e.to_string())?;
+    let used = info.get_entry_point(0);
+    let threadgroup = module.global_variables.iter()
+        .filter(|(h, var)| var.space == naga::AddressSpace::WorkGroup && !used[*h].is_empty())
+        .map(|(_, var)| (layouter[var.ty].size + 15) / 16 * 16) // Metal: a multiple of 16 bytes
+        .collect();
     let mut map = msl::EntryPointResourceMap::default();
     map.insert(ep.name.clone(), msl::EntryPointResources { resources, sizes_buffer: Some(n_buffers as u8), ..Default::default() });
     let policy = BoundsCheckPolicy::ReadZeroSkipWrite; // out-of-range reads give zero, writes are dropped
@@ -58,7 +69,7 @@ fn translate(wgsl: &str, n_buffers: u32) -> Result<(String, String, [u32; 3], Ve
     let pipeline = msl::PipelineOptions { entry_point: Some((ep.stage, ep.name.clone())), ..Default::default() };
     let (source, tinfo) = msl::write_string(&module, &info, &options, &pipeline).map_err(|e| e.to_string())?;
     let entry = tinfo.entry_point_names.into_iter().next().ok_or("no entry point written")?.map_err(|e| e.to_string())?;
-    Ok((source, entry, ep.workgroup_size, sizes))
+    Ok((source, entry, ep.workgroup_size, sizes, threadgroup))
 }
 
 /// # Safety
@@ -66,18 +77,21 @@ fn translate(wgsl: &str, n_buffers: u32) -> Result<(String, String, [u32; 3], Ve
 #[no_mangle]
 pub unsafe extern "C" fn wgdt_wgsl_to_msl(wgsl: *const c_char, n_buffers: u32) -> WgdtMsl {
     let mut out = WgdtMsl { msl: std::ptr::null_mut(), error: std::ptr::null_mut(), entry: std::ptr::null_mut(),
-                            workgroup: [0; 3], sizes: std::ptr::null_mut(), n_sizes: 0 };
+                            workgroup: [0; 3], sizes: std::ptr::null_mut(), n_sizes: 0,
+                            threadgroup: std::ptr::null_mut(), n_threadgroup: 0 };
     let text = match CStr::from_ptr(wgsl).to_str() {
         Ok(t) => t,
         Err(_) => { out.error = c("WGSL is not UTF-8".into()); return out; }
     };
     match std::panic::catch_unwind(|| translate(text, n_buffers)) {
-        Ok(Ok((source, entry, workgroup, sizes))) => {
+        Ok(Ok((source, entry, workgroup, sizes, threadgroup))) => {
             out.msl = c(source);
             out.entry = c(entry);
             out.workgroup = workgroup;
             out.n_sizes = sizes.len() as u32;
             out.sizes = Box::into_raw(sizes.into_boxed_slice()) as *mut u32;
+            out.n_threadgroup = threadgroup.len() as u32;
+            out.threadgroup = Box::into_raw(threadgroup.into_boxed_slice()) as *mut u32;
         }
         Ok(Err(e)) => out.error = c(e),
         Err(_) => out.error = c("naga panicked".into()),
@@ -92,7 +106,7 @@ pub unsafe extern "C" fn wgdt_free(r: WgdtMsl) {
     for p in [r.msl, r.error, r.entry] {
         if !p.is_null() { drop(CString::from_raw(p)); }
     }
-    if !r.sizes.is_null() {
-        drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(r.sizes, r.n_sizes as usize)));
+    for (p, n) in [(r.sizes, r.n_sizes), (r.threadgroup, r.n_threadgroup)] {
+        if !p.is_null() { drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(p, n as usize))); }
     }
 }

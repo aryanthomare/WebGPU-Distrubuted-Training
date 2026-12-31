@@ -63,6 +63,17 @@ public struct PreparedGraph: Decodable, Sendable {
   public let matmulNodes: [String]
 }
 
+public struct GeneratedNodes: Decodable, Sendable {
+  public struct Node: Decodable, Sendable {
+    public let name, op: String
+    public let outs: [String?]?
+    public let parts: [PreparedGraph.Part]?
+    public let error: String?
+  }
+  public let metas: [String: Meta]
+  public let nodes: [Node]
+}
+
 /// The browser's load-time JavaScript (device/prepare.js and what it imports), run in JavaScriptCore.
 public final class JSKernels {
   private let context: JSContext
@@ -88,6 +99,36 @@ public final class JSKernels {
 
   public func prepare(irJSON: Data, matmul: String) throws -> PreparedGraph {
     try JSONDecoder().decode(PreparedGraph.self, from: Data(prepareJSON(irJSON: irJSON, matmul: matmul).utf8))
+  }
+
+  /// Every node of the graph generated on its own, unlowered (the node checks): one call for the whole graph.
+  func generateNodes(irJSON: Data, matmul: String) throws -> GeneratedNodes {
+    context.setObject(String(decoding: irJSON, as: UTF8.self), forKeyedSubscript: "__ir" as NSString)
+    context.setObject(matmul, forKeyedSubscript: "__matmul" as NSString)
+    defer { context.evaluateScript("delete globalThis.__ir; delete globalThis.__matmul;") }
+    let json = try run("""
+      (() => {
+        const ir = JSON.parse(__ir), { generateNode } = __modules['gpu.js'], { matmulCodes } = __modules['autotune.js'];
+        const metas = {};
+        for (const i of ir.inputs) metas[i.name] = { dtype: i.dtype, shape: i.shape };
+        for (const n of ir.nodes) {
+          if (n.outs) for (const o of n.outs) { if (o) metas[o.name] = { dtype: o.dtype, shape: o.shape }; }
+          else metas[n.name] = n.out;
+        }
+        const metaOf = (r) => metas[r];
+        const nodes = ir.nodes.map((n) => {
+          const outs = n.outs ? n.outs.map((o) => (o ? o.name : null)) : null;
+          try {
+            const run = matmulCodes(n, metaOf) ? { ...n, matmul: __matmul } : n;
+            const parts = generateNode(run, metaOf).map((p) => ({ node: n.name, op: n.op, code: p.code, refs: p.refs, out: p.out,
+              numel: p.numel, workgroups: p.workgroups, ...(p.scratch && { scratch: p.scratch }) }));
+            return { name: n.name, op: n.op, outs, parts };
+          } catch (e) { return { name: n.name, op: n.op, outs, error: String(e.message).split('\\n')[0] }; }
+        });
+        return JSON.stringify({ metas, nodes });
+      })()
+      """).toString()!
+    return try JSONDecoder().decode(GeneratedNodes.self, from: Data(json.utf8))
   }
 
   @discardableResult

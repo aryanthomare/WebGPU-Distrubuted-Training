@@ -8,6 +8,8 @@ typedef struct {
   uint32_t workgroup[3];
   uint32_t *sizes; // the bindings whose byte sizes the sizes buffer holds, in order
   uint32_t n_sizes;
+  uint32_t *threadgroup; // bytes of each workgroup variable, for setThreadgroupMemoryLength(_:index:) in order
+  uint32_t n_threadgroup;
 } WgdtMsl;
 
 // WGSL @group(0) @binding(i) -> [[buffer(i)]]; the buffer sizes (uint per entry of `sizes`) at [[buffer(n_buffers)]].

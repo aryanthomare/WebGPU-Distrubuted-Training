@@ -6,10 +6,11 @@ import PackageDescription
 let package = Package(
   name: "WGDT",
   platforms: [.iOS("26.0"), .macOS("26.0")],
-  products: [.library(name: "WGDTCore", targets: ["WGDTCore"])],
+  products: [.library(name: "WGDTCore", targets: ["WGDTCore"]), .executable(name: "wgdt-check", targets: ["wgdt-check"])],
   targets: [
     .binaryTarget(name: "WgdtNaga", path: "../naga/lib/WgdtNaga.xcframework"),
     .target(name: "WGDTCore", dependencies: ["WgdtNaga"]),
+    .executableTarget(name: "wgdt-check", dependencies: ["WGDTCore"]),
     .testTarget(name: "WGDTCoreTests", dependencies: ["WGDTCore"], resources: [.copy("Resources")]),
   ]
 )
