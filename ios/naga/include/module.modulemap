@@ -1,0 +1,4 @@
+module WgdtNaga {
+  header "wgdt_naga.h"
+  export *
+}

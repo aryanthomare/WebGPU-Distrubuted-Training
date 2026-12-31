@@ -1,0 +1,15 @@
+// swift-tools-version: 6.0
+// The iPhone app's device code (M12, docs/superpowers/specs/2026-12-31-iphone-app-design.md): runtime, agent, encoding,
+// Test mode, and naga's WGSL-to-Metal bridge (ios/naga, built by ios/naga/build.sh). Builds for iOS and macOS.
+import PackageDescription
+
+let package = Package(
+  name: "WGDT",
+  platforms: [.iOS("26.0"), .macOS("26.0")],
+  products: [.library(name: "WGDTCore", targets: ["WGDTCore"])],
+  targets: [
+    .binaryTarget(name: "WgdtNaga", path: "../naga/lib/WgdtNaga.xcframework"),
+    .target(name: "WGDTCore", dependencies: ["WgdtNaga"]),
+    .testTarget(name: "WGDTCoreTests", dependencies: ["WGDTCore"], resources: [.copy("Resources")]),
+  ]
+)
