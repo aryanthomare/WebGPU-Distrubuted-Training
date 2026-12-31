@@ -1180,8 +1180,20 @@ them. On the Mac M4, TFLOP/s in Chrome / native, for the four shapes above:
 
 WebGPU costs 2-5% against native code on the M4, so the tensor-op gains are what leaving the browser buys. A `reg8` port with its
 accumulators in a looped array ran about 35% slower than Chrome's compile of the generated shader, so the port spells them out as
-the generator does. Not yet run on the iPhone (queue `{"graph": "mm", "device": "iphone", "call": {"fn": "matmulTiming",
-"args": [{"M": 768, "K": 128, "N": 512, "matmul": "reg8"}]}}` and so on, then the app).
+the generator does.
+
+The iPhone 18 Pro Max in its browser (WebKit's WebGPU; one job each, `{"graph": "mm", "device": "iphone", "call": {"fn":
+"matmulTiming", "args": [{"M": 768, "K": 128, "N": 512, "matmul": "reg8"}]}}` and so on), TFLOP/s, and the app's v1 `tiled` port:
+
+| Kernel | 768x128x512 | 16384x384x1536 | 16384x1536x384 | 384x16384x1536 |
+|---|---|---|---|---|
+| `tiled`, browser | 0.61 | 0.67 | 0.69 | 0.55 |
+| `reg8`, browser | 1.23 | 1.49 | 1.55 | 1.38 |
+| `tiled`, native (app v1) | 1.32 | 1.49 | 1.46 | 1.37 |
+
+Unlike the M4 in Chrome, `tiled` runs at half its native speed in the phone's browser; `reg8` there matches native `tiled`. Native
+`reg8` on the phone (app v4) is not yet run. The phone's timer is coarse: the large shapes' times are whole or half milliseconds
+(about 4%).
 
 Mixed precision, emulated in PyTorch on the RTX 5080: Baby GPT trained centrally (batch 12, AdamW as in
 `configs/nanogpt-baby-lan.toml`) with every matmul's inputs rounded to f16 or bf16, forward and backward, sums and outputs in f32:
