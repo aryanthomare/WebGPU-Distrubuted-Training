@@ -1,2 +1,4 @@
 # Fixtures are compared byte for byte; never let git rewrite their line endings.
 fixtures/** -text
+# Built and run on the Mac: keep LF in the working copy too.
+ios/** text eol=lf
