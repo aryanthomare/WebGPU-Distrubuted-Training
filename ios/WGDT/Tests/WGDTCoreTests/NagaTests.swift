@@ -48,5 +48,35 @@ let resources = Bundle.module.resourceURL!.appendingPathComponent("Resources")
     """, buffers: 1).source
   #expect(!source.contains("loop_bound"))
   #expect(!source.contains("< 64"), "\(source)")
-  #expect(source.contains("if (uint(i) < 1 + (_buffer_sizes"), "\(source)")
+  #expect(source.contains("out[metal::min(unsigned(i), (_buffer_sizes"), "\(source)")
+}
+
+@Test func loopsCompareTheirCounterItself() throws {
+  // `uint _e9 = k; if (_e9 < 64u)`: with that copy Metal's compiler made a 64-element sum 5x slower (M4)
+  let source = try Naga.translate("""
+    @group(0) @binding(0) var<storage, read_write> out: array<f32>;
+    fn total(at: u32) -> f32 {
+      var acc = 0.0;
+      for (var k = 0u; k < 64u; k++) { acc += out[at + k]; }
+      return acc;
+    }
+    @compute @workgroup_size(64) fn main(@builtin(local_invocation_index) i: u32) {
+      var sum = 0.0;
+      for (var j = 1u; j < min(i, 9u); j++) { sum += total(j); }
+      out[i] = sum;
+    }
+    """, buffers: 1).source
+  #expect(source.contains("if (k < 64u) {") && source.contains("if (j < metal::min(i, 9u)) {"), "\(source)")
+  #expect(source.matches(of: #/(_e\d+) = [kj];\s*if \(/#).isEmpty, "\(source)")
+}
+
+@Test func onlyWorkgroupAtomicsAreZeroed() throws {
+  let kernel = { (type: String, body: String) in """
+    @group(0) @binding(0) var<storage, read_write> out: array<u32>;
+    var<workgroup> w: \(type);
+    @compute @workgroup_size(64) fn main(@builtin(local_invocation_index) i: u32) { \(body) }
+    """ }
+  let zeroes = { (wgsl: String) in try Naga.translate(wgsl, buffers: 1).source.contains("w = {}") || Naga.translate(wgsl, buffers: 1).source.contains("atomic_store_explicit(&w, 0") }
+  #expect(try !zeroes(kernel("array<u32, 64>", "w[i] = i; out[i] = w[i];"))) // 10-20% of a matmul (M4)
+  #expect(try zeroes(kernel("atomic<u32>", "atomicMax(&w, i); workgroupBarrier(); out[i] = atomicLoad(&w);")))
 }

@@ -1210,22 +1210,47 @@ Mixed precision, emulated in PyTorch on the RTX 5080: Baby GPT trained centrally
 f16 rounded 6% of the nonzero gradient values it saw to zero (no loss scaling), with no visible effect; bf16 none. Not
 tested: federated rounds with such devices mixed with float32 ones, other models, and the check against M3 at a looser tolerance.
 
-## The app's kernels on the Mac M4: naga's safeguards (2026-12-31)
+## The app's kernels on the Mac M4: what naga added (2026-12-31)
 
-The app (M12) translates our WGSL to Metal with naga, which by default guards every loop against running forever and bounds-checks
-arrays inside a shader. Together they made the app's `tiled` matmul up to 7 times slower than it should be. TFLOP/s, from
-Test mode's `matmul` jobs (`ios/README.md`):
+The app (M12) translates our WGSL to Metal with naga. As naga writes it, the code ran up to 7 times slower than Chrome's for the same
+WGSL on the same Mac. Five causes, found by timing whole graphs in both, op by op, and then one kernel with one difference at a time
+(naga's output against Chrome's own, from `--enable-dawn-features=dump_shaders`):
 
-| naga options | 768x128x512 `tiled` / `reg8` | 1024x1024x1024 `tiled` / `reg8` |
+| Cause | Change in `ios/naga/src/lib.rs` | Effect |
 |---|---|---|
-| both safeguards | 0.19 / 0.87 | 0.20 / 1.09 |
-| no loop guard | 0.64 / 1.04 | 0.75 / 1.32 |
-| no loop guard, no checks on arrays inside a shader (now used) | 1.16 / 1.11 | 1.41 / 1.38 |
+| every loop guarded against running forever | off | `tiled` 1024x1024x1024: 0.20 -> 0.75 TFLOP/s |
+| arrays inside a shader bounds-checked | off | 0.75 -> 1.41 TFLOP/s |
+| a loop's counter copied before its exit test (`uint _e9 = k; if (_e9 < 64u)`) | the copy removed from the output | a 64-element sum: 8.5 -> 2.4 us |
+| a branch per buffer read (zero when out of range) | the index clamped, as Chrome does | the same sum: 2.4 -> 1.7 us (Chrome: 1.7) |
+| one thread zeroing 8 KB of workgroup memory for every tile | off, except for atomics | Baby GPT `tiled`: 7.0 -> 6.0 ms/step |
 
-Metal's relaxed math on top gained nothing, so the app keeps IEEE math. Checks on GPU buffers stay on, as in the browser. What
-the two safeguards covered was read through: every index into an array inside a shader (`ta`, `tb`, `acc`, `part`, `ks`, `rot`)
-is in range by construction, and every loop ends. All kernel families still match M3.
+The third is Apple's compiler: with the copy it seems to run the loop's reads one after another; no change to checks, math mode
+or storage mode helped while the copy was there. Metal's relaxed math gained nothing, so the app keeps IEEE math. What the
+switched-off safeguards covered was read through: indices into `ta`, `tb`, `acc`, `part`, `ks` and `rot` are in range by
+construction, every loop ends, and `ta`, `tb` and `part` are written before they are read. All kernel families still match M3.
 
-With it, on the Mac: `bench_mlp` (batch 16384, `tiled`) 1,268 GFLOP/s (Chrome: 1,114, measured earlier); Baby GPT (batch 12) 7.1 ms/step with
-`tiled`, 7.8 with `reg8` and 6.1 with bfloat16 tensor ops (before: 9.1 with the kernel `auto` chose, 6.5 with bfloat16).
-bfloat16 matmuls: 2.42 TFLOP/s at 768x128x512 and 3.06 at 1024x1024x1024. One run each.
+ms/step on the Mac (100 steps or fewer after a warm-up, one run each; "before" has the first two changes only):
+
+| Step | App before | App now | Chrome |
+|---|---|---|---|
+| Baby GPT b12, `tiled` | 6.91 | 6.19 | 5.99 |
+| Baby GPT b12, `reg8` | 7.57 | 5.92 | 5.73 |
+| Baby GPT b12, bfloat16 tensor ops | 6.08 | 5.55 | - |
+| LeNet-5 b64 | 1.59 | 1.09 | 1.04 |
+| `mnist-resnet` b32 | 7.17 | 6.29 | 6.27 |
+| mixture of experts | 1.26 | 0.99 | 1.03 |
+| VAE | 2.23 | 1.90 | 1.78 |
+| CTC | 3.23 | 2.84 | 3.04 |
+| FFT operator | 3.06 | 2.73 | 3.12 |
+| `bench_mlp` b16384, `tiled` / `reg8` | 169.6 / - | 166.6 / 144.5 | 168.6 / 144.3 |
+
+So on the Mac the app now runs float32 graphs at Chrome's speed, not faster; its gain there is the bfloat16 matmuls (3.08
+TFLOP/s at 1024x1024x1024 against 1.70 for `reg8`), 6% of a Baby GPT step. The iPhone was not measured.
+
+The browser path was checked for the same kind of loss. Chrome's own safeguards off (`disable_robustness`, `disable_workgroup_init`)
+gained at most about 3% on eleven graphs on the RTX 5080 and on four on the Mac. Each op's time against the bytes it
+touches: the ops far from memory speed are sorting, `index_put` with many repeats per row (the `unfold` test graph) and, on the
+RTX, sums into few outputs (`mnist-resnet`: 0.37 ms of a 2.0 ms step, no faster than the M4). None has a cause like the app's.
+
+`npm run bench` could reset the GPU: its "slowest kernels" list repeated each kernel alone, and the linking kernel of an indexed write
+(`index_put#links`), repeated without the one that clears the lists, makes a list that never ends. It now repeats a node's kernels together.

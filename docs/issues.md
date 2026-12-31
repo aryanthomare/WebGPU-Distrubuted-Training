@@ -151,8 +151,10 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 **M12 iPhone app** (docs/superpowers/specs/2026-12-31-iphone-app-design.md)
 - naga must translate our WGSL faithfully (atomics, workgroup memory, large arrays); every kernel family is checked against M3
   on the Mac. A kernel it gets wrong gets a WGSL rewrite both Chrome and naga accept.
-- The app runs without naga's loop guards and checks on arrays inside a shader (docs/benchmarks.md, "naga's safeguards"): a new
-  kernel that indexes such an array out of range is safe in Chrome but not in the app. GPU buffers are still checked.
+- The app runs without naga's loop guards, checks on arrays inside a shader and zeroed workgroup memory (docs/benchmarks.md, "what
+  naga added"): a new kernel that indexes such an array out of range, or reads workgroup memory it hasn't written, works in
+  Chrome but not in the app. GPU buffers are still checked.
+- naga's version is pinned, and one fix rewrites its output (`compare_counters`): after an update, `NagaTests` shows whether it still applies.
 - Tensor-op matmuls must give the same bits for the same job (determinism), and sum close enough to M3's bfloat16 rounding
   to pass today's tolerances; if not, a separate tolerance for bfloat16 devices, from measurements, with the user.
 - The float32-to-bfloat16 conversion pass costs memory traffic the spike didn't time.

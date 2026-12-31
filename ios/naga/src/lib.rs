@@ -28,6 +28,33 @@ fn c(s: String) -> *mut c_char {
     CString::new(s).unwrap_or_else(|_| CString::new("(text with a NUL byte)").unwrap()).into_raw()
 }
 
+/// naga copies a loop's counter before testing it (`uint _e9 = k;` `if (_e9 < 64u) {` `} else {` `break;`), and Metal's
+/// compiler then runs the loop's reads one by one: a 64-element sum took 8 us instead of 2 (M4). Test the counter itself,
+/// where the copy has no other use.
+fn compare_counters(msl: &str) -> String {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let uses = |line: &str, name: &str| line.split(|c| !word(c)).filter(|w| *w == name).count();
+    let lines: Vec<&str> = msl.lines().collect();
+    let mut out = String::with_capacity(msl.len());
+    let mut i = 0;
+    while i < lines.len() {
+        let tested = (|| {
+            let (decl, value) = lines[i].trim().strip_suffix(';')?.split_once(" = ")?;
+            let (_, name) = decl.split_once(' ')?;
+            let test = *lines.get(i + 1)?;
+            let rest = test.trim_start().strip_prefix("if (")?.strip_prefix(name)?.strip_prefix(' ')?;
+            let exits = lines.get(i + 2)?.trim() == "} else {" && lines.get(i + 3)?.trim() == "break;";
+            let used_later = lines[i + 2..].iter().take_while(|l| !l.starts_with('}')).any(|l| uses(l, name) > 0);
+            let plain = name.starts_with("_e") && value.chars().all(word) && uses(rest, name) == 0;
+            (exits && plain && !used_later).then(|| format!("{}if ({value} {rest}", &test[..test.len() - test.trim_start().len()]))
+        })();
+        out.push_str(tested.as_deref().unwrap_or(lines[i]));
+        out.push('\n');
+        i += if tested.is_some() { 2 } else { 1 };
+    }
+    out
+}
+
 fn translate(wgsl: &str, n_buffers: u32) -> Result<(String, String, [u32; 3], Vec<u32>, Vec<u32>), String> {
     let module = naga::front::wgsl::parse_str(wgsl).map_err(|e| e.emit_to_string(wgsl))?;
     let info = Validator::new(ValidationFlags::all(), Capabilities::all())
@@ -57,23 +84,27 @@ fn translate(wgsl: &str, n_buffers: u32) -> Result<(String, String, [u32; 3], Ve
         .collect();
     let mut map = msl::EntryPointResourceMap::default();
     map.insert(ep.name.clone(), msl::EntryPointResources { resources, sizes_buffer: Some(n_buffers as u8), ..Default::default() });
-    // Buffers: out-of-range reads give zero, writes are dropped. Arrays inside a shader go unchecked and loops get no
+    // Buffers: an out-of-range index is clamped, as Chrome does (faster than reading zero). Arrays inside a shader go unchecked and loops get no
     // guard against running forever: each made the matmul kernels slower (tiled up to 7x with both, M4). The kernels in
     // device/kernels keep such indices in range and end every loop; a new kernel must too.
-    let policy = BoundsCheckPolicy::ReadZeroSkipWrite;
+    let policy = BoundsCheckPolicy::Restrict;
+    // Workgroup memory isn't zeroed either (one thread did it, for every tile: 10-20% of a matmul): the kernels write each
+    // element before reading it. Not so an atomic, which has no write of its own to start it.
+    let atomics = module.global_variables.iter().any(|(_, v)| v.space == naga::AddressSpace::WorkGroup
+        && matches!(module.types[v.ty].inner, naga::TypeInner::Atomic(_)));
     let options = msl::Options {
         lang_version: (3, 0),
         per_entry_point_map: map,
         fake_missing_bindings: false,
         bounds_check_policies: BoundsCheckPolicies { index: BoundsCheckPolicy::Unchecked, buffer: policy, image_load: policy, binding_array: policy },
-        zero_initialize_workgroup_memory: true, // as WebGPU does
+        zero_initialize_workgroup_memory: atomics,
         force_loop_bounding: false,
         ..Default::default()
     };
     let pipeline = msl::PipelineOptions { entry_point: Some((ep.stage, ep.name.clone())), ..Default::default() };
     let (source, tinfo) = msl::write_string(&module, &info, &options, &pipeline).map_err(|e| e.to_string())?;
     let entry = tinfo.entry_point_names.into_iter().next().ok_or("no entry point written")?.map_err(|e| e.to_string())?;
-    Ok((source, entry, ep.workgroup_size, sizes, threadgroup))
+    Ok((compare_counters(&source), entry, ep.workgroup_size, sizes, threadgroup))
 }
 
 /// # Safety
