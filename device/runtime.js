@@ -3,12 +3,11 @@
 // weights on the GPU between chunks.
 // No DOM access: M8 runs this in a web worker.
 import { uploadChunk } from './data.js';
-import { MATMUL_SETTINGS, matmulCodes, matmulKey, median, pickMatmul, timePairs } from './autotune.js';
+import { matmulCodes, matmulKey, median, pickMatmul, timePairs } from './autotune.js';
 import { DTYPES, float16Bits, float16Values } from './encoding.js';
-import { compileNode, generateNode } from './gpu.js';
-import { KERNELS } from './kernels/index.js';
-import { lower } from './lower.js';
-import { checkSizes, planBuffers } from './plan.js';
+import { compileNode } from './gpu.js';
+import { checkSizes } from './plan.js';
+import { checkGraph, prepareGraph } from './prepare.js';
 import { decodeF16, encodeChanges } from './transfer.js';
 
 const BYTES = 4; // every GPU storage type here (f32, i32, u32) is 4 bytes
@@ -28,14 +27,7 @@ const numelOf = (shape) => shape.reduce((a, b) => a * b, 1);
  * GPU, so a later load skips the timing (autotune.js `matmulKey`).
  */
 export async function loadGraph(device, ir, options = {}) {
-  if (ir.format !== 'wgdt-ir') throw new Error(`graph format ${JSON.stringify(ir.format)} is not "wgdt-ir"`);
-  if (![2, 3, 4].includes(ir.version)) { // 4: dropout (int32 hyper and state inputs, spec/ir.md)
-    throw new Error(`graph version ${ir.version} is not supported (this runtime reads versions 2, 3 and 4)`);
-  }
-  const missing = ir.ops.filter((op) => !(op in KERNELS));
-  if (missing.length) throw new Error(`unsupported ops: ${missing.join(', ')}`);
-  const { matmul = 'auto' } = options;
-  if (!MATMUL_SETTINGS.includes(matmul)) throw new Error(`matmul must be ${MATMUL_SETTINGS.map((m) => `"${m}"`).join(', ')}, not ${JSON.stringify(matmul)}`);
+  checkGraph(ir, options);
   return Runtime.create(device, ir, options);
 }
 
@@ -49,16 +41,11 @@ export class Runtime {
   constructor(device, ir, options = {}) {
     this.device = device;
     this.ir = ir;
-    this.nodes = lower(ir, options); // what actually runs (lower.js)
+    this.prepared = prepareGraph(ir, options); // the pure load step (prepare.js), shared with the iPhone app
+    this.nodes = this.prepared.nodes; // what actually runs (lower.js)
     this.matmul = options.matmul ?? 'auto';
     this.matmulCache = options.matmulCache ?? null;
-    this.metas = new Map();
-    for (const i of ir.inputs) this.metas.set(i.name, { dtype: i.dtype, shape: i.shape });
-    for (const n of ir.nodes) {
-      if (n.outs) for (const o of n.outs) { if (o) this.metas.set(o.name, { dtype: o.dtype, shape: o.shape }); }
-      else this.metas.set(n.name, n.out);
-    }
-    for (const n of this.nodes) if (!n.outs && !this.metas.has(n.name)) this.metas.set(n.name, n.out); // made by lower.js (split-K)
+    this.metas = new Map(Object.entries(this.prepared.metas)); // every value's { dtype, shape }, scratch values included
     this.params = ir.inputs.filter((i) => i.role === 'param');
     this.batchInputs = ir.inputs.filter((i) => i.role === 'batch');
     this.hyperInputs = ir.inputs.filter((i) => i.role === 'hyper');
@@ -126,14 +113,11 @@ export class Runtime {
     const bytesOf = (name) => Math.max(BYTES, numelOf(metaOf(name).shape) * BYTES);
     const create = (size) => { this.plannedBytes += size; return this.device.createBuffer({ size, usage }); };
     // inputs, graph outputs and empty values keep a buffer of their own; every other value takes a planned slot,
-    // except free views (lower.js), which run no kernel and use their source's buffer
-    const viewOf = new Map(this.nodes.filter((n) => n.view).map((n) => [n.name, n.args[0].ref]));
-    const parts = this.nodes.filter((n) => !n.view).flatMap((node) => generateNode(node, metaOf));
-    for (const p of parts) if (p.scratch) this.metas.set(p.out, p.scratch);
+    // except free views (lower.js), which run no kernel and use their source's buffer (prepare.js)
+    const viewOf = new Map(this.prepared.viewOf);
     checkSizes(this.metas, this.device.limits);
-    const pinned = new Set([...this.ir.inputs.map((i) => i.name), ...this.ir.outputs.map((o) => o.ref),
-      ...parts.filter((p) => p.numel === 0).map((p) => p.out)]);
-    const plan = planBuffers(parts.filter((p) => p.numel > 0), bytesOf, pinned, viewOf);
+    const pinned = new Set(this.prepared.pinned);
+    const plan = { slotBytes: this.prepared.plan.slotBytes, slotOf: new Map(this.prepared.plan.slotOf) };
     this.plannedBytes = 0; // GPU memory actually allocated; valueBytes is what one buffer per value would take
     this.valueBytes = [...pinned, ...plan.slotOf.keys()].reduce((a, name) => a + bytesOf(name), 0);
     const slots = plan.slotBytes.map(create);
