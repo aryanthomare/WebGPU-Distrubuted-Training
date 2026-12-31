@@ -1189,11 +1189,14 @@ The iPhone 18 Pro Max in its browser (WebKit's WebGPU; one job each, `{"graph": 
 |---|---|---|---|---|
 | `tiled`, browser | 0.61 | 0.67 | 0.69 | 0.55 |
 | `reg8`, browser | 1.23 | 1.49 | 1.55 | 1.38 |
-| `tiled`, native (app v1) | 1.32 | 1.49 | 1.46 | 1.37 |
+| `tiled`, native (app v4) | 1.27 | 1.47 | 1.46 | 1.37 |
+| `reg8`, native (app v4) | 1.37 | 1.73 | 1.73 | 1.60 |
+| matmul2d bf16 in, f32 out, native (app v4) | 8.52 | 11.26 | 8.85 | 4.97 |
 
-Unlike the M4 in Chrome, `tiled` runs at half its native speed in the phone's browser; `reg8` there matches native `tiled`. Native
-`reg8` on the phone (app v4) is not yet run. The phone's timer is coarse: the large shapes' times are whole or half milliseconds
-(about 4%).
+Unlike the M4 in Chrome, `tiled` runs at less than half its native speed in the phone's browser; `reg8`, the kernel the phone
+picks, loses 10-14%. So the browser itself costs little; the accelerators (16-bit inputs) are 3.6-7.6x the browser's `reg8`.
+f32 "relaxed" tensor ops were erratic on the phone (5.9 TFLOP/s on one shape, 2.1 on another). The phone's timer is coarse:
+the large shapes' browser times are whole or half milliseconds (about 4%).
 
 Mixed precision, emulated in PyTorch on the RTX 5080: Baby GPT trained centrally (batch 12, AdamW as in
 `configs/nanogpt-baby-lan.toml`) with every matmul's inputs rounded to f16 or bf16, forward and backward, sums and outputs in f32:
