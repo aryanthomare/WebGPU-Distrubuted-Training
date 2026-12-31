@@ -1169,6 +1169,20 @@ the units. "Relaxed" f32 was less accurate than f16 (6-8e-4) and slower.
 The same phone in Safari (our WebGPU runtime, `npm run bench`'s page, one job): Baby GPT b12 5.92 ms a step (the M4: 5.94),
 `reg8` chosen (6.1 against 9.4 ms for `tiled`), matmuls (mm + bmm) 71% of the step. `nanogpt-char` was not measured.
 
+Browser against native, the same kernels and shapes (2026-12-31): `matmulTiming` (device/tests/cases.js) times one matmul
+in the browser as a bench call job; the app (v2) runs Metal ports of `tiled` and `reg8`, sizes baked in as our WGSL bakes
+them. On the Mac M4, TFLOP/s in Chrome / native, for the four shapes above:
+
+| Kernel | 768x128x512 | 16384x384x1536 | 16384x1536x384 | 384x16384x1536 |
+|---|---|---|---|---|
+| `tiled` | 1.26 / 1.32 | 1.49 / 1.52 | 1.48 / 1.52 | 1.23 / 1.28 |
+| `reg8` | 1.37 / 1.41 | 1.77 / 1.80 | 1.75 / 1.80 | 1.57 / 1.61 |
+
+WebGPU costs 2-5% against native code on the M4, so the tensor-op gains are what leaving the browser buys. A `reg8` port with its
+accumulators in a looped array ran about 35% slower than Chrome's compile of the generated shader, so the port spells them out as
+the generator does. Not yet run on the iPhone (queue `{"graph": "mm", "device": "iphone", "call": {"fn": "matmulTiming",
+"args": [{"M": 768, "K": 128, "N": 512, "matmul": "reg8"}]}}` and so on, then the app).
+
 Mixed precision, emulated in PyTorch on the RTX 5080: Baby GPT trained centrally (batch 12, AdamW as in
 `configs/nanogpt-baby-lan.toml`) with every matmul's inputs rounded to f16 or bf16, forward and backward, sums and outputs in f32:
 
