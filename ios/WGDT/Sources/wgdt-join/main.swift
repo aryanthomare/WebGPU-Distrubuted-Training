@@ -1,11 +1,12 @@
-// wgdt-join <join url> [--float32] [--name <name>]: the app's device agent as a headless macOS client (M12), for
-// checking it on the Mac against a real host. Matmul inputs are bfloat16 unless --float32.
+// wgdt-join <join url> [--float32] [--name <name>] [--test]: the app's device agent as a headless macOS client (M12),
+// for checking it on the Mac against a real host. Matmul inputs are bfloat16 unless --float32. --test: Test mode instead,
+// jobs queued on the host for "device": "wgdt-ios" (TestJobs.swift).
 import Foundation
 import WGDTCore
 
 let args = Array(CommandLine.arguments.dropFirst())
 guard let joinText = args.first(where: { $0.hasPrefix("http") }), let joinURL = URL(string: joinText) else {
-  print("usage: wgdt-join <join url> [--float32] [--name <name>]")
+  print("usage: wgdt-join <join url> [--float32] [--name <name>] [--test]")
   exit(2)
 }
 let inputs: MatmulInputs = args.contains("--float32") ? .float32 : .bfloat16
@@ -17,6 +18,11 @@ let log: @Sendable (String) -> Void = { line in
 
 let host = HostConnection(joinURL: joinURL, pins: PinStore(), userAgent: "wgdt-ios/\(Hello.version)")
 let gpu = try GPU()
+if args.contains("--test") {
+  log("test mode: jobs queued on \(host.base) for \"device\": \"wgdt-ios\"")
+  await TestAgent(host: host, gpu: gpu, log: log).run()
+  exit(0)
+}
 let modules: ModuleSource
 do { modules = try await host.fetchModules() } catch {
   log("can't load the device code from \(host.base): \(error)")

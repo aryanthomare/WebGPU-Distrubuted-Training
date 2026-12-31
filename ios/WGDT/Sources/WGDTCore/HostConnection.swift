@@ -118,7 +118,7 @@ public struct HostError: Error, CustomStringConvertible {
 }
 
 /// The host's endpoints (spec/protocol.md): the WebSocket, GET /obj/<id>, POST /upload/<round>, and the device files.
-public final class HostConnection: @unchecked Sendable {
+public final class HostConnection: TestHost, @unchecked Sendable {
   public let base: URL
   let session: URLSession
   let delegate: PinningDelegate
@@ -179,25 +179,35 @@ public final class HostConnection: @unchecked Sendable {
     return id
   }
 
-  public func text(_ path: String) async throws -> String {
+  /// A file the host serves, by its path (fixtures/bench/x.json).
+  public func file(_ path: String) async throws -> Data {
     let (data, status) = try await load(request(path))
     guard status == 200 else { throw HostError(description: "GET /\(path): \(status)") }
-    return String(decoding: data, as: UTF8.self)
+    return data
   }
 
-  /// device/prepare.js and every module it imports, and the tensor-op shaders, from this host: the app runs the
-  /// host's version of them, so a change needs no reinstall.
+  /// The host's device code and shaders: the app runs the host's version of them, so a change needs no reinstall.
   public func fetchModules() async throws -> ModuleSource {
-    var files: [String: String] = [:], queue = ["prepare.js"]
-    while let path = queue.popLast() {
-      if files[path] != nil { continue }
-      let src = try await text("device/\(path)")
-      files[path] = src
-      queue += ModuleFlattener.imports(of: src, from: path)
-    }
-    files["../ios/shaders/matmul.metal"] = try await text("ios/shaders/matmul.metal")
-    return .files(files)
+    try await ModuleSource.fetch { String(decoding: try await file($0), as: UTF8.self) }
   }
+
+  /// Test mode's queue (host/coordinator/bench_queue.py): the next job for this user agent, nil when none is queued.
+  public func next() async throws -> JSONValue? {
+    let (data, status) = try await load(request("bench/next"))
+    if status == 204 { return nil }
+    guard status == 200 else { throw HostError(description: "GET /bench/next: \(status)") }
+    return try JSONDecoder().decode(JSONValue.self, from: data)
+  }
+
+  public func post(_ result: JSONValue) async throws {
+    var r = request("bench/result")
+    r.httpMethod = "POST"
+    r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    let (_, status) = try await load(r, body: Data(result.jsonText.utf8))
+    guard status == 200 else { throw HostError(description: "POST /bench/result: \(status)") }
+  }
+
+  public func modules() async throws -> ModuleSource { try await fetchModules() }
 
   public func connect() async throws -> Transport {
     var c = URLComponents(url: base.appendingPathComponent("ws"), resolvingAgainstBaseURL: false)!

@@ -29,7 +29,7 @@ func compareTensors(_ got: Tensor, _ want: Tensor, _ label: String) -> (Double, 
   return nil
 }
 
-private let probeOf = ["spiral_mlp": "spiral_probe", "mnist_mlp": "mnist_probe"]
+let probeOf = ["spiral_mlp": "spiral_probe", "mnist_mlp": "mnist_probe"]
 
 /// Every node of fixtures/ir/<name>/graph.json on the GPU, on M3's recorded probe step (fixtures/kernels/<probe>/env.wgts),
 /// each output compared with M3's, as device/tests/cases.js runRealNodes does. Returns the node count and the mismatches.

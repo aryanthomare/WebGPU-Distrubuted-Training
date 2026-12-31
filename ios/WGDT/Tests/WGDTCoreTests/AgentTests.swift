@@ -199,7 +199,7 @@ func tick() async throws { try await Task.sleep(for: .milliseconds(20)) }
   #expect(s.sent.get[0]["matmul"] == ["kernel": "reg8", "tiled_ms": 44, "reg8_ms": 34, "remembered": false])
   let r = setup(Opts(matmulChoice: MatmulChoice(kernel: "tiled", remembered: true)))
   await r.agent.handle(probe(r, 1))
-  #expect(r.sent.get[0]["matmul"] == ["kernel": "tiled", "tiled_ms": nil, "reg8_ms": nil, "remembered": true])
+  #expect(r.sent.get[0]["matmul"] == ["kernel": "tiled", "tiled_ms": .null, "reg8_ms": .null, "remembered": true])
 }
 
 @Test func graphIsFetchedAndLoadedOnce() async throws {

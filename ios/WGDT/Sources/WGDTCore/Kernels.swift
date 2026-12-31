@@ -6,6 +6,20 @@ import JavaScriptCore
 public enum ModuleSource: Sendable {
   case directory(URL)
   case files([String: String])
+
+  /// prepare.js and every module it imports, and the tensor-op shaders, each read with `get` (a path the host serves:
+  /// device/<module>, ios/shaders/matmul.metal).
+  public static func fetch(_ get: (String) async throws -> String) async throws -> ModuleSource {
+    var files: [String: String] = [:], queue = ["prepare.js"]
+    while let path = queue.popLast() {
+      if files[path] != nil { continue }
+      let src = try await get("device/\(path)")
+      files[path] = src
+      queue += ModuleFlattener.imports(of: src, from: path)
+    }
+    files["../ios/shaders/matmul.metal"] = try await get("ios/shaders/matmul.metal")
+    return .files(files)
+  }
 }
 
 public struct JSError: Error, CustomStringConvertible {
@@ -28,12 +42,12 @@ public enum JSONValue: Decodable, Equatable, Sendable {
 }
 
 extension JSONValue: Encodable, ExpressibleByStringLiteral, ExpressibleByIntegerLiteral, ExpressibleByFloatLiteral,
-  ExpressibleByBooleanLiteral, ExpressibleByNilLiteral, ExpressibleByArrayLiteral, ExpressibleByDictionaryLiteral {
+  ExpressibleByBooleanLiteral, ExpressibleByArrayLiteral, ExpressibleByDictionaryLiteral {
   public init(stringLiteral v: String) { self = .string(v) }
   public init(integerLiteral v: Int) { self = .number(Double(v)) }
   public init(floatLiteral v: Double) { self = .number(v) }
   public init(booleanLiteral v: Bool) { self = .bool(v) }
-  public init(nilLiteral: ()) { self = .null }
+  // no nil literal: `empty ? nil : value` would then mean .null, not "no value"
   public init(arrayLiteral e: JSONValue...) { self = .array(e) }
   public init(dictionaryLiteral e: (String, JSONValue)...) { self = .object(Dictionary(e, uniquingKeysWith: { _, b in b })) }
   public func encode(to encoder: Encoder) throws {
@@ -125,9 +139,10 @@ public final class JSKernels: @unchecked Sendable {
         return text
       }
     }
-    context = JSContext()!
+    // pools here and in run: without them a finished engine (1.6 MB) lives until its task next suspends
+    context = autoreleasepool { JSContext()! }
     // prepare.js reaches no browser API; performance.now stands in for any timing a future file adds
-    context.evaluateScript("globalThis.performance = { now: () => Date.now() };")
+    _ = autoreleasepool { context.evaluateScript("globalThis.performance = { now: () => Date.now() };") }
     try run(script)
   }
 
@@ -180,12 +195,14 @@ public final class JSKernels: @unchecked Sendable {
 
   @discardableResult
   private func run(_ script: String) throws -> JSValue {
-    context.exception = nil
-    let value = context.evaluateScript(script)
-    if let e = context.exception {
-      throw JSError(message: e.objectForKeyedSubscript("message")?.toString().flatMap { $0 == "undefined" ? nil : $0 } ?? e.toString())
+    try autoreleasepool {
+      context.exception = nil
+      let value = context.evaluateScript(script)
+      if let e = context.exception {
+        throw JSError(message: e.objectForKeyedSubscript("message")?.toString().flatMap { $0 == "undefined" ? nil : $0 } ?? e.toString())
+      }
+      return value!
     }
-    return value!
   }
 }
 

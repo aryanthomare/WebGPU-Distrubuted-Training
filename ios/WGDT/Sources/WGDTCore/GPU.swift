@@ -57,18 +57,39 @@ public final class GPU: @unchecked Sendable { // Metal devices and queues are th
   }
 
   /// Run the dispatches in order in one command buffer and wait; a GPU error throws.
-  public func run(_ dispatches: [Dispatch]) throws {
+  public func run(_ dispatches: [Dispatch]) throws { _ = try submit(dispatches, reps: 1) }
+
+  /// GPU ms per run of `dispatches`, run `reps` times in one command buffer.
+  public func time(_ dispatches: [Dispatch], reps: Int) throws -> Double {
+    let cb = try submit(dispatches, reps: reps)
+    return (cb.gpuEndTime - cb.gpuStartTime) * 1000 / Double(reps)
+  }
+
+  /// GPU ms per run of `dispatches`, repeated until a command buffer takes about `target` ms or holds `limit` dispatches.
+  public func time(_ dispatches: [Dispatch], target: Double, limit: Int) throws -> Double {
+    var reps = 1, ms = try time(dispatches, reps: 1)
+    while ms * Double(reps) < target && 2 * reps * dispatches.count <= limit {
+      reps *= 2
+      ms = try time(dispatches, reps: reps)
+    }
+    return ms
+  }
+
+  private func submit(_ dispatches: [Dispatch], reps: Int) throws -> MTLCommandBuffer {
     guard let cb = queue.makeCommandBuffer(), let enc = cb.makeComputeCommandEncoder() else { throw GPUError(message: "no command buffer") }
-    for d in dispatches {
-      enc.setComputePipelineState(d.pipeline)
-      for (i, b) in d.buffers.enumerated() { enc.setBuffer(b, offset: 0, index: i) }
-      enc.setBuffer(d.sizes, offset: 0, index: d.buffers.count)
-      for (i, bytes) in d.threadgroup.enumerated() { enc.setThreadgroupMemoryLength(bytes, index: i) }
-      enc.dispatchThreadgroups(d.grid, threadsPerThreadgroup: d.group)
+    for _ in 0..<reps {
+      for d in dispatches {
+        enc.setComputePipelineState(d.pipeline)
+        for (i, b) in d.buffers.enumerated() { enc.setBuffer(b, offset: 0, index: i) }
+        enc.setBuffer(d.sizes, offset: 0, index: d.buffers.count)
+        for (i, bytes) in d.threadgroup.enumerated() { enc.setThreadgroupMemoryLength(bytes, index: i) }
+        enc.dispatchThreadgroups(d.grid, threadsPerThreadgroup: d.group)
+      }
     }
     enc.endEncoding()
     cb.commit()
     cb.waitUntilCompleted()
     if let e = cb.error { throw GPUError(message: "\(dispatches.last.map { "\($0.label) (\($0.op))" } ?? ""): \(e.localizedDescription)") }
+    return cb
   }
 }
