@@ -131,6 +131,11 @@ public final class JSKernels {
     return try JSONDecoder().decode(GeneratedNodes.self, from: Data(json.utf8))
   }
 
+  /// A function of one of the device modules, called with a JSON array of arguments; its result as JSON.
+  func call(_ module: String, _ fn: String, _ argsJSON: String) throws -> String {
+    try run("JSON.stringify(__modules['\(module)'].\(fn)(...\(argsJSON)))").toString()
+  }
+
   @discardableResult
   private func run(_ script: String) throws -> JSValue {
     context.exception = nil

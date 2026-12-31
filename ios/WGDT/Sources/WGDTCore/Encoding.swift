@@ -101,6 +101,38 @@ public enum TensorSet {
     return out
   }
 
+  /// host/transfer.py f16_bits for one float32 value given as its bits, scaled by 2^s: round to nearest, ties to
+  /// even; 0x7C00 above float16's range (device/transfer.js f16Bits).
+  static func f16Bits(_ u: UInt32, _ s: Int) -> UInt16 {
+    let sign = (u >> 16) & 0x8000, ef = (u >> 23) & 0xff
+    var m = u & 0x7fffff
+    if ef != 0 { m |= 0x800000 }
+    if m == 0 { return UInt16(sign) }
+    let e = Int(max(ef, 1)) - 150 + s
+    let q = max((31 - m.leadingZeroBitCount) + e - 10, -24), shift = q - e
+    var r: UInt32 = 0
+    if shift <= 0 { r = m << UInt32(-shift) } else if shift < 25 {
+      let kept = m >> UInt32(shift), rem = m & ((1 << UInt32(shift)) - 1), half: UInt32 = 1 << UInt32(shift - 1)
+      r = kept + (rem > half || (rem == half && kept & 1 == 1) ? 1 : 0)
+    }
+    return UInt16(sign | min(UInt32(q + 24) * 1024 + r, 0x7c00))
+  }
+
+  /// A change as a float16 upload (device/transfer.js encodeChanges): scaled by 2^s so its largest |value| is in
+  /// [2^14, 2^15) (s = 0 when all zero), as 2 byte planes. nil when a value is NaN or infinite, or would be once scaled back.
+  public static func float16Change(_ change: [Float], shape: [Int]) -> Tensor? {
+    let bits = change.map(\.bitPattern)
+    let top = bits.map { $0 & 0x7fffffff }.max() ?? 0
+    if top >= 0x7f800000 { return nil }
+    var s = 0
+    if top != 0 { s = 14 - ((top >> 23) != 0 ? Int(top >> 23) - 127 : (31 - top.leadingZeroBitCount) - 149) }
+    let half = bits.map { f16Bits($0, s) }
+    // only a maximum in float32's top binade (s = -113) can round up to 2^15 and decode to 2^128
+    if s <= -113 && half.contains(where: { ($0 >> 8) & 0x7f >= 0x78 }) { return nil }
+    let planes = Data(half.map { UInt8($0 & 0xff) } + half.map { UInt8($0 >> 8) })
+    return Tensor(dtype: "float32", shape: shape, data: planes, wire: "float16", scaleExp: s, shuffled: true)
+  }
+
   /// Undo the byte shuffle: 4 planes of n bytes back to n little-endian 4-byte values.
   static func unshuffle(_ planes: Data) -> Data {
     let p = [UInt8](planes), n = p.count / 4
