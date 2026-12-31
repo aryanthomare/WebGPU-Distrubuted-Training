@@ -63,6 +63,19 @@ export function groupSteps(steps, updates) {
 }
 
 /**
+ * A step's kernels by node: a node's parts (scratch labels `<node>#...`, then the node) build on each other, so they only
+ * run together. Repeated alone, index_put's linking kernel makes lists that never end, and the GPU hangs.
+ */
+export function nodeSteps(steps) {
+  const nodes = new Map();
+  for (const s of steps) {
+    const node = s.label.split('#')[0];
+    nodes.set(node, [...(nodes.get(node) ?? []), s]);
+  }
+  return [...nodes.values()];
+}
+
+/**
  * GPU time per step of each group's kernels, each group timed alone in one submit (in step order, on whatever the
  * buffers hold: speed doesn't depend on the values), as a slope (autotune.js), so a 1 ms timer still resolves it.
  * @returns [{ op, n, ms }], largest first
@@ -136,20 +149,24 @@ export async function bench({ graph, steps = 4, perKernel = true, byOp = true, t
     const ops = byOp ? await timeByOp(device, rt) : [];
     const top = [];
     if (perKernel) {
-      const time = async (s, reps) => {
+      const time = async (parts, reps) => {
         const enc = device.createCommandEncoder(), pass = enc.beginComputePass();
-        pass.setPipeline(s.pipeline);
-        pass.setBindGroup(0, s.bindGroup);
-        for (let k = 0; k < reps; k++) pass.dispatchWorkgroups(...s.workgroups);
+        for (let k = 0; k < reps; k++) {
+          for (const s of parts) {
+            pass.setPipeline(s.pipeline);
+            pass.setBindGroup(0, s.bindGroup);
+            pass.dispatchWorkgroups(...s.workgroups);
+          }
+        }
         pass.end();
         const t = performance.now();
         device.queue.submit([enc.finish()]);
         await device.queue.onSubmittedWorkDone();
         return (performance.now() - t) / reps;
       };
-      for (const s of rt.steps) {
-        const once = await time(s, 1);
-        top.push({ label: s.label, op: s.op, ms: once < 50 ? await time(s, 20) : once });
+      for (const parts of nodeSteps(rt.steps)) {
+        const once = await time(parts, 1), { label, op } = parts.at(-1);
+        top.push({ label, op, ms: once < 50 ? await time(parts, 20) : once });
       }
       top.sort((a, b) => b.ms - a.ms);
     }
