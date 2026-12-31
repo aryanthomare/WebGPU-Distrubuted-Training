@@ -7,6 +7,8 @@ public enum ShaderSource {
     switch source {
     case .directory(let device):
       try String(contentsOf: device.deletingLastPathComponent().appendingPathComponent("ios/shaders/matmul.metal"), encoding: .utf8)
+    case .files(let files):
+      try files["../ios/shaders/matmul.metal"] ?? { throw JSError(message: "ios/shaders/matmul.metal: not fetched from the host") }()
     }
   }
 }

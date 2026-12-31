@@ -57,7 +57,8 @@ func stepsPerSubmit(_ kernelsPerStep: Int) -> Int { min(64, max(1, 8192 / max(1,
 /// device/runtime.js in Swift: a whole training graph on the GPU, weights kept there between chunks. Its doc
 /// comments are the contract; differences: weights are written straight into shared memory, float16 sets are decoded
 /// and changes encoded on the CPU (same bits as host/transfer.py), and the step kernels are Metal from naga.
-public final class Runtime {
+/// Used by one task at a time (the agent handles messages in order).
+public final class Runtime: @unchecked Sendable {
   let gpu: GPU
   let header: IRHeader
   let prepared: PreparedGraph

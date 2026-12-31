@@ -18,7 +18,7 @@ public struct Dispatch {
   public var threadgroup: [Int] = [] // MSLKernel.threadgroup
 }
 
-public final class GPU {
+public final class GPU: @unchecked Sendable { // Metal devices and queues are thread-safe
   public let device: MTLDevice
   public let queue: MTLCommandQueue
 

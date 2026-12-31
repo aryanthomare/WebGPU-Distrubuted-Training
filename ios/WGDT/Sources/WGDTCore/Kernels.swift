@@ -1,9 +1,11 @@
 import Foundation
 import JavaScriptCore
 
-/// Where the device JavaScript comes from: the repo's device/ folder (tests, the Mac client).
-public enum ModuleSource {
+/// Where the device JavaScript comes from: the repo's device/ folder (tests), or files fetched from the host
+/// (HostConnection.fetchModules), keyed by their path from device/ ("../ios/shaders/matmul.metal" for the shaders).
+public enum ModuleSource: Sendable {
   case directory(URL)
+  case files([String: String])
 }
 
 public struct JSError: Error, CustomStringConvertible {
@@ -25,7 +27,34 @@ public enum JSONValue: Decodable, Equatable, Sendable {
   }
 }
 
+extension JSONValue: Encodable, ExpressibleByStringLiteral, ExpressibleByIntegerLiteral, ExpressibleByFloatLiteral,
+  ExpressibleByBooleanLiteral, ExpressibleByNilLiteral, ExpressibleByArrayLiteral, ExpressibleByDictionaryLiteral {
+  public init(stringLiteral v: String) { self = .string(v) }
+  public init(integerLiteral v: Int) { self = .number(Double(v)) }
+  public init(floatLiteral v: Double) { self = .number(v) }
+  public init(booleanLiteral v: Bool) { self = .bool(v) }
+  public init(nilLiteral: ()) { self = .null }
+  public init(arrayLiteral e: JSONValue...) { self = .array(e) }
+  public init(dictionaryLiteral e: (String, JSONValue)...) { self = .object(Dictionary(e, uniquingKeysWith: { _, b in b })) }
+  public func encode(to encoder: Encoder) throws {
+    var c = encoder.singleValueContainer()
+    switch self {
+    case .null: try c.encodeNil()
+    case .bool(let b): try c.encode(b)
+    case .number(let n) where !n.isFinite: try c.encodeNil() // as JSON.stringify writes NaN and Infinity
+    case .number(let n): if let i = Int(exactly: n) { try c.encode(i) } else { try c.encode(n) }
+    case .string(let s): try c.encode(s)
+    case .array(let a): try c.encode(a)
+    case .object(let o): try c.encode(o)
+    }
+  }
+  /// The value as one line of JSON (a WebSocket message).
+  public var jsonText: String { String(decoding: (try? JSONEncoder().encode(self)) ?? Data("null".utf8), as: UTF8.self) }
+}
+
 extension JSONValue {
+  public var double: Double? { if case .number(let n) = self { n } else { nil } }
+  public var array: [JSONValue]? { if case .array(let a) = self { a } else { nil } }
   public subscript(key: String) -> JSONValue? { if case .object(let o) = self { o[key] } else { nil } }
   public subscript(index: Int) -> JSONValue? { if case .array(let a) = self, a.indices.contains(index) { a[index] } else { nil } }
   public var string: String? { if case .string(let s) = self { s } else { nil } }
@@ -83,13 +112,18 @@ public struct GeneratedNodes: Decodable, Sendable {
 }
 
 /// The browser's load-time JavaScript (device/prepare.js and what it imports), run in JavaScriptCore.
-public final class JSKernels {
+/// Used by one task at a time (the agent's messages are handled in order).
+public final class JSKernels: @unchecked Sendable {
   private let context: JSContext
 
   public init(source: ModuleSource) throws {
-    guard case .directory(let root) = source else { fatalError("unreachable") }
     let script = try ModuleFlattener.flatten(entry: "prepare.js") { path in
-      try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
+      switch source {
+      case .directory(let root): return try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
+      case .files(let files):
+        guard let text = files[path] else { throw JSError(message: "\(path): not fetched from the host") }
+        return text
+      }
     }
     context = JSContext()!
     // prepare.js reaches no browser API; performance.now stands in for any timing a future file adds
@@ -164,6 +198,12 @@ enum ModuleFlattener {
   private static let exportPattern = try! NSRegularExpression(
     pattern: #"^export\s+((?:async\s+)?function\*?|const|let|class)\s+([A-Za-z_$][\w$]*)"#, options: [.anchorsMatchLines])
   private static let leftover = try! NSRegularExpression(pattern: #"^(import|export)\b"#, options: [.anchorsMatchLines])
+
+  /// The device-folder paths a module imports.
+  static func imports(of src: String, from path: String) -> [String] {
+    let ns = src as NSString
+    return importPattern.matches(in: src, range: NSRange(location: 0, length: ns.length)).map { resolve(ns.substring(with: $0.range(at: 2)), from: path) }
+  }
 
   static func flatten(entry: String, read: (String) throws -> String) throws -> String {
     var done = Set<String>(), out = ["var __modules = {};"]
