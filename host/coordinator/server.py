@@ -22,6 +22,7 @@ mimetypes.add_type("text/javascript", ".js")  # Windows can map .js to text/plai
 
 DEVICE_DIR = Path(__file__).resolve().parents[2] / "device"
 DASHBOARD_DIR = Path(__file__).resolve().parents[2] / "dashboard"
+IOS_SHADERS_DIR = Path(__file__).resolve().parents[2] / "ios" / "shaders"  # the iPhone app compiles these (M12)
 # benchmark graphs (python -m scripts.make_bench), for device/bench/index.html on devices that can't run npm
 BENCH_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "bench"
 DEVICE_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
@@ -86,6 +87,7 @@ class Server:
         app.router.add_get("/dashboard/view.json", self._view)  # before the /dashboard/ static route
         app.router.add_static("/device/", DEVICE_DIR)
         app.router.add_static("/dashboard/", DASHBOARD_DIR)
+        app.router.add_static("/ios/shaders/", IOS_SHADERS_DIR)
         BENCH_DIR.mkdir(parents=True, exist_ok=True)  # git-ignored; aiohttp needs the folder to exist
         app.router.add_static("/fixtures/bench/", BENCH_DIR)
         for sub in ("ir", "kernels", "transfer"):  # M3 fixtures and the float16 transfer ones, for the checks a bench job runs on a phone (job-worker.js)

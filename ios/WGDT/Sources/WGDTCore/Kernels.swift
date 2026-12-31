@@ -1,7 +1,7 @@
 import Foundation
 import JavaScriptCore
 
-/// Where the device JavaScript comes from: a folder holding device/ (tests, the Mac client).
+/// Where the device JavaScript comes from: the repo's device/ folder (tests, the Mac client).
 public enum ModuleSource {
   case directory(URL)
 }
@@ -23,6 +23,14 @@ public enum JSONValue: Decodable, Equatable, Sendable {
     else if let a = try? c.decode([JSONValue].self) { self = .array(a) }
     else { self = .object(try c.decode([String: JSONValue].self)) }
   }
+}
+
+extension JSONValue {
+  public subscript(key: String) -> JSONValue? { if case .object(let o) = self { o[key] } else { nil } }
+  public subscript(index: Int) -> JSONValue? { if case .array(let a) = self, a.indices.contains(index) { a[index] } else { nil } }
+  public var string: String? { if case .string(let s) = self { s } else { nil } }
+  public var bool: Bool? { if case .bool(let b) = self { b } else { nil } }
+  public var int: Int? { if case .number(let n) = self { Int(exactly: n) } else { nil } }
 }
 
 /// A JSON array of two values of different types, as prepareGraph writes a Map's entries.

@@ -11,11 +11,15 @@ public struct RuntimeOptions: Sendable {
   /// Bytes of buffers a graph may plan; nil: what this device allows (MTLDevice.recommendedMaxWorkingSetSize, and on
   /// iOS what the app may still allocate). Tests set it small.
   public var memoryBudget: Int?
-  public init(matmul: String = "auto", matmulInputs: MatmulInputs = .float32, cacheDir: URL? = nil, memoryBudget: Int? = nil) {
+  /// ios/shaders/matmul.metal (ShaderSource): what bfloat16 matmuls compile from.
+  public var tensorShaders: String?
+  public init(matmul: String = "auto", matmulInputs: MatmulInputs = .float32, cacheDir: URL? = nil, memoryBudget: Int? = nil,
+              tensorShaders: String? = nil) {
     self.matmul = matmul
     self.matmulInputs = matmulInputs
     self.cacheDir = cacheDir
     self.memoryBudget = memoryBudget
+    self.tensorShaders = tensorShaders
   }
 }
 
@@ -67,8 +71,17 @@ public final class Runtime {
   var steps: [Dispatch] = []
   public private(set) var matmulChoice: MatmulChoice?
   public private(set) var plannedBytes = 0
+  /// What the matmuls actually run with: bfloat16 asked for falls back to float32 when the tensor ops don't compile
+  /// here (`tensorOpsError` says why); the agent's hello reports this value.
+  public private(set) var matmulInputs: MatmulInputs = .float32
+  public private(set) var tensorOpsError: String?
+  /// How many matmul parts run on tensor ops.
+  public private(set) var tensorMatmuls = 0
   /// The params' state_dict names in graph order (readWeights / readChanges keep this order for the wire).
   public var paramNames: [String] { params.map { $0.state_dict! } }
+
+  /// The ops whose parts run on tensor ops with bfloat16 inputs, and where their two matrix operands start.
+  static let tensorArgs = ["aten.mm.default": 0, "aten.addmm.default": 1, "aten.bmm.default": 0]
 
   public static func load(ir: Data, kernels: JSKernels, gpu: GPU, options: RuntimeOptions) async throws -> Runtime {
     let header: IRHeader
@@ -145,9 +158,54 @@ public final class Runtime {
       key = MatmulCache.key(device: device, codes: codes)
       remembered = MatmulCache.get(dir, key!)
     }
+    // bfloat16: every mm / addmm / bmm part (split-K partials too) on tensor ops, through two shared scratch buffers
+    var tensor: TensorMatmul? = nil, scratch: (MTLBuffer, MTLBuffer)? = nil
+    let nodeOf = Dictionary(prepared.nodes.compactMap { n in n["name"]?.string.map { ($0, n) } }, uniquingKeysWith: { a, _ in a })
+    if options.matmulInputs == .bfloat16 {
+      do {
+        guard let source = options.tensorShaders else { throw GPUError(message: "no tensor-op shaders") }
+        tensor = try TensorMatmul(gpu: gpu, source: source)
+        matmulInputs = .bfloat16
+      } catch { tensorOpsError = "\(error)" }
+    }
+    /// (B, M, K, N, S) of a matmul part, and its operands as (ref, transposed), bias first for addmm.
+    let shapeOf = { (part: PreparedGraph.Part) throws -> (B: Int, M: Int, K: Int, N: Int, S: Int, args: [(String, Bool)]) in
+      guard let node = nodeOf[part.node], let first = Runtime.tensorArgs[part.op] else { throw RuntimeError.invalid("node \(part.node): not a matmul") }
+      let args = try (first..<(first + 2)).map { i -> (String, Bool) in
+        guard let ref = node["args"]?[i]?["ref"]?.string else { throw RuntimeError.invalid("node \(part.node): operand \(i) is not a value") }
+        return (ref, node["args"]?[i]?["t"]?.bool ?? false)
+      }
+      let S = node["split"]?.int ?? 1
+      let out = self.prepared.metas[part.out]!.shape.dropFirst(S > 1 ? 1 : 0)
+      let (B, M, N) = out.count == 3 ? (out[out.startIndex], out[out.startIndex + 1], out[out.startIndex + 2]) : (1, out.first!, out.last!)
+      let a = self.prepared.metas[args[0].0]!.shape
+      let K = args[0].1 ? a[a.count - 2] : a[a.count - 1]
+      let bias = first == 1 ? [(node["args"]?[0]?["ref"]?.string ?? "", false)] : []
+      return (B, M, K, N, S, bias + args)
+    }
+    if tensor != nil {
+      let shapes = try prepared.parts.filter { Runtime.tensorArgs[$0.op] != nil && $0.numel > 0 }.map(shapeOf)
+      do {
+        scratch = (try gpu.buffer(bytes: shapes.map { $0.B * $0.M * $0.K * 2 }.max() ?? 4),
+                   try gpu.buffer(bytes: shapes.map { $0.B * $0.K * $0.N * 2 }.max() ?? 4))
+      } catch { throw RuntimeError.outOfMemory("GPU out-of-memory error: \(error)") }
+      plannedBytes += scratch!.0.length + scratch!.1.length
+      tensorMatmuls = shapes.count
+    }
     var cache: [String: (MSLKernel, MTLComputePipelineState)] = [:]
     let compile = { (parts: [PreparedGraph.Part]) throws -> [Dispatch] in
-      try parts.filter { $0.numel > 0 }.map { part in
+      try parts.filter { $0.numel > 0 }.flatMap { part -> [Dispatch] in
+        if let tensor, let scratch, Runtime.tensorArgs[part.op] != nil {
+          let s = try shapeOf(part), buf = { (r: String) throws -> MTLBuffer in
+            guard let b = self.buffers[r] else { throw RuntimeError.invalid("node \(part.node): no buffer for \(r)") }
+            return b
+          }
+          let (a, b) = (s.args[s.args.count - 2], s.args[s.args.count - 1]), bias = s.args.count == 3 ? s.args[0].0 : nil
+          return try tensor.dispatches(a: buf(a.0), ta: a.1, b: buf(b.0), tb: b.1, bias: bias.map(buf),
+                                       biasShape: bias.map { self.prepared.metas[$0]!.shape } ?? [], out: buf(part.out),
+                                       B: s.B, M: s.M, K: s.K, N: s.N, split: s.S, scratchA: scratch.0, scratchB: scratch.1,
+                                       label: part.out, op: part.op)
+        }
         let bound = try (part.refs + [part.out]).map { r in
           guard let b = self.buffers[r] else { throw RuntimeError.invalid("node \(part.node): no buffer for \(r)") }
           return b
@@ -161,9 +219,9 @@ public final class Runtime {
           cache[part.code] = (kernel, pipeline)
         }
         let w = part.workgroups + [1, 1]
-        return Dispatch(pipeline: pipeline, buffers: bound, sizes: try self.gpu.sizes(kernel, bound),
+        return [Dispatch(pipeline: pipeline, buffers: bound, sizes: try self.gpu.sizes(kernel, bound),
                         grid: MTLSize(width: w[0], height: w[1], depth: w[2]), group: kernel.workgroup, label: part.out, op: part.op,
-                        threadgroup: kernel.threadgroup)
+                        threadgroup: kernel.threadgroup)]
       }
     }
     /// The parts with each matmul node's reg8 parts in place of its tiled ones.

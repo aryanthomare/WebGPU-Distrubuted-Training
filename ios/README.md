@@ -8,4 +8,5 @@ It builds on the Mac only; this repo's Windows PC writes the code and syncs it o
   `rustup target add aarch64-apple-ios aarch64-apple-darwin`) writes `naga/lib/WgdtNaga.xcframework`.
 - `WGDT/`: the Swift package (`WGDTCore`): runtime, agent, encoding and Test mode, for iOS and macOS.
 
-From the PC: `bash ios/sync-to-mac.sh`, then `ssh mac 'cd ~/wgdt-ios/ios/WGDT && swift test'`.
+From the PC: `bash ios/sync-to-mac.sh`, then `ssh mac 'cd ~/wgdt-ios/ios/WGDT && swift test --no-parallel'` (the tests share one GPU: run in
+parallel, long training command buffers starve the node checks until the driver resets the GPU and discards them).

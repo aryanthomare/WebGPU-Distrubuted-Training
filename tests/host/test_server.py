@@ -603,3 +603,17 @@ def test_bad_gzip_uploads_are_refused(tmp_path):  # Review Focus 4: a plain chan
     ev = events(s)
     assert [e["status"] for e in ev if e["event"] == "upload_rejected"] == [413, 422, 422]
     assert s.rounds == 3 and sum(e["event"] == "result" for e in ev) == 6
+
+
+def test_ios_shaders_are_served(tmp_path):
+    """The iPhone app compiles its tensor-op matmuls from the host's copy (spec: M12), so a change needs no reinstall."""
+    async def main():
+        c, server, base = await start(CFG, tmp_path)
+        async with aiohttp.ClientSession() as http:
+            async with http.get(base + "ios/shaders/matmul.metal") as r:
+                got = r.status, await r.text()
+        await server.close()
+        return got
+
+    status, text = asyncio.run(main())
+    assert status == 200 and "matmul2d" in text
