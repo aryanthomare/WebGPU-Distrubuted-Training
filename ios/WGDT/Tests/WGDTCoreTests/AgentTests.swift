@@ -478,7 +478,7 @@ func tick() async throws { try await Task.sleep(for: .milliseconds(20)) }
   #expect((h["machine"]?["cores"]?.int ?? 0) > 0 && (h["machine"]?["memory_gb"]?.int ?? 0) > 0)
   #expect(h["cache_bytes"] == .number(Double(1 << 30)) && h["matmul_inputs"] == "bfloat16" && h["refusal"] == .null)
   #expect(Hello.cacheBytes() == Int(ProcessInfo.processInfo.physicalMemory / 8))
-  let defaults = UserDefaults(suiteName: "wgdt-test-\(UUID())")!
+  let defaults = MemoryDefaults()
   let id = Hello.deviceId(defaults)
   #expect(id.count >= 16 && Hello.deviceId(defaults) == id)
 }
