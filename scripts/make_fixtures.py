@@ -2,8 +2,11 @@
 are tested against.
 
 Run from the repo root: python -m scripts.make_fixtures
+With --matmul-inputs bfloat16: fixtures/ir/spiral_mlp_bf16/ and gpt_tiny_adamw_bf16/ only, M3's results for a device that
+rounds matmul inputs to bfloat16 (spec/protocol.md, hello.matmul_inputs), from the same graph and inputs.
 """
 import json
+import sys
 from pathlib import Path
 
 import torch
@@ -35,17 +38,18 @@ TOKEN_FIXTURES = {"gpt_tiny": (lambda: gpt(**TINY_GPT), None, 0.1), "gpt_tiny_ad
 DROPOUT_SEED = -123456789  # negative: the device must use its int32 bits as an unsigned word (spec/ir.md)
 
 
-def make_spiral_fixtures(out_dir: Path) -> None:
+def make_spiral_fixtures(out_dir: Path, matmul_inputs: str = "float32") -> None:
     torch.set_num_threads(1)  # fewer sources of run-to-run float differences in the computed results
     out_dir.mkdir(parents=True, exist_ok=True)
     x, y = make_spiral()
     res = export(spiral_mlp(seed=0), spiral_loss, x[:8], y[:8])
     probe = {"x": x[:8], "y": y[:8]}
     chunk = {"x": x[8:48], "y": y[8:48]}
-    after_probe, probe_losses = run_chunk(res.ir, res.weights, probe, {"lr": LR})
-    after_chunk, chunk_losses = run_chunk(res.ir, after_probe, chunk, {"lr": LR})
+    m = {"matmul_inputs": matmul_inputs}
+    after_probe, probe_losses = run_chunk(res.ir, res.weights, probe, {"lr": LR}, **m)
+    after_chunk, chunk_losses = run_chunk(res.ir, after_probe, chunk, {"lr": LR}, **m)
     epoch = {"x": x[:896], "y": y[:896]}  # 112 steps of B=8 (900 is not a multiple of 8)
-    after_epoch, epoch_losses = run_chunk(res.ir, res.weights, epoch, {"lr": LR})
+    after_epoch, epoch_losses = run_chunk(res.ir, res.weights, epoch, {"lr": LR}, **m)
 
     files = {
         "graph.json": (json.dumps(res.ir, indent=1, allow_nan=False) + "\n").encode(),
@@ -107,7 +111,8 @@ LAYER_FIXTURES = {"ops_zoo": (ops_zoo, None, 0.1, _rows(16)), "image_zoo": (imag
                   **{f"ops_{f}": (lambda f=f: family_model(f), None, 0.01, _rows(16)) for f in GPU_FAMILIES}}
 
 
-def make_token_fixtures(out_dir: Path, model_fn, optimizer: dict | None, lr: float, batch: int = 4, data=_tokens, loss=lm_loss) -> None:
+def make_token_fixtures(out_dir: Path, model_fn, optimizer: dict | None, lr: float, batch: int = 4, data=_tokens, loss=lm_loss,
+                        matmul_inputs: str = "float32") -> None:
     """A model on seeded random data (`data(generator, rows)`; tokens for a transformer by default): a one-batch probe, then a five-batch chunk in the same round (optimizer
     state carries from the probe into the chunk). Model buffers the graph reads go in consts.wgts."""
     torch.set_num_threads(1)
@@ -119,8 +124,10 @@ def make_token_fixtures(out_dir: Path, model_fn, optimizer: dict | None, lr: flo
     probe, chunk, state = {"x": x[:b], "y": y[:b]}, {"x": x[b:], "y": y[b:]}, {}
     seeded = any(i["role"] == "hyper" and i["hyper_name"] == "seed" for i in res.ir["inputs"])
     hyper = {"lr": lr, **({"seed": DROPOUT_SEED} if seeded else {})}
-    after_probe, probe_losses = run_chunk(res.ir, {**res.weights, **res.consts}, probe, hyper, state=state)
-    after_chunk, chunk_losses = run_chunk(res.ir, {**after_probe, **res.consts}, chunk, hyper, state=state)
+    after_probe, probe_losses = run_chunk(res.ir, {**res.weights, **res.consts}, probe, hyper, state=state,
+                                          matmul_inputs=matmul_inputs)
+    after_chunk, chunk_losses = run_chunk(res.ir, {**after_probe, **res.consts}, chunk, hyper, state=state,
+                                          matmul_inputs=matmul_inputs)
     files = {
         "graph.json": (json.dumps(res.ir, indent=1, allow_nan=False) + "\n").encode(),
         "weights.wgts": encode_tensor_set(res.weights),
@@ -137,6 +144,12 @@ def make_token_fixtures(out_dir: Path, model_fn, optimizer: dict | None, lr: flo
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--matmul-inputs", "bfloat16"]:
+        make_spiral_fixtures(OUT.parent / "spiral_mlp_bf16", "bfloat16")
+        model_fn, optimizer, lr = TOKEN_FIXTURES["gpt_tiny_adamw"]
+        make_token_fixtures(OUT.parent / "gpt_tiny_adamw_bf16", model_fn, optimizer, lr, matmul_inputs="bfloat16")
+        print("wrote spiral_mlp_bf16 and gpt_tiny_adamw_bf16")
+        sys.exit()
     make_spiral_fixtures(OUT)
     make_mnist_fixtures(MNIST_OUT)
     make_mnist_fixtures(MNIST_CNN_OUT, mnist_cnn)

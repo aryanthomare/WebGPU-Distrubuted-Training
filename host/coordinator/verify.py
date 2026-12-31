@@ -23,28 +23,28 @@ def round_err(got: dict[str, torch.Tensor], ref: dict[str, torch.Tensor], start:
     return 0.0 if diff == 0 else (diff / move).item()
 
 
-def _round(ir: dict, weights: dict, probe_batch: dict, chunk_batch: dict, hyper: dict):
+def _round(ir: dict, weights: dict, probe_batch: dict, chunk_batch: dict, hyper: dict, matmul_inputs: str = "float32"):
     """A device's round with M3: the probe, then the chunk, continuing from the probe's params and optimizer state.
     `weights` holds the params and the graph's consts. Returns (final params, probe losses, chunk losses)."""
     state = {}  # zeros: the device starts every round's optimizer state from zero (spec/ir.md)
-    w, probe_losses = run_chunk(ir, weights, probe_batch, hyper, state=state)
+    w, probe_losses = run_chunk(ir, weights, probe_batch, hyper, state=state, matmul_inputs=matmul_inputs)
     consts = {k: v for k, v in weights.items() if k not in w}
-    final, losses = run_chunk(ir, {**w, **consts}, chunk_batch, hyper, state=state)
+    final, losses = run_chunk(ir, {**w, **consts}, chunk_batch, hyper, state=state, matmul_inputs=matmul_inputs)
     return final, probe_losses, losses
 
 
 def check(ir: dict, weights: dict, probe_batch: dict, chunk_batch: dict, hyper: dict, probe_loss: float,
           losses: list[float], steps: int, tolerance: float, round_tolerance: float,
-          final_weights: dict | None = None, change: bool = False) -> dict:
+          final_weights: dict | None = None, change: bool = False, matmul_inputs: str = "float32") -> dict:
     """Replay the first `steps` steps of a device's round with M3 (the probe is step 0) and compare each step's loss
     with the device's. A round of no more than `steps` steps is replayed whole, and its final weights compared too.
     losses: one per job step (a missing one fails its step). change (float16 runs): final_weights is start + the device's decoded change, so M3's
-    change goes through the same scale and rounding. Returns the `verify` event's fields."""
+    change goes through the same scale and rounding. matmul_inputs: the device's (protocol.md, hello.matmul_inputs). Returns the `verify` event's fields."""
     b = ir["batch_size"]
     total = 1 + len(next(iter(chunk_batch.values()))) // b
     n = min(steps, total)
     chunk = {k: v[:(n - 1) * b] for k, v in chunk_batch.items()}
-    ref, ref_probe, ref_losses = _round(ir, weights, probe_batch, chunk, hyper)
+    ref, ref_probe, ref_losses = _round(ir, weights, probe_batch, chunk, hyper, matmul_inputs)
     t = lambda v: torch.tensor(v, dtype=torch.float32)  # noqa: E731
     missing = [math.nan] * (n - 1 - len(losses))
     got, want = t([probe_loss, *losses[:n - 1], *missing]), t([*ref_probe, *ref_losses])

@@ -13,6 +13,17 @@ class InputError(ValueError):
     pass
 
 
+# op -> positions of its matrix operands: rounded to bfloat16 for a bfloat16 device (protocol.md, hello.matmul_inputs)
+_MATRICES = {"aten.mm.default": (0, 1), "aten.addmm.default": (1, 2), "aten.bmm.default": (0, 1)}
+MATMUL_INPUTS = ("float32", "bfloat16")
+
+
+def _matmul_inputs(value: str) -> str:
+    if value not in MATMUL_INPUTS:
+        raise ValueError(f"matmul_inputs must be one of {MATMUL_INPUTS}, not {value!r}")
+    return value
+
+
 def _decode(v, env: dict):
     if isinstance(v, dict):
         if "ref" in v:
@@ -89,9 +100,11 @@ def _frees(ir: dict) -> list[list[str]]:
     return frees
 
 
-def _execute(ir: dict, env: dict, record: dict | None = None, state: dict | None = None
+def _execute(ir: dict, env: dict, record: dict | None = None, state: dict | None = None, matmul_inputs: str = "float32"
              ) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
-    """Returns the new params and the loss; writes the new state into `state` by state_name."""
+    """Returns the new params and the loss; writes the new state into `state` by state_name. matmul_inputs
+    "bfloat16": the matrix operands of every mm, addmm and bmm are rounded to bfloat16 first (products exact in float32)."""
+    rounded = _MATRICES if matmul_inputs == "bfloat16" else {}
     frees = _frees(ir) if record is None else [[] for _ in ir["nodes"]]  # record keeps every value
     for node, free in zip(ir["nodes"], frees):
         # decode kwargs value by value: the kwargs object itself may have a key like "dtype" that looks like a tag
@@ -99,6 +112,8 @@ def _execute(ir: dict, env: dict, record: dict | None = None, state: dict | None
         args = _decode(node["args"], env)
         if node["op"] == "aten.view.default":  # graph values are packed (spec/ir.md); torch's may be strided
             args[0] = args[0].contiguous()
+        for i in rounded.get(node["op"], ()):
+            args[i] = args[i].to(torch.bfloat16).to(torch.float32)
         result = resolve_op(node["op"])(*args, **kwargs)
         if "outs" in node:  # multi-output: bind each used output by its name
             for o, t in zip(node["outs"], result):
@@ -121,21 +136,24 @@ def _execute(ir: dict, env: dict, record: dict | None = None, state: dict | None
 
 def run_step(ir: dict, params: Mapping[str, torch.Tensor], batch: Mapping[str, torch.Tensor],
              hyper: Mapping[str, float], record: dict[str, torch.Tensor] | None = None,
-             state: dict[str, torch.Tensor] | None = None) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
+             state: dict[str, torch.Tensor] | None = None, matmul_inputs: str = "float32"
+             ) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
     """With `record`, also fills it with every input (by graph name) and every node output (by node name).
-    `state` (version 3 graphs): optimizer state by state_name, read and updated in place; missing entries are zeros."""
+    `state` (version 3 graphs): optimizer state by state_name, read and updated in place; missing entries are zeros.
+    `matmul_inputs`: as the device computes (protocol.md, hello.matmul_inputs)."""
     validate_ir(ir)
     state = {} if state is None else state
-    return _execute(ir, _bind(ir, params, batch, hyper, state), record, state)
+    return _execute(ir, _bind(ir, params, batch, hyper, state), record, state, _matmul_inputs(matmul_inputs))
 
 
 def run_chunk(ir: dict, weights: Mapping[str, torch.Tensor], chunk: Mapping[str, torch.Tensor],
-              hyper: Mapping[str, float], state: dict[str, torch.Tensor] | None = None
+              hyper: Mapping[str, float], state: dict[str, torch.Tensor] | None = None, matmul_inputs: str = "float32"
               ) -> tuple[dict[str, torch.Tensor], list[float]]:
     """`weights`: params, plus the graph's consts if it has any. `state`: optimizer state by state_name, read and
     updated in place, so a caller can continue a round across calls (probe, then chunk); None starts from zeros.
     Returns the new params only."""
     validate_ir(ir)
+    _matmul_inputs(matmul_inputs)
     state = {} if state is None else state
     consts = {i["state_dict"]: weights[i["state_dict"]] for i in ir["inputs"]
               if i["role"] == "const" and i["state_dict"] in weights}
@@ -152,6 +170,6 @@ def run_chunk(ir: dict, weights: Mapping[str, torch.Tensor], chunk: Mapping[str,
     w, losses = {k: v for k, v in weights.items() if k not in consts}, []
     for i in range(n_rows // b):
         batch = {n: chunk[n][i * b:(i + 1) * b] for n in names}
-        w, loss = _execute(ir, _bind(ir, {**w, **consts}, batch, hyper, state), None, state)
+        w, loss = _execute(ir, _bind(ir, {**w, **consts}, batch, hyper, state), None, state, matmul_inputs)
         losses.append(loss.item())
     return w, losses

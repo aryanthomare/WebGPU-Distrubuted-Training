@@ -144,6 +144,25 @@ def test_checks_use_both_tolerances(tmp_path):
     assert all(e["ok"] for e in _verifies(ev, "join"))
 
 
+def test_check_uses_matmul_inputs():
+    """A bfloat16 device (protocol.md, hello.matmul_inputs) is checked against M3 with the same rounding."""
+    import json as _json
+    from pathlib import Path as _Path
+    from host.encoding import decode_tensor_set as _dec
+    d = _Path(__file__).resolve().parents[2] / "fixtures" / "ir" / "gpt_tiny_adamw"
+    ir = _json.loads((d / "graph.json").read_text())
+    load = lambda n: _dec((d / f"{n}.wgts").read_bytes())  # noqa: E731
+    weights, probe, chunk = {**load("weights"), **load("consts")}, load("probe"), load("chunk")
+    hyper = {"lr": 1e-3}
+    final, (probe_loss,), losses = _round(ir, weights, probe, chunk, hyper, matmul_inputs="bfloat16")
+    params = {k: v for k, v in final.items()}
+    ok = check(ir, weights, probe, chunk, hyper, probe_loss, losses, 16, 1e-4, 0.05, final_weights=params,
+               matmul_inputs="bfloat16")
+    plain = check(ir, weights, probe, chunk, hyper, probe_loss, losses, 16, 1e-4, 0.05, final_weights=params)
+    assert ok["ok"] and ok["error"] == 0.0 and ok["weights_error"] == 0.0
+    assert plain["error"] > 0 and plain["weights_error"] > 0  # tiny enough to pass at 1e-4: only exact rounding gives 0
+
+
 # ---- the engine runs the three levels (sim devices train with M3, so their errors are exactly 0) ----
 import asyncio
 import json
@@ -364,3 +383,12 @@ def test_resume_checks_every_device_again(tmp_path):
     ev = _events(s)
     resumed = ev[next(i for i, e in enumerate(ev) if e["event"] == "run_resumed"):]
     assert [c[:3] for c in _checks(resumed)] == [(3, "a", "join"), (3, "b", "join")]
+
+
+
+def test_each_device_is_checked_with_its_own_matmul_inputs(tmp_path):
+    """One bfloat16 device and one float32 device in a run: both pass, each checked with its own rounding."""
+    devs = [SimDevice("a", 0.05, 1e-3, matmul_inputs="bfloat16"), SimDevice("b", 0.05, 1e-3)]
+    ev = _events(Coordinator(replace(BASE, max_rounds=1), devs, tmp_path).run())
+    assert sorted(e["device"] for e in _verifies(ev, "join")) == ["a", "b"]
+    assert all(e["ok"] and e["error"] == 0.0 for e in _verifies(ev, "join"))

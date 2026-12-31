@@ -43,6 +43,7 @@ class SimDevice:
     wait: bool = False  # sleep the simulated seconds on the running loop (the virtual clock: simclock.py)
     stalls: Callable[[], float] | None = None  # called once per probe: seconds to stall first (0 = none)
     merge_delay_s: float = 0.0  # streaming: simulated seconds from merge() until the device can apply it
+    matmul_inputs: str = "float32"  # as a device's hello says (protocol.md): M3 trains with that rounding
     _inbox: list = field(default_factory=list, init=False, repr=False)  # streaming: (usable at, round, tensors, alpha)
 
     def _rows(self, batch: dict) -> int:
@@ -61,7 +62,7 @@ class SimDevice:
             await asyncio.sleep(stall)  # a paused app: the host's deadline sees it
         self._ir = ir
         self._state = {}  # optimizer state starts from zero every round, as on a real device
-        self._weights, losses = run_chunk(ir, weights, batch, hyper, state=self._state)
+        self._weights, losses = run_chunk(ir, weights, batch, hyper, state=self._state, matmul_inputs=self.matmul_inputs)
         self._consts = {k: v for k, v in weights.items() if k not in self._weights}
         self._start = {k: weights[k] for k in self._weights}  # the params this round started from
         self._probe_rows = self._rows(batch)
@@ -78,7 +79,8 @@ class SimDevice:
         compress: ignored (gzip is lossless and only the wire sees it)."""
         self._maybe_drop(rnd, "train")
         # continues from the probe's weights and optimizer state
-        weights, losses = run_chunk(self._ir, {**self._weights, **self._consts}, chunk, hyper, state=self._state)
+        weights, losses = run_chunk(self._ir, {**self._weights, **self._consts}, chunk, hyper, state=self._state,
+                                    matmul_inputs=self.matmul_inputs)
         rows = self._rows(chunk)
         seconds = self.fixed_s + self.per_sample_s * rows
         delta = sim_change(weights, self._start) if change else None
@@ -124,7 +126,7 @@ class SimDevice:
                 self._apply_merges(loop.time(), i)
             part = {k: v[i * b:(i + 1) * b] for k, v in chunk.items()}
             self._weights, step_losses = run_chunk(self._ir, {**self._weights, **self._consts}, part, hyper,
-                                                   state=self._state)
+                                                   state=self._state, matmul_inputs=self.matmul_inputs)
             losses += step_losses
             seconds += self.per_sample_s * b
             if self.wait:

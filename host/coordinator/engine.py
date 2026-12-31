@@ -294,7 +294,7 @@ class Coordinator:
             fields = await offload(self._verifier, check, self.ir, w.start, self._batch(w.probe),
                                    self._batch(w.chunk[:rows]), self.hyper_for(w.job, w.device, lr_at(cfg, w.job)),
                                    w.probe_loss, w.losses, steps, cfg.verify_tolerance, cfg.round_tolerance,
-                                   w.weights, self.half)
+                                   w.weights, self.half, getattr(self.devices.get(w.device), "matmul_inputs", "float32"))
         except Exception:  # a failed check is a failed verification, never the end of the run
             fields = {"steps": min(steps, 1 + len(w.chunk) // cfg.batch_size), "error": None, "ok": False}
         self._log_verify(n, w, level, fields)
