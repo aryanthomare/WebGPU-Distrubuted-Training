@@ -12,7 +12,7 @@ import torch
 
 from host.coordinator.evaluate import evaluate
 from host.coordinator.netdevice import StartSet
-from host.coordinator.simclock import offload
+from host.coordinator.simclock import VirtualClockLoop, offload
 from host.coordinator.sim import DeviceDropped
 from host.coordinator.sizing import chunk_rows, first_round, fit_timing
 from host.coordinator.strategy import Result, make_strategy
@@ -150,6 +150,7 @@ class Coordinator:
         self._checks: set[asyncio.Task] = set()  # checks queued or running
         self._verifier: ThreadPoolExecutor | None = None
         self._scoring: asyncio.Task | None = None  # the latest round's evaluation, running while the next one trains
+        self._unscored: tuple[int, dict] | None = None  # (round, weights) whose evaluation hasn't started
         self._metrics: dict = {}  # the latest evaluation read
         self.log = RunLog(runs_root, cfg, run_dir=resume_from)
         if resume_from is not None:
@@ -352,43 +353,43 @@ class Coordinator:
         devs = {did: self.devices[did] for did in ids}  # this round's connections, even if one rejoins mid-round
         self.log.event("round_start", round=r, epoch=self.pool.epoch, devices=ids, lr=lr)
 
-        # probe every device at once; samples are taken in device-ID order so runs are repeatable
+        # probe every device at once; probe samples are taken in device-ID order
         probe_idx = {did: self.pool.take(b) for did in ids}
+        probes, chunk_idx, trained = {}, {}, {}
 
         async def probe_one(did):  # each probe is logged as its device answers (the dashboard's live map)
-            p = await self._phase(lambda d=devs[did], i=probe_idx[did]: d.probe(
-                r, self.ir, start, self._batch(i), hyper[did], half=self.half), deadline)
-            if not isinstance(p, str):
-                self.log.event("probe", device=did, samples=probe_idx[did], loss=p.loss, seconds=p.seconds,
-                               gpu_ms=p.gpu_ms, **({"matmul": p.matmul} if p.matmul else {}),
-                               **({"seed": hyper[did]["seed"]} if "seed" in hyper[did] else {}))
-            return p
-
-        outs = await asyncio.gather(*(probe_one(did) for did in ids))
-        probes = {}
-        for did, p in zip(ids, outs):
+            p = await self._phase(lambda: devs[did].probe(
+                r, self.ir, start, self._batch(probe_idx[did]), hyper[did], half=self.half), deadline)
+            self._start_scoring()  # the round's weights are packed and sent: an evaluation no longer slows that down
             if isinstance(p, str):
-                self._drop(did, devs[did], p, "probe", probe_idx[did])
-                continue
+                return self._drop(did, devs[did], p, "probe", probe_idx[did])
+            self.log.event("probe", device=did, samples=probe_idx[did], loss=p.loss, seconds=p.seconds,
+                           gpu_ms=p.gpu_ms, **({"matmul": p.matmul} if p.matmul else {}),
+                           **({"seed": hyper[did]["seed"]} if "seed" in hyper[did] else {}))
             if p.seconds > deadline:
-                self._drop(did, devs[did], "deadline", "probe", probe_idx[did])
-                continue
+                return self._drop(did, devs[did], "deadline", "probe", probe_idx[did])
             probes[did] = p
 
-        # size and take chunks in device-ID order, once every probe is in
-        chunk_idx = {}
-        for did, p in probes.items():
-            rows = self._rows_for(did, p, deadline)
+        async def train_one(did):
+            rows = self._rows_for(did, probes[did], deadline)
             chunk_idx[did] = self.pool.take(rows)
             self.log.event("job", device=did, samples=chunk_idx[did], steps=rows // b)
+            trained[did] = await self._phase(lambda: devs[did].train(
+                r, self._batch(chunk_idx[did]), hyper[did], change=self.half, compress=self.compress), deadline)
 
-        # train every surviving device at once
-        tids = list(probes)
-        outs = await asyncio.gather(*(self._phase(
-            lambda d=devs[did], i=chunk_idx[did], h=hyper[did]: d.train(r, self._batch(i), h, change=self.half, compress=self.compress),
-            deadline) for did in tids))
+        async def probe_and_train(did):
+            await probe_one(did)
+            if did in probes:
+                await train_one(did)
+
+        if cfg.timing_override:  # deterministic mode: chunks taken in device-ID order, so once every probe is over
+            await asyncio.gather(*(probe_one(did) for did in ids))
+            await asyncio.gather(*(train_one(did) for did in ids if did in probes))
+        else:  # a fast device doesn't wait for a slow one's probe; the log records who got which samples
+            await asyncio.gather(*(probe_and_train(did) for did in ids))
         results, works = [], []
-        for did, t in zip(tids, outs):
+        for did in (did for did in ids if did in trained):
+            t = trained[did]
             served = torch.cat([probe_idx[did], chunk_idx[did]])
             if isinstance(t, str):
                 self._drop(did, devs[did], t, "train", served)
@@ -414,9 +415,15 @@ class Coordinator:
         self._note(rnd, weights, metrics)
         return rnd, metrics
 
+    def _start_scoring(self) -> None:
+        """Start evaluating the latest round's weights, unless that has started or there is no such round."""
+        if self._unscored is not None:
+            self._scoring, self._unscored = asyncio.create_task(self._score(*self._unscored)), None
+
     async def _settle(self) -> str | None:
-        """Read the evaluation started last, waiting for it if it still runs. Returns why the run should stop, if its
-        metrics say so (None also when there is nothing to read)."""
+        """Read the latest round's evaluation, starting it if need be and waiting for it. Returns why the run should
+        stop, if its metrics say so (None also when there is nothing to read)."""
+        self._start_scoring()
         if self._scoring is None:
             return None
         rnd, self._metrics = await self._scoring
@@ -476,9 +483,8 @@ class Coordinator:
                 continue
             await self._round()
             stopped_by = await self._settle()  # the round before's evaluation: a target stops the run a round late
-            self._scoring = asyncio.create_task(self._score(self.round, self.weights))
-            await asyncio.sleep(0)  # in virtual time this runs it, so simulated runs stop at the round that got there
-            if self._scoring.done():
+            self._unscored = (self.round, self.weights)  # evaluated once the next round's weights are out
+            if isinstance(asyncio.get_running_loop(), VirtualClockLoop):  # simulated runs stop at the round that got there
                 stopped_by = stopped_by or await self._settle()
             if stopped_by:
                 break

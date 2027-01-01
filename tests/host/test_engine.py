@@ -13,6 +13,7 @@ from host.coordinator.engine import Coordinator, better, build_run, decision
 from host.coordinator.sim import SimDevice
 from host.coordinator.simclock import run_virtual
 from host.encoding import decode_tensor_set
+from host.data import SamplePool
 from host.experiments.runlog import RunLog, load_samples
 from host.experiments.config import RunConfig
 from host.interp import run_chunk
@@ -761,3 +762,62 @@ def test_virtual_time_stops_at_once(tmp_path):  # simulated comparisons keep the
     c = Coordinator(replace(BASE, max_rounds=10, target_accuracy=0.01), devices(), tmp_path)
     s, _ = run_virtual(c.run_async())
     assert (s.stopped_by, s.rounds) == ("target_accuracy", 1)
+
+
+# ---- time between rounds (docs/superpowers/plans/2027-01-01-time-between-rounds.md) ----
+def test_evaluation_waits_for_the_next_rounds_first_probe(tmp_path, monkeypatch):  # packing the weights has the CPU first
+    TrackingDevice.trace = trace = []
+    real = engine.evaluate
+    monkeypatch.setattr(engine, "evaluate", lambda *a: (trace.append(("eval", None)), real(*a))[1])
+    devs = [TrackingDevice("a", .05, 1e-3), TrackingDevice("b", .05, 1e-3)]
+    Coordinator(replace(BASE, max_rounds=2), devs, tmp_path).run()
+    at = lambda kind, n: [i for i, (k, _) in enumerate(trace) if k == kind][n]  # noqa: E731
+    assert at("eval", 1) > at("end", 2)  # round 1's evaluation, after the first probe of round 2
+
+
+def test_evaluated_when_every_probe_of_the_next_round_fails(tmp_path):     # Review Focus
+    devs = [SimDevice("a", 0.05, 1e-3, drop_rounds={2}), SimDevice("b", 0.05, 1e-3, drop_rounds={2})]
+    s = Coordinator(BASE, devs, tmp_path).run()
+    assert s.stopped_by == "no_devices" and [e["round"] for e in events(s) if e["event"] == "eval"] == [1, 2]
+
+
+def slow_and_fast(**slow):
+    return [SimDevice("a", 0.1, 2e-3, wait=True, **slow), SimDevice("b", 0.02, 5e-4, wait=True)]
+
+
+def by_round(s):
+    """[(event, device), ...] of each round's probe and job events, in the order they were logged."""
+    out = []
+    for e in events(s):
+        if e["event"] == "round_start":
+            out.append([])
+        elif e["event"] in ("probe", "job"):
+            out[-1].append((e["event"], e["device"]))
+    return out
+
+
+def test_a_fast_devices_job_does_not_wait_for_a_slow_probe(tmp_path):
+    from host.experiments.replay import replay
+    s, _ = run_virtual(Coordinator(BASE, slow_and_fast(), tmp_path).run_async())
+    assert by_round(s) == [[("probe", "b"), ("job", "b"), ("probe", "a"), ("job", "a")]] * 3
+    assert all(torch.equal(v, checkpoint(s, 3)[k]) for k, v in replay(s.run_dir).items())
+
+
+def test_fixed_timing_hands_out_chunks_in_device_order(tmp_path):  # deterministic mode: the same samples every time
+    cfg = replace(BASE, timing_override=True, deadline_factor=100)
+    s, _ = run_virtual(Coordinator(cfg, slow_and_fast(), tmp_path).run_async())
+    assert by_round(s) == [[("probe", "b"), ("probe", "a"), ("job", "a"), ("job", "b")]] * 3
+
+
+def test_a_slow_probe_dropped_while_another_trains(tmp_path):             # Review Focus
+    stalls = iter([100.0])
+    devs = slow_and_fast(stalls=lambda: next(stalls, 0.0))
+    devs[0].alive = True  # still connected: back in round 2
+    s, _ = run_virtual(Coordinator(replace(BASE, max_rounds=2), devs, tmp_path).run_async())
+    ev = events(s)
+    assert [(e["device"], e["reason"], e["phase"]) for e in ev if e["event"] == "dropped"] == [("a", "deadline", "probe")]
+    served = [load_samples(s.run_dir, e) for e in ev if e["event"] in ("probe", "job")]
+    assert len(served) == 6  # round 1: b's probe and job; round 2: both devices'
+    flat = [i for part in served for i in part]
+    assert len(set(flat)) == len(flat)
+    assert sorted(flat) == sorted(SamplePool(build_run(BASE).train_idx, BASE.seed).take(len(flat)).tolist())  # a's returned ones included
