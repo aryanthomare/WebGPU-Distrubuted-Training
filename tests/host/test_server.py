@@ -452,6 +452,18 @@ def test_matmul_field_checks():                         # the host's trust bound
     assert _matmul({}) is None
 
 
+def test_probe_matmul_may_carry_a_third_kernel():      # spec/protocol.md, probe_result (2027-01-01)
+    from host.coordinator.netdevice import _matmul
+    good = {"kernel": "reg8", "tiled_ms": 44.0, "reg8_ms": 34.0, "remembered": False}
+    third = {**good, "kernel": "reg8x4", "reg8x4_ms": 30.0}
+    assert _matmul({"matmul": third}) == third
+    assert _matmul({"matmul": {**good, "reg8x4_ms": None}}) == {**good, "reg8x4_ms": None}
+    assert _matmul({"matmul": good}) == good  # a device that times two kernels (the iPhone app)
+    for bad in ({**third, "reg8x4_ms": -1}, {**third, "reg8x4_ms": float("nan")}, {**third, "kernel": "wide"},
+                {**third, "extra": 1}):
+        assert _matmul({"matmul": bad}) is None, bad
+
+
 # ---- protocol 4: float16 downloads, change uploads, non_finite (spec/protocol.md) ----
 F16 = replace(CFG, weights="float16")
 

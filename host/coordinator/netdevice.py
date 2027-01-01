@@ -26,15 +26,17 @@ def _gpu_ms(reply: dict) -> float | None:
 
 
 def _matmul(reply: dict) -> dict | None:
-    """probe_result.matmul if it has exactly the spec's keys and types (spec/protocol.md), else None: it's only
-    recorded, so a malformed one is dropped and the probe still counts."""
+    """probe_result.matmul if it has exactly the spec's keys (reg8x4_ms optional) and types (spec/protocol.md), else
+    None: it's only recorded, so a malformed one is dropped and the probe still counts."""
     m = reply.get("matmul")
-    if not isinstance(m, dict) or set(m) != {"kernel", "tiled_ms", "reg8_ms", "remembered"}:
+    base = {"kernel", "tiled_ms", "reg8_ms", "remembered"}
+    if not isinstance(m, dict) or set(m) not in (base, base | {"reg8x4_ms"}):
         return None
-    ms_ok = all(m[k] is None or (_number(m[k]) and m[k] >= 0) for k in ("tiled_ms", "reg8_ms"))
-    if m["kernel"] not in ("tiled", "reg8") or not ms_ok or not isinstance(m["remembered"], bool):
+    times = [k for k in ("tiled_ms", "reg8_ms", "reg8x4_ms") if k in m]
+    ms_ok = all(m[k] is None or (_number(m[k]) and m[k] >= 0) for k in times)
+    if m["kernel"] not in ("tiled", "reg8", "reg8x4") or not ms_ok or not isinstance(m["remembered"], bool):
         return None
-    return {"kernel": m["kernel"], "tiled_ms": m["tiled_ms"], "reg8_ms": m["reg8_ms"], "remembered": m["remembered"]}
+    return {"kernel": m["kernel"], **{k: m[k] for k in times}, "remembered": m["remembered"]}
 
 
 def _rows(tensors: dict) -> int:
