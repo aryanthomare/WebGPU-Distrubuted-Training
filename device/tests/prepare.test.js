@@ -49,6 +49,17 @@ test('prepareGraph: reg8 changes only the matmul kernels', () => {
   assert.ok(a.parts.some((x, k) => x.code !== b.parts[k].code));
 });
 
+test('prepareGraph: reg8x4 changes only the matmul kernels', () => {
+  const ir = graph('gpt_tiny_adamw');
+  const a = prepareGraph(ir, { matmul: 'tiled' }), b = prepareGraph(ir, { matmul: 'reg8x4' });
+  assert.equal(a.parts.length, b.parts.length);
+  a.parts.forEach((x, k) => {
+    if (a.matmulNodes.includes(x.node)) assert.equal(b.parts[k].matmul, 'reg8x4');
+    else assert.equal(b.parts[k].code, x.code);
+  });
+  assert.ok(b.parts.some((x) => x.code.includes('@workgroup_size(16, 8)')));
+});
+
 test('prepareGraph refuses what loadGraph refuses', () => {
   const ir = graph('spiral_mlp');
   assert.throws(() => prepareGraph({ ...ir, ops: [...ir.ops, 'aten.fake.default'] }), /^Error: unsupported ops: aten\.fake\.default$/);

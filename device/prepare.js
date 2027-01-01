@@ -1,7 +1,7 @@
 // The runtime's pure load step (no GPU): check a graph, lower it, generate every kernel and plan the buffers. The M5
 // runtime (runtime.js) builds on it, and so does the iPhone app (M12), which runs this file in JavaScriptCore and
 // takes its result as JSON: everything returned is plain arrays and objects.
-import { MATMUL_SETTINGS, matmulCodes } from './autotune.js';
+import { KERNEL_NAMES, MATMUL_SETTINGS, matmulCodes } from './autotune.js';
 import { generateNode } from './gpu.js';
 import { KERNELS } from './kernels/index.js';
 import { lower } from './lower.js';
@@ -23,7 +23,7 @@ export function checkGraph(ir, { matmul = 'auto' } = {}) {
 
 /**
  * @param options lower.js's ({ fuse, views, splitK }) and `matmul`: the kernel the matmul nodes (and convolutions that
- *   run as matmuls) are generated with, 'tiled' or 'reg8' ('auto' generates them as 'tiled'; the runtime times both)
+ *   run as matmuls) are generated with, 'tiled', 'reg8' or 'reg8x4' ('auto' generates them as 'tiled'; the runtime times each)
  * @returns {{ nodes, metas: Object<name, { dtype, shape }>, parts: Array<{ node, op, code, refs, out, numel, workgroups,
  *   scratch?, matmul? }>, pinned: string[], viewOf: Array<[view, source]>, plan: { slotBytes: number[],
  *   slotOf: Array<[name, slot]> }, matmulNodes: string[] }} parts in execution order; `pinned` values (inputs, graph
@@ -32,7 +32,7 @@ export function checkGraph(ir, { matmul = 'auto' } = {}) {
  */
 export function prepareGraph(ir, options = {}) {
   checkGraph(ir, options);
-  const matmul = options.matmul === 'reg8' ? 'reg8' : 'tiled';
+  const matmul = KERNEL_NAMES.includes(options.matmul) ? options.matmul : 'tiled';
   const nodes = lower(ir, options);
   const metas = new Map();
   for (const i of ir.inputs) metas.set(i.name, { dtype: i.dtype, shape: i.shape });

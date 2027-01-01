@@ -1,4 +1,4 @@
-// `npm run bench -- [--graph bench_mlp_b16384.json] [--steps 4] [--no-kernels] [--top 12] [--no-fuse] [--no-split-k] [--matmul tiled|reg8] [--headed]`
+// `npm run bench -- [--graph bench_mlp_b16384.json] [--steps 4] [--no-kernels] [--top 12] [--no-fuse] [--no-split-k] [--matmul tiled|reg8|reg8x4] [--headed]`
 // Trains a benchmark graph in Chrome and prints the step time, the score (matmul GFLOP/s) and the slowest nodes.
 // Make the graph first, from the repo root: python -m scripts.make_bench bench_mlp 16384
 import { byOpLines, choiceLines } from './bench/page.js';

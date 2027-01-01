@@ -155,13 +155,13 @@ test('a non-finite change is reported as non_finite, uploads nothing and keeps t
 });
 
 test("probe_result carries the runtime's matmul choice", async () => {
-  const choice = { kernel: 'reg8', ms: { tiled: 44, reg8: 34 }, pairs: 10, remembered: false };
+  const choice = { kernel: 'reg8x4', ms: { tiled: 44, reg8: 40, reg8x4: 34 }, pairs: 10, remembered: false };
   const { agent, ids, sent } = await setup({ matmulChoice: choice });
   await agent.handle(probe(ids, 1));
-  assert.deepEqual(sent[0].matmul, { kernel: 'reg8', tiled_ms: 44, reg8_ms: 34, remembered: false });
+  assert.deepEqual(sent[0].matmul, { kernel: 'reg8x4', tiled_ms: 44, reg8_ms: 40, reg8x4_ms: 34, remembered: false });
   const remembered = await setup({ matmulChoice: { kernel: 'tiled', ms: null, remembered: true } });
   await remembered.agent.handle(probe(remembered.ids, 1));
-  assert.deepEqual(remembered.sent[0].matmul, { kernel: 'tiled', tiled_ms: null, reg8_ms: null, remembered: true });
+  assert.deepEqual(remembered.sent[0].matmul, { kernel: 'tiled', tiled_ms: null, reg8_ms: null, reg8x4_ms: null, remembered: true });
 });
 
 test('graph is fetched and loaded once across rounds', async () => {

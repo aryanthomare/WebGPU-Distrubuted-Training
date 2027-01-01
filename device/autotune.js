@@ -10,9 +10,10 @@ import { generateNode } from './gpu.js';
 
 // a convolution runs on these kernels too, if it has enough channels (kernels/conv.js)
 const MATMUL_OPS = new Set(['aten.mm.default', 'aten.addmm.default', 'aten.bmm.default', 'aten.convolution.default', 'aten.convolution_backward.default']);
-export const MATMUL_SETTINGS = ['auto', 'tiled', 'reg8'];
-const MARGIN = 0.02; // reg8's median speedup must be at least this: timing noise must not flip the choice (medians repeat within 1%)
-const MAJORITY = 0.7; // ... and reg8 must be faster in at least this share of the pairs
+export const KERNEL_NAMES = ['tiled', 'reg8', 'reg8x4']; // kernels/matrix.js; tiled is the default and the fallback
+export const MATMUL_SETTINGS = ['auto', ...KERNEL_NAMES];
+const MARGIN = 0.02; // another kernel's median speedup over tiled must be at least this: timing noise must not flip the choice (medians repeat within 1%)
+const MAJORITY = 0.7; // ... and it must be faster in at least this share of the rounds
 const WARM_MS = 300; // tiled steps run this long before any timing
 const SAMPLE_MS = 50; // one timed submit at least this long (a phone's 1 ms timer is 2% of it), within maxReps
 const PAIRS = 10, MIN_PAIRS = 6, BUDGET_MS = 8000; // past the budget, stop at MIN_PAIRS (1 s steps: nanogpt-char)
@@ -30,13 +31,13 @@ export async function matmulKey(info, codes, margin = MARGIN) {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-/** The shaders of `node` with tiled, then with reg8 ('(none)' for a kernel that can't be generated); null if the choice changes nothing. */
+/** The shaders of `node` with each kernel, in KERNEL_NAMES order ('(none)' for a kernel that can't be generated); null if the choice changes nothing. */
 export function matmulCodes(node, metaOf) {
   if (!MATMUL_OPS.has(node.op)) return null;
-  const [tiled, reg8] = ['tiled', 'reg8'].map((matmul) => {
+  const [tiled, ...others] = KERNEL_NAMES.map((matmul) => {
     try { return generateNode({ ...node, matmul }, metaOf).map((p) => p.code); } catch { return ['(none)']; }
   });
-  return tiled.some((code, k) => code !== reg8[k]) ? [...tiled, ...reg8] : null;
+  return others.some((codes) => codes.length !== tiled.length || tiled.some((code, k) => code !== codes[k])) ? [tiled, ...others].flat() : null;
 }
 
 export function median(xs) {
@@ -45,22 +46,28 @@ export function median(xs) {
 }
 
 /**
- * 'reg8' if the median of (tiled - reg8) / tiled over the pairs is at least `margin` and reg8 was faster in at least
- * MAJORITY of them; 'tiled' otherwise, with no pairs, or when reg8 failed (null).
- * @param pairs Array<{ tiled: ms, reg8: ms | null }>, ms per step (timePairs)
+ * The kernel to run: of the other kernels in the rounds, those whose median of (tiled - it) / tiled is at least `margin`
+ * and that were faster in at least MAJORITY of the rounds qualify, and the one with the largest median gain wins;
+ * 'tiled' when none does, with no rounds. A kernel with a null in any round (it failed) is left out.
+ * @param pairs Array<{ tiled: ms, [kernel]: ms | null }>, ms per step (timePairs); the Swift runtime sends tiled and reg8
  */
 export function pickMatmul(pairs, margin = MARGIN) {
-  if (!pairs.length || pairs.some((p) => p.reg8 == null)) return 'tiled';
-  const gains = pairs.map((p) => (p.tiled - p.reg8) / p.tiled);
-  const wins = gains.filter((g) => g > 0).length;
-  return median(gains) >= margin && wins >= Math.ceil(MAJORITY * pairs.length) ? 'reg8' : 'tiled';
+  if (!pairs.length) return 'tiled';
+  let best = 'tiled', bestGain = -Infinity;
+  for (const name of Object.keys(pairs[0]).filter((k) => k !== 'tiled')) {
+    if (pairs.some((p) => p[name] == null)) continue;
+    const gains = pairs.map((p) => (p.tiled - p[name]) / p.tiled), gain = median(gains);
+    if (gain >= margin && gains.filter((g) => g > 0).length >= Math.ceil(MAJORITY * pairs.length) && gain > bestGain) [best, bestGain] = [name, gain];
+  }
+  return best;
 }
 
 /**
- * Time `tiled` and `reg8` ({name: (pass) => encodes one step into a compute pass}) as pairs, ms per step. First
- * tiled steps run for WARM_MS of wall time, which also settles n, the steps per submit: doubled while a submit is under
- * SAMPLE_MS and 2n stays within maxReps. Then pair i times both with n steps each, tiled first when i is even,
- * reg8 first when odd: PAIRS pairs, or MIN_PAIRS once BUDGET_MS has passed. `clock` is for tests.
+ * Time the candidates ({ tiled, ...others }: name -> (pass) => encodes one step into a compute pass) in rounds, ms per
+ * step. First tiled steps run for WARM_MS of wall time, which also settles n, the steps per submit: doubled while a
+ * submit is under SAMPLE_MS and 2n stays within maxReps. Then round i times each with n steps, starting at candidate
+ * i % count in key order (two candidates alternate which goes first): PAIRS rounds, or MIN_PAIRS once BUDGET_MS has
+ * passed. `clock` is for tests.
  */
 export async function timePairs(device, candidates, maxReps, clock = () => performance.now()) {
   const timed = async (encode, n) => {
@@ -79,11 +86,11 @@ export async function timePairs(device, candidates, maxReps, clock = () => perfo
     const t = await timed(candidates.tiled, n);
     if (t < SAMPLE_MS && 2 * n <= maxReps) n *= 2;
   }
-  const pairs = [];
+  const names = Object.keys(candidates), pairs = [];
   while (pairs.length < PAIRS && !(pairs.length >= MIN_PAIRS && clock() - start >= BUDGET_MS)) {
-    const p = {};
-    for (const name of (pairs.length % 2 ? ['reg8', 'tiled'] : ['tiled', 'reg8'])) p[name] = (await timed(candidates[name], n)) / n;
-    pairs.push({ tiled: p.tiled, reg8: p.reg8 });
+    const p = {}, first = pairs.length % names.length;
+    for (const name of [...names.slice(first), ...names.slice(0, first)]) p[name] = (await timed(candidates[name], n)) / n;
+    pairs.push(Object.fromEntries(names.map((name) => [name, p[name]])));
   }
   return pairs;
 }

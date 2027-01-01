@@ -3,7 +3,7 @@
 // weights on the GPU between chunks.
 // No DOM access: M8 runs this in a web worker.
 import { uploadChunk } from './data.js';
-import { matmulCodes, matmulKey, median, pickMatmul, timePairs } from './autotune.js';
+import { KERNEL_NAMES, matmulCodes, matmulKey, median, pickMatmul, timePairs } from './autotune.js';
 import { DTYPES, float16Bits, float16Values } from './encoding.js';
 import { compileNode } from './gpu.js';
 import { checkSizes } from './plan.js';
@@ -22,7 +22,7 @@ const numelOf = (shape) => shape.reduce((a, b) => a * b, 1);
  * `options`: lower.js's (`{ fuse: false }` runs one kernel per element-wise node, for debugging; `{ splitK: false }`
  * runs every matmul whole, or `splitK: { minK, minChunk, targetTiles, maxSplit }` sets split-K's thresholds), and `matmul`:
  * 'auto' (the default: time whole steps with each matmul kernel on this device and keep the faster, autotune.js),
- * or 'tiled' / 'reg8' to use one everywhere (repeatable results, debugging); with 'auto', `matmulCache`
+ * or 'tiled' / 'reg8' / 'reg8x4' to use one everywhere (repeatable results, debugging); with 'auto', `matmulCache`
  * ({ get(key), set(key, { kernel }) }, async; the device agent's is IndexedDB) remembers the choice per graph and
  * GPU, so a later load skips the timing (autotune.js `matmulKey`).
  */
@@ -133,9 +133,10 @@ export class Runtime {
       try { remembered = (await this.matmulCache.get(key))?.kernel ?? null; } catch { remembered = null; }
       if (remembered) kernel = remembered;
     }
-    // auto: matmuls compiled with both kernels, as two step lists sharing every other step, then timed as whole steps
+    // auto: matmuls compiled with every kernel, as step lists sharing every other step, then timed as whole steps
     const auto = kernel === 'auto';
-    let alt = auto ? [] : null; // the steps with reg8 matmuls; null once reg8 fails to compile here
+    // the steps with each other kernel's matmuls; a kernel's list is null once it fails to compile here
+    const alts = auto ? Object.fromEntries(KERNEL_NAMES.filter((k) => k !== 'tiled').map((k) => [k, []])) : null;
     for (const node of this.nodes) {
       if (node.view) continue;
       const isMatmul = matmulNodes.has(node);
@@ -147,16 +148,18 @@ export class Runtime {
         throw e;
       }
       this.steps.push(...steps);
-      if (alt && !isMatmul) alt.push(...steps);
-      else if (alt) {
-        try { alt.push(...await this.#compileSteps({ ...node, matmul: 'reg8' }, metaOf)); } catch { alt = null; }
+      for (const k of Object.keys(alts ?? {})) {
+        if (!alts[k]) continue;
+        if (!isMatmul) alts[k].push(...steps);
+        else { try { alts[k].push(...await this.#compileSteps({ ...node, matmul: k }, metaOf)); } catch { alts[k] = null; } }
       }
     }
-    // auto: { kernel, ms: { tiled, reg8 } (median ms per step), pairs (how many timed), remembered: false }, ms null
-    // when reg8 didn't compile; a remembered choice: { kernel, ms: null, remembered: true }
+    // auto: { kernel, ms: { tiled, reg8, reg8x4 } (median ms per step, null for a kernel that didn't compile), pairs (rounds
+    // timed), remembered: false }, ms null when no other kernel compiled; a remembered choice: { kernel, ms: null, remembered: true }
     this.matmulChoice = remembered ? { kernel: remembered, ms: null, remembered: true } : null;
     if (auto && matmulNodes.size) {
-      const choice = alt ? await this.#chooseSteps(alt) : { kernel: 'tiled', ms: null };
+      const live = Object.fromEntries(Object.entries(alts).filter(([, s]) => s));
+      const choice = Object.keys(live).length ? await this.#chooseSteps(live) : { kernel: 'tiled', ms: null };
       this.matmulChoice = { ...choice, remembered: false };
       if (key) { try { await this.matmulCache.set(key, { kernel: choice.kernel }); } catch { /* not remembered: timed again next load */ } }
     }
@@ -176,23 +179,26 @@ export class Runtime {
   }
 
   /**
-   * Time whole steps (their kernels) with tiled and with reg8 matmuls, in pairs, and keep the faster list (autotune.js). Weights
+   * Time whole steps (their kernels) with tiled matmuls and with each list in `alts` (kernel -> steps), in rounds, and keep
+   * the chosen list (autotune.js). Weights
    * aren't set yet: the kernels run on zeros (speed doesn't depend on the values) and write only computed values,
    * never a param or state input, and setWeights sets those afterwards anyway.
    */
-  async #chooseSteps(alt) {
+  async #chooseSteps(alts) {
     const encode = (steps) => (pass) => Runtime.#dispatch(pass, steps);
+    const candidates = { tiled: encode(this.steps), ...Object.fromEntries(Object.entries(alts).map(([k, s]) => [k, encode(s)])) };
     this.device.pushErrorScope('validation'); // an invalid submit is skipped and would look instant
     let pairs;
     try {
-      pairs = await timePairs(this.device, { tiled: encode(this.steps), reg8: encode(alt) }, stepsPerSubmit(this.steps.length));
+      pairs = await timePairs(this.device, candidates, stepsPerSubmit(this.steps.length));
     } finally {
       const err = await this.device.popErrorScope();
       if (err) throw new Error(`timing the matmul kernels: ${err.message}`);
     }
     const kernel = pickMatmul(pairs);
-    if (kernel === 'reg8') this.steps = alt;
-    return { kernel, ms: { tiled: median(pairs.map((p) => p.tiled)), reg8: median(pairs.map((p) => p.reg8)) }, pairs: pairs.length };
+    if (kernel !== 'tiled') this.steps = alts[kernel];
+    const ms = Object.fromEntries(KERNEL_NAMES.map((k) => [k, k in candidates ? median(pairs.map((p) => p[k])) : null]));
+    return { kernel, ms, pairs: pairs.length };
   }
 
   static #dispatch(pass, steps) {

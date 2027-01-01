@@ -1,7 +1,7 @@
 // Page side of `npm run bench`: load a benchmark graph (fixtures/bench/, from scripts/make_bench.py), train a few
 // steps on random weights and batches, and report speed. Nothing is downloaded: speed depends only on where index values point
 // (indexedRows), not on the other values.
-import { timeCandidates } from '../autotune.js';
+import { KERNEL_NAMES, timeCandidates } from '../autotune.js';
 import { DTYPES } from '../encoding.js';
 import { getDevice } from '../gpu.js';
 import { refsOf } from '../lower.js';
@@ -98,12 +98,12 @@ async function timeByOp(device, rt) {
 }
 
 /**
- * Both matmul kernels alternately (tiled, reg8, tiled, reg8), `steps` steps each, in one page: the same temperature
- * for each. onRun(matmul) is called before each run. @returns [{ matmul, stepMs }]
+ * Every matmul kernel in turn, twice (tiled, reg8, reg8x4, tiled, ...), `steps` steps each, in one page: the same
+ * temperature for each. onRun(matmul) is called before each run. @returns [{ matmul, stepMs }]
  */
 export async function compareKernels(graph, steps, options = {}, onRun = () => {}) {
   const runs = [];
-  for (const matmul of ['tiled', 'reg8', 'tiled', 'reg8']) {
+  for (const matmul of [...KERNEL_NAMES, ...KERNEL_NAMES]) {
     onRun(matmul);
     const r = await bench({ graph, steps, perKernel: false, byOp: false, options: { ...options, matmul } });
     runs.push({ matmul, stepMs: r.stepMs });
@@ -113,8 +113,9 @@ export async function compareKernels(graph, steps, options = {}, onRun = () => {
 
 /** @returns { stepMs, gflops, flops, kernels, plannedBytes, valueBytes, loadMs, top: [{ label, op, ms }] } */
 /** The matmul kernel chosen for this device (runtime option matmul 'auto'), as lines. */
-export const choiceLines = (c) => (c ? [c.ms ? `matmul kernel: ${c.kernel} (kernels of a step: tiled ${c.ms.tiled.toFixed(2)} ms, reg8 ${c.ms.reg8.toFixed(2)} ms)`
-  : `matmul kernel: ${c.kernel} (reg8 did not compile)`] : []);
+export const choiceLines = (c) => (c ? [c.ms ? `matmul kernel: ${c.kernel} (kernels of a step: ${Object.entries(c.ms)
+  .map(([k, ms]) => `${k} ${ms == null ? 'did not compile' : `${ms.toFixed(2)} ms`}`).join(', ')})`
+  : `matmul kernel: ${c.kernel}${c.remembered ? ' (remembered)' : ' (no other kernel compiled)'}`] : []);
 
 export async function bench({ graph, steps = 4, perKernel = true, byOp = true, topN = 12, options = {} }) {
   const res = await fetch(`/fixtures/bench/${encodeURIComponent(graph)}`);
