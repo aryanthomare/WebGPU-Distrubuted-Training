@@ -265,6 +265,9 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   kernel may use scratch values between its parts; `index_put` and `scatter` read only the entries aimed at each output; long
   `cumsum` rows and `sum` / `mean` / `amax` / `amin` with few outputs run in blocks. STFT step 73 -> 2.4 ms and graph network step
   30 -> 0.6 ms on the Mac M4, `mnist-resnet` 9.7 -> 6.8 ms on the RTX 5080 (docs/benchmarks.md).
+- [x] Less time between sync rounds (2027-01-01; docs/superpowers/plans/2027-01-01-time-between-rounds.md): each device's job follows
+  its own probe, and the evaluation no longer competes with packing the weights: `nanogpt-char` 18% more steps per second on the PC
+  with 15 s rounds (docs/benchmarks.md).
 - [ ] M12 iPhone app (docs/superpowers/plans/2026-12-31-iphone-app.md): host + M3 (`matmul_inputs`, bfloat16 rounding,
   `prepareGraph`); Swift runtime (naga, JavaScriptCore, float32 graphs, bfloat16 tensor-op matmuls, encoding); agent + app
   (`wgdt-join`, Test mode, the iPhone app); on the phone (checks, speed, Baby GPT with the PC).

@@ -41,37 +41,37 @@ the previous chunk: saves the same wait but loses the two-point timing fit; (3) 
 **Interfaces:** Produces `Coordinator._start_scoring() -> None`: starts evaluating the newest unscored round
 (`self._unscored: tuple[int, dict] | None`), once; does nothing when there is none.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
   - `test_evaluation_waits_for_the_next_rounds_first_probe`: 2 rounds with `TrackingDevice`s (0.05 s probes) and an `engine.evaluate`
     that appends `("eval", None)` to the same trace. The second evaluation (round 1's) comes after the third `"end"` (round 2's first).
   - `test_evaluated_when_every_probe_of_the_next_round_fails`: both devices drop in round 2's probe: `eval` events for rounds 1 and 2.
-- [ ] **Step 2: Run them.** `python -m pytest -q -p no:logging -n 0 tests/host/test_engine.py -k "evaluation_waits or every_probe"`.
+- [x] **Step 2: Run them.** `python -m pytest -q -p no:logging -n 0 tests/host/test_engine.py -k "evaluation_waits or every_probe"`.
   Expected: the first fails, the second passes (it guards the change).
-- [ ] **Step 3: Implement.** `_run` stores `_unscored` after each round; `_round` calls `_start_scoring` when a probe is over (answered or
+- [x] **Step 3: Implement.** `_run` stores `_unscored` after each round; `_round` calls `_start_scoring` when a probe is over (answered or
   not); `_settle` calls it first, so a round with no next round is evaluated there. In virtual time `_run` settles at once.
-- [ ] **Step 4: Run** `tests/host/test_engine.py`, `test_simclock.py`, `test_streaming.py`, `test_async.py`. Expected: all pass.
-- [ ] **Step 5: Commit**
+- [x] **Step 4: Run** `tests/host/test_engine.py`, `test_simclock.py`, `test_streaming.py`, `test_async.py`. Expected: all pass.
+- [x] **Step 5: Commit**
 
 ### Task 2: A device's job follows its own probe
 
 **Files:** Modify `host/coordinator/engine.py` (`_round`); Test `tests/host/test_engine.py`
 
-- [ ] **Step 1: Write the failing tests** (virtual time, `SimDevice(wait=True)`, device `a` slow and `b` fast)
+- [x] **Step 1: Write the failing tests** (virtual time, `SimDevice(wait=True)`, device `a` slow and `b` fast)
   - `test_a_fast_devices_job_does_not_wait_for_a_slow_probe`: in every round `b`'s `job` event comes before `a`'s `probe` event;
     `replay(run_dir)` equals the last checkpoint bit for bit.
   - `test_fixed_timing_hands_out_chunks_in_device_order`: with `timing_override`, each round's two `job` events follow both `probe`
     events, `a` first.
   - `test_a_slow_probe_dropped_while_another_trains`: `a` stalls past the deadline in round 1: `b` has a result, `a`'s probe samples
     are the first ones served in round 2, and no sample is served twice among the trained ones.
-- [ ] **Step 2: Run them.** Expected: the first fails, the other two pass (they guard the change).
-- [ ] **Step 3: Implement.** One coroutine per device: probe, then (fixed timing: once all probes are over) size, take, log `job`, train.
-- [ ] **Step 4: Run** the files of Task 1 plus `test_net.py`, `test_verify.py`, `test_dashboard.py`, `test_gpt_run.py`, `test_batchnorm.py`. Expected: all pass.
-- [ ] **Step 5: Commit**
+- [x] **Step 2: Run them.** Expected: the first fails, the other two pass (they guard the change).
+- [x] **Step 3: Implement.** One coroutine per device: probe, then (fixed timing: once all probes are over) size, take, log `job`, train.
+- [x] **Step 4: Run** the files of Task 1 plus `test_net.py`, `test_verify.py`, `test_dashboard.py`, `test_gpt_run.py`, `test_batchnorm.py`. Expected: all pass.
+- [x] **Step 5: Commit**
 
 ### Task 3: Measure, document
 
-- [ ] One timed LAN run of `nanogpt-char` (4 rounds of 15 s, PC + Mac) and one of Baby GPT. Expected: the `nanogpt-char` round about 3 s
+- [x] One timed LAN run of `nanogpt-char` (4 rounds of 15 s, PC + Mac) and one of Baby GPT. Expected: the `nanogpt-char` round about 3 s
   shorter for the same PC steps, every check passes.
-- [ ] `docs/benchmarks.md` (new section), `docs/assumptions.md` ("Chunks are handed out after every probe is in" replaced; the evaluation
+- [x] `docs/benchmarks.md` (new section), `docs/assumptions.md` ("Chunks are handed out after every probe is in" replaced; the evaluation
   note), `docs/issues.md` (the idle-time question), `docs/plans.md`, `CLAUDE.md` (one line).
-- [ ] Full host suite, then `npm run test:all` in `device/`. Commit.
+- [x] Full host suite, then `npm run test:all` in `device/`. Commit.

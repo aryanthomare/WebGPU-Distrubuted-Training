@@ -39,7 +39,8 @@ Variants and `compare` take `key=value` overrides (`lan_series --variants "sync,
 Host work off the round: each device is checked against M3 once, when it joins (`[rounds] verify_steps = 16`; `verify_every = K`
 and `quick_checks = true` check more), in the background, and a sync round is evaluated while the next one trains, so
 targets and `patience` stop a run one round late. `nanogpt-char` rounds on PC + Mac: 59.9 -> 34.3 s
-(docs/benchmarks.md, "Evaluation off the round").
+(docs/benchmarks.md, "Evaluation off the round"). A device gets its chunk right after its own probe, and the evaluation starts once
+the next round's weights are out: +18% steps per second on the PC with 15 s rounds (docs/benchmarks.md, "Time between rounds").
 Streaming DiLoCo (`mode = "streaming"` in `[rounds]`, protocol 6, branch `streaming-diloco`): devices keep their own
 weights and AdamW state and train job after job; each round averages one of `fragments` weight groups and devices
 merge it in mid-job (`merge_alpha`, default 0: take the average). Baby GPT on PC + Mac with `fragments=2`: validation 1.45 in ~90 s,

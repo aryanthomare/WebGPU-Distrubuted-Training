@@ -1300,3 +1300,28 @@ and remembered the answer for float32 runs. Both fixed: a repeat passed (6.5e-5)
 
 With the new rule `auto` picked `reg8` in 3 of 3 loads for both models on the Mac. The gain there is small: 3.0% for Baby GPT and 1.4% for
 `mnist-resnet` in that later, single run.
+
+## Time between rounds (2027-01-01)
+
+Where the PC's GPU time goes in a sync round of `nanogpt-char` (PC in Chrome + the Mac's native client, host on the PC, 15 s rounds), from
+timers around the host's steps. Old and new host code ran one after the other, with the join check cut to 2 steps so it was over before
+the rounds compared. One run each, round 3:
+
+| | Before | After |
+|---|---|---|
+| Round length | 17.9 s | **15.6 s** |
+| PC steps in it (probe included) | 123 | 126 |
+| PC steps per second | 6.9 | **8.1 (+18%)** |
+| PC GPU busy | 78% | 89% |
+| Mac GPU busy | 64% | 74% |
+| Packing the weights (round to float16, encode, compress) | 1.5 s | 1.1 s (0.8 s in round 4) |
+| The PC between its probe and its job | 1.7 s | 0.1 s |
+
+Two causes, both in the host:
+- **The evaluation of the round before started together with packing the new weights** and took the CPU. Packing takes 0.71 s alone and
+  1.28 s next to an evaluation (side by side, 3 repeats each). The evaluation now starts when the round's first probe is over.
+- **Chunks went out once every probe was in,** so the PC waited for the Mac's. Each device now gets its chunk after its own probe.
+
+With the usual 16-step join check, which uses the CPU through the first minute or two of a run, rounds 2 and 3 went from 19.2 and 19.4 s to 17.1 and 16.9 s
+(+13% PC steps per second). Round 4 repeats the table: 6.9 against 8.1 steps per second. The config's 30 s rounds should gain about half as much (not
+measured). Baby GPT gains almost nothing: its PC was busy 95% of the time before and 96% after. All checks passed.

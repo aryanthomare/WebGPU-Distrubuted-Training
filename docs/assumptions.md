@@ -152,6 +152,12 @@ When an assumption gets confirmed or overturned, move or edit it here.
     run's last round, a run about to pause for devices, and simulated runs in virtual time. Async mode still evaluates
     before the device that triggered an update gets its next job. Streaming (2026-12-26) also evaluates in the
     background, but its rounds never wait for it: rounds that close during an evaluation, but the newest, get none.
+  - **An evaluation starts once the next round's weights are out** (2027-01-01): when the first probe of that round is over,
+    or at once when no round follows. Started together, the evaluation took the CPU that packing the weights needs.
+- **A device gets its chunk as soon as its own probe is over** (user confirmed 2027-01-01; before, once every probe was in): in sync
+  mode a fast device no longer waits for a slow one's probe. Which device gets which samples then depends on who answers first,
+  so two runs with the same seed can differ; the log records the samples, so a replay is still exact. In deterministic mode
+  (`[timing_override]`) chunks are still taken in device-ID order once every probe is over.
 - **Live verification (M3; policy approved 2026-11-16, spec
   docs/superpowers/specs/2026-11-16-verification-on-join-design.md; replaces the 2026-11-10 policy of a quick check of
   every device every round and full checks on join and every 10 rounds).** The graph itself is proven by M3; these checks
@@ -530,10 +536,6 @@ When an assumption gets confirmed or overturned, move or edit it here.
   besides the 65,536-step cap. Superseded once chunks come in 2 MiB parts (compression and prefetch, Decided).
 - **Smallest chunk is two batches** (not one), so a chunk is never the probe's size and the probe + previous-chunk
   fit always has two distinct sizes; with a one-batch floor a slow device stays stuck at the floor. (Found in build step 3a.)
-- **Chunks are handed out after every probe is in** (build step 3b): probes go to all devices at once, then chunks are
-  sized and taken in device-ID order, then jobs go to all at once. Keeps runs repeatable; a fast device idles for
-  about the slowest probe's time each round. Upgrade if that idle time matters: start each device's job as soon as
-  its own probe returns, recording the sample order for replay.
 - **A device dropped from a round but still connected takes part again next round** (deadline miss, `hash_mismatch`,
   `gpu_error`, `limit_exceeded`). Only a disconnect or `unsupported_ops` removes it until it reconnects.
 - **The host port is in the run config** (`[server] port = 8443`; `--port` overrides it, and it may change on resume).

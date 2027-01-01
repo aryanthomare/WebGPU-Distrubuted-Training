@@ -78,7 +78,11 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 - Averaging and checkpoints run on the server's event loop (evaluation runs off it). Fine for the spiral MLP; for bigger models
   move them off the loop, or the 5 s heartbeat could miss while the host is busy. Best-round weights are written
   there too, on every improvement (nearly every early round): 3.3 MB for Baby GPT, 43 MB for `nanogpt-char`.
-- Measure on real hardware: how much do fast devices idle waiting for the slowest probe each round?
+- **What is left between sync rounds** (2027-01-01, `nanogpt-char`, PC + Mac; docs/benchmarks.md, "Time between rounds"): about 1.6 s of
+  PC time per round. The weights are rounded to float16 twice (once for the start weights, again to encode them, ~0.25 s each), and
+  an upload is decoded on the event loop (~0.2 s per device).
+- **A join check slows the first rounds of a big model:** M3 uses the CPU for about a minute per device on `nanogpt-char`, and packing
+  the weights takes about twice as long meanwhile (1.6 s against 0.8 s a round).
 - **Checks cost CPU time in the background** (since 2026-11-18 no round waits for them): M3 runs a `nanogpt-char` step in
   ~3 s on the PC, so a join check (16 steps) takes 74 s per device with evaluations running next to it (2026-12-25), and stopping a run waits for queued checks. With
   `quick_checks` or a small `verify_every` on a big model or many devices, checks can fall behind; the queue has no limit
