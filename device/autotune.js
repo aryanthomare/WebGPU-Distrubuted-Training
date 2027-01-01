@@ -11,7 +11,7 @@ import { generateNode } from './gpu.js';
 // a convolution runs on these kernels too, if it has enough channels (kernels/conv.js)
 const MATMUL_OPS = new Set(['aten.mm.default', 'aten.addmm.default', 'aten.bmm.default', 'aten.convolution.default', 'aten.convolution_backward.default']);
 export const MATMUL_SETTINGS = ['auto', 'tiled', 'reg8'];
-const MARGIN = 0.05; // reg8's median speedup must be at least this: timing noise must not flip the choice
+const MARGIN = 0.02; // reg8's median speedup must be at least this: timing noise must not flip the choice (medians repeat within 1%)
 const MAJORITY = 0.7; // ... and reg8 must be faster in at least this share of the pairs
 const WARM_MS = 300; // tiled steps run this long before any timing
 const SAMPLE_MS = 50; // one timed submit at least this long (a phone's 1 ms timer is 2% of it), within maxReps
@@ -21,11 +21,11 @@ const ROUNDS = 3;
 
 /**
  * The key a remembered choice is stored under (runtime.js `matmulCache`): SHA-256 hex of the adapter's vendor,
- * architecture and description and every matmul shader's text for both kernels, so a change to the kernels, the
- * lowering or the shapes never reuses an old choice.
+ * architecture and description, every matmul shader's text for both kernels and the margin, so a change to the
+ * kernels, the lowering, the shapes or the rule never reuses an old choice.
  */
-export async function matmulKey(info, codes) {
-  const text = JSON.stringify([info.vendor ?? '', info.architecture ?? '', info.description ?? '', codes]);
+export async function matmulKey(info, codes, margin = MARGIN) {
+  const text = JSON.stringify([info.vendor ?? '', info.architecture ?? '', info.description ?? '', codes, margin]);
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }

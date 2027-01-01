@@ -199,6 +199,7 @@ Scope is decided: spiral MLP only. The MNIST CNN is the next milestone (sub-proj
   event; devices remember their choice per graph and GPU in IndexedDB, so only the first load times it.
 - [x] Robust matmul choice (2026-11-12): `auto` times the kernels in warmed-up, alternating pairs and keeps reg8 only on
   a median speedup most pairs agree with (`autotune.js`); iPhone reg8 6/6, RTX and Mac tiled 6/6 (docs/benchmarks.md).
+  Since 2026-12-31 that speedup is 2%, not 5%: the Mac now takes reg8 where it is 4% faster ("Full speed on the PC and the Mac?").
 - [x] No-op expands and split sums (2026-11-11): same-shape expands read their source, and bias-gradient and loss sums
   run as two short sums (`lower.js`); RTX 4-9% faster, Mac 2-3%, iPhone 0-6% (noisy; docs/benchmarks.md).
 - [x] Scalar fusion (2026-11-11): one-element element-wise nodes fuse into their readers (`lower.js`); Baby GPT

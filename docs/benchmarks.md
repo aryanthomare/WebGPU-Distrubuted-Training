@@ -1254,3 +1254,49 @@ RTX, sums into few outputs (`mnist-resnet`: 0.37 ms of a 2.0 ms step, no faster 
 
 `npm run bench` could reset the GPU: its "slowest kernels" list repeated each kernel alone, and the linking kernel of an indexed write
 (`index_put#links`), repeated without the one that clears the lists, makes a list that never ends. It now repeats a node's kernels together.
+
+## Full speed on the PC and the Mac? (2026-12-31)
+
+Each kernel forced, alternating in one page (median of 3 runs, headless Chrome, both machines otherwise idle), and what `auto`
+picked in 3 loads, under the rule that `reg8` must be 5% faster:
+
+| ms/step | RTX `tiled` | RTX `reg8` | RTX `auto` | Mac `tiled` | Mac `reg8` | Mac `auto` |
+|---|---|---|---|---|---|---|
+| Baby GPT b12 | 1.63 | 2.07 | `tiled` | 5.86 | 5.66 (-3.5%) | `tiled`, the slower one |
+| `mnist-resnet` b32 | 1.58 | 1.87 | `tiled` | 6.08 | 5.84 (-3.9%) | `tiled`, the slower one |
+| LeNet-5 b64 | 0.34 | 0.42 | `tiled` | 1.01 | 1.11 | `tiled` |
+| mixture of experts | 0.60 | 0.85 | `tiled` | 0.81 | 1.25 | `tiled` |
+| VAE | 0.65 | 0.83 | `tiled` | 1.70 | 1.84 | `tiled` |
+| `bench_mlp` b16384 | 21.0 | 22.8 | `tiled` | 168.8 | 145.2 (-13.9%) | `reg8` |
+| `nanogpt-char` b64 | 113.2 | 129.5 | `tiled` | 1,037 | 908 (-12.5%) | `reg8` |
+
+The median times `auto` measured repeated within about 2%, and the gap between the kernels within 1 point, so the rule is now 2%. Remembered choices made under
+another rule are timed again (the margin is part of the key).
+
+The Mac's native client (`wgdt-join`, bfloat16 matmuls) against Chrome there, ms/step (2 runs):
+
+| Step | Chrome, best kernel | Native, `reg8` | Native, bfloat16 |
+|---|---|---|---|
+| Baby GPT b12 | 5.66 | 5.83, 5.93 | 5.48, 5.49 (-3%) |
+| `mnist-resnet` b32 | 5.84 | 5.79, 5.96 | 6.06, 6.12 (its convolutions on `tiled`) |
+| `bench_mlp` b16384 | 145.2 | 144.9, 144.0 | 97.3, 97.4 (**-33%**) |
+| `nanogpt-char` b64 | 908 | 905, 905 | 672, 672 (**-26%**) |
+
+Real runs, host on the PC, PC (Chrome) + Mac, 4 rounds of 15 s, with the new rule (first round left out; one run each):
+
+| Run | PC ms/step | Mac ms/step | PC / Mac GPU busy | Mac steps per round |
+|---|---|---|---|---|
+| Baby GPT, Mac in Chrome | 1.66 | 5.74 (`reg8`) | 96% / 94% | ~2,500 |
+| Baby GPT, Mac native | 1.68 | 5.39 | 95% / 91% | ~2,650 |
+| `nanogpt-char`, Mac in Chrome | 112 | 910 (`reg8`) | 71% / 59% | 12-13 |
+| `nanogpt-char`, Mac native | 112 | 676 | 74% / 61% | 17 |
+
+So live steps take what the benchmark says. What is left is between steps: about 5 s of each `nanogpt-char` round (packing and
+sending 22 MB, the Mac's probe, both uploads, averaging), which weighs twice as much here as with the config's 30 s rounds.
+
+Two bugs turned up. The native client failed its `nanogpt-char` check although its losses were fine (2.8e-4 against 1e-3): in a round of 5 to 16
+steps, the host compared its final weights with M3's after 4 steps. And it timed `tiled` against `reg8` when neither runs
+and remembered the answer for float32 runs. Both fixed: a repeat passed (6.5e-5) and its graph loaded in 1 s instead of 10.
+
+With the new rule `auto` picked `reg8` in 3 of 3 loads for both models on the Mac. The gain there is small: 3.0% for Baby GPT and 1.4% for
+`mnist-resnet` in that later, single run.

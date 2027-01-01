@@ -12,9 +12,10 @@ const mm = (extra = {}) => ({ name: 'mat', op: 'aten.mm.default', args: [{ ref: 
   out: f32([70, 65]), ...extra });
 
 const pairs = (ratios) => ratios.map((r) => ({ tiled: 10, reg8: 10 * r }));
-test('pickMatmul: reg8 needs a 5% median speedup and wins in 7 of 10 pairs', () => {
+test('pickMatmul: reg8 needs a 2% median speedup and wins in 7 of 10 pairs', () => {
   assert.equal(pickMatmul(pairs(Array(10).fill(0.75))), 'reg8');
-  assert.equal(pickMatmul(pairs(Array(10).fill(0.97))), 'tiled'); // within noise
+  assert.equal(pickMatmul(pairs(Array(10).fill(0.965))), 'reg8'); // the Mac M4 on Baby GPT and mnist-resnet, every time
+  assert.equal(pickMatmul(pairs(Array(10).fill(0.985))), 'tiled'); // within noise
   assert.equal(pickMatmul(pairs([0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 1.1, 1.1, 1.1, 1.1])), 'tiled'); // 6 of 10 wins
   assert.equal(pickMatmul(pairs([0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 1.1, 1.1, 1.1])), 'reg8'); // 7 of 10
   assert.equal(pickMatmul(pairs(Array(10).fill(1.3))), 'tiled');
@@ -121,4 +122,5 @@ test('matmulKey: the same adapter and shaders give the same key; a changed shade
   assert.notEqual(await matmulKey(info, ['a', 'c']), k); // Review Focus 2: kernel code changed
   assert.notEqual(await matmulKey({ ...info, vendor: 'nvidia' }, ['a', 'b']), k);
   assert.notEqual(await matmulKey(info, ['ab']), k); // codes are not just concatenated
+  assert.notEqual(await matmulKey(info, ['a', 'b'], 0.05), k); // a choice made by another rule is timed again
 });
