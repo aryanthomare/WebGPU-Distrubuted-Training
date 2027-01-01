@@ -80,6 +80,9 @@ test('node.matmul picks the kernel (tiled when unset); an unknown kernel is refu
   assert.match(tiled.code, /@workgroup_size\(16, 16\)/);
   assert.match(reg8.code, /@workgroup_size\(8, 8\)/);
   for (const key of ['refs', 'numel', 'workgroups', 'out']) assert.deepEqual(reg8[key], tiled[key], key);
+  const [reg8x4] = generateNode(mm({ matmul: 'reg8x4' }), (r) => metas.get(r));
+  assert.match(reg8x4.code, /@workgroup_size\(16, 8\)/);
+  for (const key of ['refs', 'numel', 'workgroups', 'out']) assert.deepEqual(reg8x4[key], tiled[key], key);
   assert.throws(() => generateNode(mm({ matmul: 'fast' }), (r) => metas.get(r)), /unknown matmul kernel "fast"/);
 });
 
@@ -89,6 +92,13 @@ test('reg8 writes workgroup memory only as whole vec4s (a lane write raced on th
     assert.doesNotMatch(code, /\bt[ab]\[[^\]\n]*\]\[[^\]\n]*\]\s*=/); // ta[i][lane] = ...
     assert.match(code, /\bta\[idx\] = v;/);
     assert.match(code, /\btb\[idx\] = v;/);
+  }
+  for (const node of [mm({ matmul: 'reg8x4' }), mm({ matmul: 'reg8x4', split: 3, out: f32([3, 70, 65]) })]) {
+    const { code } = generateNode(node, (r) => metas.get(r))[0];
+    assert.doesNotMatch(code, /\bt[ab]\[[^\]\n]*\]\[[^\]\n]*\]\s*=/);
+    assert.match(code, /var<workgroup> ta: array<vec4f, 256>/);
+    assert.match(code, /\bta\[[^\]\n]*\] = v;/);
+    assert.match(code, /\btb\[[^\]\n]*\] = v;/);
   }
 });
 

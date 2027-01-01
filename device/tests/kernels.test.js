@@ -257,7 +257,7 @@ test('a kernel with more than 4.19M elements (one 1-D dispatch) is right everywh
 
 // performance sub-project: matmul kernels (64x64 output tiles, K in blocks of 16): tiled (4x4 outputs per thread)
 // and reg8 (8x8 per thread); the runtime picks one per shape (autotune.js)
-for (const matmul of ['tiled', 'reg8']) {
+for (const matmul of ['tiled', 'reg8', 'reg8x4']) {
   test(`${matmul} matmul: sizes that are not multiples of the tile, with every transposed-operand combination`, async () => {
     const sizes = [[1, 1, 1], [3, 5, 7], [64, 16, 64], [65, 17, 130], [8, 1, 10], [130, 300, 65]];
     for (const [M, K, N] of sizes) {

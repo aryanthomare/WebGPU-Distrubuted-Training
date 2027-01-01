@@ -1,8 +1,9 @@
 // Matrix multiply: a workgroup computes one 64x64 tile of the output. The inner dimension K is walked in blocks of
 // 16: the threads copy a 64x16 piece of `a` and a 16x64 piece of `b` into workgroup memory together, then multiply
 // from there, so each value read from GPU memory is used 64 times. Two kernels (the node's `matmul`, set by the
-// runtime per shape, autotune.js): `tiled` (16x16 threads, 4x4 outputs each; the default) and `reg8` (8x8 threads,
-// 8x8 outputs each, reading workgroup memory as vec4: faster on some shapes and devices, slower on others).
+// runtime per shape, autotune.js): `tiled` (16x16 threads, 4x4 outputs each; the default), `reg8` (8x8 threads,
+// 8x8 outputs each, reading workgroup memory as vec4) and `reg8x4` (16x8 threads, 8x4 outputs each, vec4 workgroup
+// memory): each is faster on some shapes and devices, slower on others (docs/benchmarks.md).
 // An operand marked `t` (lower.js) is stored transposed and read in place, with no copy. bmm runs one grid of tiles
 // per batch entry (workgroup_id.z).
 import { bindings, broadcastIndex, checkKwargs, numel } from './wgsl.js';
@@ -110,7 +111,54 @@ ${writes}
 `;
 }
 
-const CODE = { tiled: tiledCode, reg8: reg8Code };
+/**
+ * reg8x4: 16 threads across the columns by 8 down the rows, each 8 rows by 4 columns of outputs (acc<row>, one vec4
+ * of columns each). Workgroup memory is [k in block][64 rows or columns] as vec4 along the outputs. Each thread loads
+ * its own rows of `a` (k = lid.x) and its own 4 columns of `b` (k = lid.y and lid.y + 8), writing whole vec4s. Each
+ * output is summed over k in the same order as tiled.
+ */
+function reg8x4Code({ head, M, N, prologue, a, b, store }) {
+  const W = TILE / 4; // vec4s per k row of a piece
+  const writes = range(8).flatMap((r) => range(4).map((c) =>
+    store(`m0 + lid.y * 8u + ${r}u`, `n0 + lid.x * 4u + ${c}u`, `acc${r}[${c}]`))).join('\n');
+  return `${head}
+var<workgroup> ta: array<vec4f, ${KBLOCK * W}>; // [k in block][row in tile / 4]
+var<workgroup> tb: array<vec4f, ${KBLOCK * W}>; // [k in block][column in tile / 4]
+@compute @workgroup_size(16, 8)
+fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u) {
+  ${prologue}
+  let m0 = wid.y * ${TILE}u;
+  let n0 = wid.x * ${TILE}u;
+${range(8).map((r) => `  var acc${r} = vec4f(0.0);`).join('\n')}
+  for (var k0 = kBegin; k0 < kEnd; k0 += ${KBLOCK}u) {
+    for (var j = 0u; j < 2u; j++) { // a: block row lid.x, rows lid.y * 8 + 4j .. + 3
+      let k = k0 + lid.x;
+      let w = lid.y * 2u + j;
+      var v = vec4f(0.0);
+      for (var c = 0u; c < 4u; c++) { let m = m0 + w * 4u + c; if (m < ${M}u && k < kEnd) { v[c] = ${a}; } }
+      ta[lid.x * ${W}u + w] = v;
+    }
+    for (var i = 0u; i < 2u; i++) { // b: block rows lid.y and lid.y + 8, columns lid.x * 4 .. + 3
+      let kb = lid.y + i * 8u;
+      let k = k0 + kb;
+      var v = vec4f(0.0);
+      for (var c = 0u; c < 4u; c++) { let n = n0 + lid.x * 4u + c; if (n < ${N}u && k < kEnd) { v[c] = ${b}; } }
+      tb[kb * ${W}u + lid.x] = v;
+    }
+    workgroupBarrier();
+    for (var kk = 0u; kk < ${KBLOCK}u; kk++) {
+      let a0 = ta[kk * ${W}u + lid.y * 2u]; let a1 = ta[kk * ${W}u + lid.y * 2u + 1u];
+      let bv = tb[kk * ${W}u + lid.x];
+${range(8).map((r) => `      acc${r} += ${r < 4 ? 'a0' : 'a1'}.${'xyzw'[r % 4]} * bv;`).join('\n')}
+    }
+    workgroupBarrier();
+  }
+${writes}
+}
+`;
+}
+
+const CODE = { tiled: tiledCode, reg8: reg8Code, reg8x4: reg8x4Code };
 
 /** Whether `tiles` can run this in one dispatch: at most 65,535 workgroups on each side. */
 export const canTile = ({ B = 1, M, N, S = 1 }) => Math.ceil(N / TILE) <= 65535 && Math.ceil(M / TILE) <= 65535 && B * S <= 65535;

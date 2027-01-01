@@ -57,7 +57,7 @@ const SHAPES = {
   'weight gradient in blocks': { N: 7, ICg: 2, OCg: 5, size: [19, 23], kernel: [3, 5], stride: [1, 2], dilation: [2, 1], pad: [2, 2] },
   'weight gradient in split-K': { N: 7, ICg: 16, OCg: 17, size: [19, 23], kernel: [3, 2], stride: [2, 1], pad: [2, 1] },
 };
-for (const matmul of ['tiled', 'reg8']) {
+for (const matmul of ['tiled', 'reg8', 'reg8x4']) {
   test(`convolutions, ${matmul}: forward and gradients match float64 loops`, async () => {
     const wrong = [];
     for (const [name, shape] of Object.entries(SHAPES)) {
