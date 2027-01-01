@@ -304,6 +304,16 @@ def test_bfloat16_devices_have_their_own_tolerance(tmp_path):
     assert (RunConfig().bf16_verify_tolerance, RunConfig().bf16_verify_steps) == (1e-3, 4)
 
 
+def test_a_bfloat16_rounds_weights_are_not_compared_past_its_checked_steps(tmp_path):
+    """A round of 5 to 16 steps: 4 are replayed, so M3 has no final weights to compare the device's with."""
+    cfg = replace(BASE, max_rounds=1, target_seconds=0.6)
+    devs = [SimDevice("a", .05, 1e-3, matmul_inputs="bfloat16"), SimDevice("b", .05, 1e-3)]
+    ev = _events(Coordinator(cfg, devs, tmp_path).run())
+    (job,), (e,) = ([e for e in es if e["device"] == "a"] for es in ([e for e in ev if e["event"] == "job"], _verifies(ev, "join")))
+    assert 4 < 1 + job["steps"] <= cfg.verify_steps
+    assert e["ok"] and e["steps"] == 4 and "weights_error" not in e, e
+
+
 def _slow_check(monkeypatch, seconds=1.0):
     real = engine.check
 
