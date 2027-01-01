@@ -147,18 +147,6 @@ public final class Runtime: @unchecked Sendable {
     for pair in prepared.plan.slotOf { buffers[pair.first] = slots[pair.second] }
     for pair in prepared.viewOf { buffers[pair.first] = buffers[pair.second] } // in order: chains resolve
 
-    // 'auto': the matmul nodes also generated with reg8, as a second step list sharing every other step
-    let matmulNodes = Set(prepared.matmulNodes)
-    var alt: PreparedGraph? = nil
-    if options.matmul == "auto" && !matmulNodes.isEmpty { alt = try? kernels.prepare(irJSON: ir, matmul: "reg8") }
-    var key: String? = nil, remembered: String? = nil
-    if let alt, let dir = options.cacheDir {
-      let codes = prepared.matmulNodes.flatMap { n in
-        prepared.parts.filter { $0.node == n }.map(\.code) + alt.parts.filter { $0.node == n }.map(\.code)
-      }
-      key = MatmulCache.key(device: device, codes: codes)
-      remembered = MatmulCache.get(dir, key!)
-    }
     // bfloat16: every mm / addmm / bmm part (split-K partials too) on tensor ops, through two shared scratch buffers
     var tensor: TensorMatmul? = nil, scratch: (MTLBuffer, MTLBuffer)? = nil
     let nodeOf = Dictionary(prepared.nodes.compactMap { n in n["name"]?.string.map { ($0, n) } }, uniquingKeysWith: { a, _ in a })
@@ -168,6 +156,20 @@ public final class Runtime: @unchecked Sendable {
         tensor = try TensorMatmul(gpu: gpu, source: source)
         matmulInputs = .bfloat16
       } catch { tensorOpsError = "\(error)" }
+    }
+    // 'auto': the matmul nodes also generated with reg8, as a second step list sharing every other step. Those on tensor
+    // ops run neither kernel: timing them would say nothing, and the answer would be remembered for float32 loads too.
+    let choosable = prepared.matmulNodes.filter { n in tensor == nil || Runtime.tensorArgs[nodeOf[n]?["op"]?.string ?? ""] == nil }
+    let matmulNodes = Set(choosable)
+    var alt: PreparedGraph? = nil
+    if options.matmul == "auto" && !matmulNodes.isEmpty { alt = try? kernels.prepare(irJSON: ir, matmul: "reg8") }
+    var key: String? = nil, remembered: String? = nil
+    if let alt, let dir = options.cacheDir {
+      let codes = choosable.flatMap { n in
+        prepared.parts.filter { $0.node == n }.map(\.code) + alt.parts.filter { $0.node == n }.map(\.code)
+      }
+      key = MatmulCache.key(device: device, codes: codes)
+      remembered = MatmulCache.get(dir, key!)
     }
     /// (B, M, K, N, S) of a matmul part, and its operands as (ref, transposed), bias first for addmm.
     let shapeOf = { (part: PreparedGraph.Part) throws -> (B: Int, M: Int, K: Int, N: Int, S: Int, args: [(String, Bool)]) in

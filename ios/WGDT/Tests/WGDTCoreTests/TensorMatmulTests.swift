@@ -105,3 +105,13 @@ func bf16FixturesMatchM3(_ name: String) async throws {
   defer { rt.destroy() }
   #expect(rt.matmulInputs == .float32 && rt.tensorOpsError != nil && rt.tensorMatmuls == 0)
 }
+
+@Test func matmulsOnTensorOpsTakeNoPartInTheKernelChoice() async throws {
+  let f = try Fixture("gpt_tiny_adamw")
+  for (source, chosen) in [(shaders, false), ("not metal", true)] { // no tensor ops: float32, so the kernels are timed
+    let rt = try await Runtime.load(ir: f.ir, kernels: JSKernels(source: .directory(deviceDir)), gpu: GPU(),
+                                    options: RuntimeOptions(matmul: "auto", matmulInputs: .bfloat16, tensorShaders: source))
+    defer { rt.destroy() }
+    #expect((rt.matmulChoice != nil) == chosen)
+  }
+}
