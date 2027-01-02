@@ -1349,3 +1349,28 @@ Live, `nanogpt-char` with the PC and the Mac in Chrome (4 rounds of 15 s): the P
 "Time between rounds"), the Mac `reg8` at 909. Both join checks passed. The first round took 30 s: the Mac timed three kernels on 1 s steps. The Mac's
 `npm test` kernel files pass with `reg8x4` except its two known failures (docs/issues.md), and the Swift suite passes (73 of 73). The iPhone is not
 measured.
+
+## Does the Mac help the RTX? `nanogpt-char` again, and streaming (2027-01-01)
+
+The 2026-12-25 comparison above, repeated with the faster Mac and host: `configs/nanogpt-char-lan.toml` with dropout 0.2,
+`val_fraction` and `test_fraction` 0.05 and `window_stride` 8 as then, `scripts.lan_series`, 6-minute runs in the order PC alone, then
+(sync, streaming) twice with the Mac, then PC alone. The PC in Chrome (`reg8x4`, 111 ms a step), the Mac in its native client
+(`wgdt-join`, 706-725 ms). Sync uses the config's 30 s rounds; streaming `fragments=2` with 15 s rounds, so both send about as many
+bytes a minute. Host on the PC. Runs: `runs/char-help/`. No drops; every join check passed.
+
+| | PC alone (2 runs) | PC + Mac, sync (2) | PC + Mac, streaming (2) |
+|---|---|---|---|
+| Steps in 6 min (PC + Mac) | ~3,000 | ~3,000 + ~440 | ~3,025 + ~500 |
+| Validation loss 1.50 reached after | 191 / 187 s | 220 / 213 s | 184 / 199 s |
+| ... 1.45 | 253 / 218 s | 251 / 244 s | 229 / 229 s |
+| ... 1.40 | 284 / 312 s | 345 / 307 s | 289 / 304 s |
+| Best validation loss (in 6 min) | 1.381 / 1.382 | 1.381 / 1.370 | 1.379 / 1.380 |
+| Test loss at that round | 1.547 / 1.559 | 1.550 / 1.549 | 1.545 / 1.546 |
+
+What it shows:
+- **The Mac no longer slows the RTX down, but it doesn't speed it up either.** The two PC-alone runs differ by 35 s to 1.45, more than any
+  gap between the setups. In December the pair was 0.9 min behind to 1.45; the Mac now does 13% of the steps (10% then).
+- **Streaming is the best of the three by a little:** 229 s to 1.45 in both runs, against 218-253 s alone, within the noise. Its
+  first evaluations are high (3.5 after round 1), from the global model's lag (docs/issues.md, streaming).
+- **Every run still improved at 6 minutes** (each best is its last round), so the best loss reachable isn't measured here; the
+  December runs' best came at round 12-13 (6-7 min), after which they overfit.

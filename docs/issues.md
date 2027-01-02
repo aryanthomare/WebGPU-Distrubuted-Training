@@ -74,7 +74,8 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
   help (future.md). Open: leave out or down-weight devices much slower than the fastest, or that keep missing
   deadlines, and/or a shorter deadline (simulate first); check on the LAN that the iPhone hurts sync.
 - **A much slower device doesn't help a fast one** (LAN, 2026-12-25, `nanogpt-char`, one run each; docs/benchmarks.md "Does
-  the Mac help the RTX?"): the RTX alone reached every loss sooner than the RTX with an M4 8x slower. Open: how close in
+  the Mac help the RTX?"): the RTX alone reached every loss sooner than the RTX with an M4 8x slower. Repeated 2027-01-01 (two runs
+  each, the Mac's native client 6x slower): neither faster nor slower than the RTX alone, in sync or streaming mode. Open: how close in
   speed must devices be before adding one pays, and how much do 2 or 4 equal devices gain (simulate first)?
 - Averaging and checkpoints run on the server's event loop (evaluation runs off it). Fine for the spiral MLP; for bigger models
   move them off the loop, or the 5 s heartbeat could miss while the host is busy. Best-round weights are written
