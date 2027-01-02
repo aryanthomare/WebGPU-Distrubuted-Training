@@ -98,7 +98,7 @@ def test_dashboard_opened_mid_run_gets_full_history(tmp_path):   # Review Focus 
         c, server, base = await start(replace(NET, max_rounds=4), tmp_path)
         clients = [asyncio.create_task(NetClient(base, d).run()) for d in ("dev-a", "dev-b")]
         run = asyncio.create_task(c.run_async())
-        await until(lambda: c.round >= 2)
+        await until(lambda: c.round >= 3)  # round 1's evaluation is logged before round 3 starts, not before round 2
         dash = await Dash(base).open()
         logged = [stripped(json.loads(line)) for line in (c.log.dir / "events.jsonl").read_text().splitlines()]
         await run
