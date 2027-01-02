@@ -1325,3 +1325,27 @@ Two causes, both in the host:
 With the usual 16-step join check, which uses the CPU through the first minute or two of a run, rounds 2 and 3 went from 19.2 and 19.4 s to 17.1 and 16.9 s
 (+13% PC steps per second). Round 4 repeats the table: 6.9 against 8.1 steps per second. The config's 30 s rounds should gain about half as much (not
 measured). Baby GPT gains almost nothing: its PC was busy 95% of the time before and 96% after. All checks passed.
+
+## A third matmul kernel (2027-01-01)
+
+The best variant of the tile-shape sweep above is now a third kernel, `reg8x4` (`device/kernels/matrix.js`: 16 x 8 threads, each 8 rows
+by 4 columns of outputs, vec4 workgroup memory). `auto` times all three as whole steps in rounds when a graph loads and keeps `tiled`
+unless another kernel is at least 2% faster in the median and faster in 7 of 10 rounds; of those, the largest gain wins.
+
+Whole steps, ms (median of 3, each kernel forced, in turn in one page, headless Chrome), then the kernel `auto` picked in 3 loads and its
+load time:
+
+| Step | RTX `tiled` | RTX `reg8` | RTX `reg8x4` | RTX `auto` | Mac `tiled` | Mac `reg8` | Mac `reg8x4` | Mac `auto` |
+|---|---|---|---|---|---|---|---|---|
+| Baby GPT b12 | **1.63** | 2.04 | 1.69 | `tiled` 3/3, 1.5 s | 5.87 | 5.69 | **5.40 (-7.9%)** | `reg8x4` 3/3, 1.9 s |
+| `mnist-resnet` b32 | 1.60 | 1.86 | **1.54 (-4.0%)** | `reg8x4` 3/3, 1.3 s | 6.10 | 5.91 | **5.50 (-9.8%)** | `reg8x4` 3/3, 1.8 s |
+| `bench_mlp` b16384 | 21.2 | 22.9 | **19.6 (-7.6%)** | `reg8x4` 3/3, 2.5 s | 167.0 | **144.5** | 145.7 | `reg8` 3/3, 4.8 s |
+| `nanogpt-char` b64 | 111.8 | 128.5 | **105.6 (-5.6%)** | `reg8x4` 3/3, 3.9 s | 1,037 | **908** | 915 | `reg8` 3/3, 18.5 s |
+
+`auto` picked the fastest kernel in all 24 loads. The gains on the RTX are a little below the sweep's (5.6% against 6.9% on `nanogpt-char`). On the
+Mac, `reg8x4` is the new best for the two smaller models: 5% faster than `reg8`, its previous choice.
+
+Live, `nanogpt-char` with the PC and the Mac in Chrome (4 rounds of 15 s): the PC ran `reg8x4` at 109 ms a step (110-116 with `tiled` in the runs of
+"Time between rounds"), the Mac `reg8` at 909. Both join checks passed. The first round took 30 s: the Mac timed three kernels on 1 s steps. The Mac's
+`npm test` kernel files pass with `reg8x4` except its two known failures (docs/issues.md), and the Swift suite passes (73 of 73). The iPhone is not
+measured.

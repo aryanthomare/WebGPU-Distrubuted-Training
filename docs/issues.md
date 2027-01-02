@@ -28,9 +28,10 @@ Module numbers (M1–M11) refer to [plans.md](plans.md).
 - **When a convolution runs as a matmul is tuned on two GPUs** (2026-12-26): at least 16 channels, on the RTX 5080 and the Mac M4
   (`TILES`, `SPLIT` and `BLOCKS` in `device/kernels/conv.js`). Not measured on the iPhone or an Intel GPU. An image with more than
   4.19M positions over the batch still takes the slower direct kernels.
-- **Matmul tile size per GPU** (swept 2026-12-30, docs/benchmarks.md "Matmul tile shapes"): one variant of the 64x64 tile
-  (8 x 16 threads, vec4 workgroup memory) makes whole steps 8-14% faster on the M4 and 4-11% on the RTX 5080's larger
-  models, but 4.5% slower on Baby GPT b12 there; not built yet. Unmeasured on the iPhone and the Intel GPUs.
+- **Matmul tile size per GPU** (swept 2026-12-30, docs/benchmarks.md "Matmul tile shapes"): the best variant is built as a third
+  kernel, `reg8x4` (2027-01-01, "A third matmul kernel"), and `auto` takes it where it is faster. Unmeasured and unchecked on the
+  iPhone (run a `check reg8x4` call job there) and on the Intel GPUs. Load-time timing now runs three kernels: about 6 s more for
+  `nanogpt-char` on the Mac (18.5 s), estimated from its step times.
 - **Small transformers are kernel-bound:** `nanogpt-baby` runs 655 kernels for 4 GFLOP per step (864 GFLOP/s).
   Fusing more (layer norm, AdamW's update chain per tensor) would help small models most.
 - **Long steps and the Windows GPU watchdog.** Steps per command buffer now shrink with the graph's kernel count

@@ -25,8 +25,9 @@ budget a device reports, and in async mode the next job's data fetched while the
 per job; docs/benchmarks.md, "Float16 transfers"); Baby GPT and nanogpt-char use it. `[network] compress_uploads = true`
 (float16 runs): devices gzip their change uploads, -12 to -14% of a job's bytes with the planes (docs/benchmarks.md,
 "Lossless coding of float16 transfers"); off in every config until the iPhone's gzip time is measured.
-Matmul kernel per device: `tiled` or `reg8`, chosen from warmed-up, paired timing of whole steps when a graph loads (`device/autotune.js`;
-the iPhone picks `reg8`, 16-29% faster there; the RTX keeps `tiled`; the Mac picks `reg8` for GPTs, `mnist-resnet` and the big MLP). Each device reports its kernel in
+Matmul kernel per device: `tiled`, `reg8` or `reg8x4`, chosen from warmed-up timing of whole steps in rounds when a graph loads (`device/autotune.js`;
+the iPhone picks `reg8`, 16-29% faster there (`reg8x4` unmeasured on it); the RTX keeps `tiled` on Baby GPT and picks `reg8x4` on the bigger models (4-8%
+faster); the Mac picks `reg8x4` on Baby GPT and `mnist-resnet`, `reg8` on the big MLP and `nanogpt-char`; docs/benchmarks.md, "A third matmul kernel"). Each device reports its kernel in
 `probe_result` (in the run log's `probe` events) and remembers the choice per graph and GPU (IndexedDB).
 LAN, 2026-11-11: sync vs async for LeNet-5 and Baby GPT on Windows + Mac + iPhone (docs/benchmarks.md); devices
 needed can be set from the dashboard.

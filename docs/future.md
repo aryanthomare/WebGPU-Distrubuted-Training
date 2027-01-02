@@ -134,6 +134,12 @@ flipped between loads); per device already gets the phone's 16%.
 **Brings it back:** `timestamp-query` available on phones (GPU-side timing), or a cache of choices per device and
 shape so they can be measured once over many loads.
 
+## `reg8x4` in the Swift runtime
+**Idea:** the native client (`ios/WGDT`) times `reg8x4` too, as the browser does since 2027-01-01.
+**Why it's parked:** its matmuls run on tensor ops in bfloat16 by default, so only convolutions and float32 runs would use it,
+and the iPhone app is another session's work.
+**Brings it back:** float32 runs of the native client, or convolution-heavy models on the phone.
+
 ## Pipelining transfers with training
 **Idea:** hide transfer time by downloading data while the GPU is busy.
 
